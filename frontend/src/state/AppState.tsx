@@ -708,21 +708,28 @@ export function AppStateProvider({
     }
   }, [live, appendLog])
 
-  // Počáteční stav pipeline hned z REST — WS push chodí až s dalším cyklem enginu (~60 s)
+  // Stav pipeline hned z REST — WS push chodí až s dalším cyklem enginu (~60 s).
+  // Při startu a po probuzení zařízení (#1784): stav z doby před spánkem by
+  // ve stavové liště dál tvrdil „● Live“
   useEffect(() => {
     let cancelled = false
-    fetch(`${API_BASE}/status`)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload: PipelineStatus | null) => {
-        if (!cancelled && payload) setStatus(payload)
-      })
-      .catch(() => {
-        // API neběží — zůstává offline stav
-      })
+    const load = () => {
+      fetch(`${API_BASE}/status`)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((payload: PipelineStatus | null) => {
+          if (!cancelled && payload) setStatus(payload)
+        })
+        .catch(() => {
+          // API neběží — zůstává poslední stav
+        })
+    }
+    load()
+    const offWake = live.onWake(load)
     return () => {
       cancelled = true
+      offWake()
     }
-  }, [])
+  }, [live])
 
   // Tasty-only expirace symbolu ze statusu (#1217) — pro default expirace;
   // ref, aby loader expirací nezávisel na pořadí příchodu statusu a expirací

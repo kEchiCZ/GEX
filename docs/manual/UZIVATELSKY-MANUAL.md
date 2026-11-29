@@ -377,6 +377,8 @@ je v záložce News a v upozornění před otevřením.
 
 Pokud se některý strike nepodařilo obnovit (výpadek dat), jeho buňky jsou **vyšedlé s nižší sytostí** — poznáš tak stará data od živých. Souhrn běží ve stavové liště (`Repair: retrying N…`).
 
+Když engine stál (spánek počítače, na kterém běží), je **první minuta po probuzení prázdný sloupec** a další minuta už nese čerstvé kotace celého řetězu (#1784). Dřív v ní byly kotace z doby před spánkem, vydávané za čerstvé (6. 11. ES v 15:11 kotace z 08:55).
+
 ---
 
 ## 6. Cenová vrstva — křivka a svíčky
@@ -2029,6 +2031,7 @@ Parametry lze kombinovat.
 | Stavová lišta `IBKR: offline` | TWS neběží / není přihlášené / vypnuté API / špatný port. Zkontroluj TWS/Gateway, pak Settings → Stav enginu → **Přepojit IBKR** (kap. 13). |
 | Alert „delayed market data“ | Chybí live subskripce CME v Client Portal (viz kap. 2). |
 | `Stale` místo `● Live` | Data se přestala hýbat — obvykle výpadek TWS↔IB (v TWS bývá hláška o connectivity). Vyřeší se samo, případně re-login TWS. |
+| **Banner „Zařízení spalo — dočítám data, zatím zobrazen stav z HH:MM"** | Počítač nebo telefon s otevřenou aplikací spal (#1784). Aplikace se po probuzení sama znovu připojí, dočte data a načte stavovou lištu; do té doby graf ukazuje stav z doby před spánkem a banner to říká. Zmizí sám, jakmile se data dočtou. Dokud po probuzení nejede síť nebo API, zůstává; dvě neúspěšná dočtení po sobě ho vystřídají bannerem „Data se nedaří obnovit“. |
 | Lišta grafu ukazuje „demo data“ | API odpovědělo, že pro symbol a den data nejsou (čerstvě přidaný ticker, expirace mimo retenci). Zkontroluj, že engine je online a sbírá. |
 | Lišta grafu ukazuje „bez dat“, nad grafem „API je nedostupné nebo se spouští“ | API neběží nebo se po restartu ještě spouští — graf je prázdný a aplikace to zkouší znovu každých 5 s; demo data se v tu chvíli neukazují, aby nevypadala jako skutečná (v1.31, #1355). Trvá-li to přes minutu, zkontroluj `docker compose ps`. |
 | **Alert „OI nedorazilo“** | IBKR dodává Open Interest pro ES opce jen jednou denně (ráno, po publikaci CME). Do té doby heatmapa jede z volume a GEX úrovně mohou být ploché. Engine to zkouší každých 30 minut sám — není třeba nic dělat. |

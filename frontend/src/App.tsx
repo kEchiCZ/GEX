@@ -345,6 +345,7 @@ function MainContent() {
     day: rawDay,
     live,
     staleData,
+    waking,
     dailyProgress,
     availability,
     dataSymbol,
@@ -2312,6 +2313,18 @@ function MainContent() {
                 {`Data se nedaří obnovit (${staleData.failures}× po sobě) — zobrazen stav z ` +
                   (staleData.lastMinuteIso
                     ? `${new Date(staleData.lastMinuteIso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (${Math.max(0, Math.round((staleData.atMs - new Date(staleData.lastMinuteIso).getTime()) / 60000))} min staré)`
+                    : 'neznámého času')}
+              </div>
+            )}
+            {/* Probuzení zařízení (#1784): do dočtení stav z doby před spánkem */}
+            {waking && !staleData && (
+              <div className="stale-banner" role="status" data-testid="waking-banner">
+                {'Zařízení spalo — dočítám data, zatím zobrazen stav z ' +
+                  (waking.lastMinuteIso
+                    ? new Date(waking.lastMinuteIso).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
                     : 'neznámého času')}
               </div>
             )}

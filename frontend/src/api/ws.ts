@@ -11,6 +11,13 @@ interface WebSocketLike {
   onclose: (() => void) | null
 }
 
+/** Perioda hlídky probuzení zařízení (#1784). */
+export const WAKE_TICK_MS = 5_000
+/** Mezera mezi tiky hlídky, nad kterou zařízení spalo (#1784). Chrome skrytému
+panelu časovače dusí až na jeden za minutu — práh je nad tím, ať se běžné
+škrcení nebere jako spánek. */
+export const WAKE_GAP_MS = 90_000
+
 export interface LiveSocketOptions {
   /** Testovatelnost: náhrada za window.WebSocket. */
   webSocketFactory?: (url: string) => WebSocketLike
@@ -28,6 +35,10 @@ export class LiveSocket {
   /** Socket je OPEN — `this.ws` existuje už během CONNECTING, kdy `send` vyhazuje (#146). */
   private isOpen = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** Probuzení zařízení (#1784): hlídka skoku nástěnných hodin mezi tiky. */
+  private wakeHandlers = new Set<() => void>()
+  private wakeTimer: ReturnType<typeof setInterval> | null = null
+  private lastTickMs = 0
 
   constructor(
     private url: string,
@@ -40,6 +51,7 @@ export class LiveSocket {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
+    this.watchWake()
     // Opakovaný connect (StrictMode remount) nesmí nechat starý socket žít.
     // Odkaz se pouští PŘED close(): onclose může dorazit synchronně i asynchronně
     // a identity guard níž ho pak v obou případech odfiltruje (#153)
@@ -156,9 +168,35 @@ export class LiveSocket {
     return () => this.reconnectHandlers.delete(handler)
   }
 
+  /** Registruje callback na probuzení zařízení (#1784); vrací odhlášení. Socket
+  se po něm vymění sám a konzumenti `onReconnect` si po otevření dočtou data. */
+  onWake(handler: () => void): () => void {
+    this.wakeHandlers.add(handler)
+    return () => this.wakeHandlers.delete(handler)
+  }
+
+  /** Hlídka probuzení zařízení (#1784): ve spánku časovače stojí, nástěnné
+  hodiny ne, takže první tik po probuzení uvidí velkou mezeru. Socket z doby
+  před spánkem může viset polootevřený a zprávy zmeškané ve spánku nepřijdou —
+  proto nový socket a jeho otevření spustí dočtení (`onReconnect`). */
+  private watchWake(): void {
+    if (this.wakeTimer !== null) return
+    this.lastTickMs = Date.now()
+    this.wakeTimer = setInterval(() => {
+      const now = Date.now()
+      const gap = now - this.lastTickMs
+      this.lastTickMs = now
+      if (gap <= WAKE_GAP_MS) return
+      for (const handler of this.wakeHandlers) handler()
+      this.connect()
+    }, WAKE_TICK_MS)
+  }
+
   close(): void {
     this.closedByUser = true
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer)
+    if (this.wakeTimer !== null) clearInterval(this.wakeTimer)
+    this.wakeTimer = null
     this.ws?.close()
   }
 }

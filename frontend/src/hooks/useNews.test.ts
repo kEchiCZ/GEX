@@ -71,6 +71,7 @@ function fakeSocket(): LiveSocket {
     unsubscribe: () => {},
     onReconnect: () => () => {},
     onNotice: () => () => {},
+    onWake: () => () => {},
     connect: () => {},
     close: () => {},
   } as unknown as LiveSocket
