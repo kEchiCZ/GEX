@@ -572,3 +572,92 @@ async def test_not_connected_jeden_radek_bez_tracebacku(
     assert not any(r.exc_info for r in caplog.records)
     messages = [r.getMessage() for r in caplog.records]
     assert len(messages) == 1 and "Not connected u 80 kontraktů" in messages[0]
+
+
+# ── Zamrznutí procesu: monotónní hodiny přes spánek stojí (#1784) ──
+
+
+class FakeWall:
+    """Nástěnné hodiny (UTC) posouvané nezávisle na monotónních (#1784)."""
+
+    def __init__(self) -> None:
+        self.now = UTC_NOW
+
+    def __call__(self) -> dt.datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += dt.timedelta(seconds=seconds)
+
+
+async def test_spanek_hostitele_zahodi_cache_a_minuta_je_mezera(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """6. 11. 2026: VM stála 6 h, monotónní hodiny ne → kotace z 08:55 se stářím 0–14 s.
+
+    Sweep po probuzení nesmí vrátit kotace z doby před spánkem: cache je pryč,
+    minuta nemá ani čerstvě staženou kotaci (mezera) a další sweep jde celý
+    i s křídly, jako po startu.
+    """
+    contracts = chain_360()
+    streamer = MockQuoteStreamer()
+    clock, wall = FakeClock(), FakeWall()
+    settings = Settings(wings_sweep_every=3, atm_sweep_width=30)
+    scheduler = SubscriptionScheduler(streamer, settings, clock=clock, utc_now=wall)
+
+    await scheduler.sweep(contracts, SPOT)  # cyklus 0: ATM i křídla
+    clock.advance(60.0)
+    wall.advance(60.0)
+    await scheduler.sweep(contracts, SPOT)  # cyklus 1: jen ATM
+    assert len(scheduler.quotes()) == 360
+    calls_before = len(streamer.fetch_calls)
+
+    # Spánek: nástěnné hodiny utečou o 6 h, monotónní jen o pár sekund běhu
+    clock.advance(5.0)
+    wall.advance(6 * 3600.0 + 5.0)
+    with caplog.at_level(logging.WARNING, logger="gexlens_engine.ibkr.scheduler"):
+        frozen = await scheduler.sweep(contracts, SPOT)
+
+    assert frozen.total == 0 and frozen.greeks_complete == 0
+    assert scheduler.quotes() == {}
+    assert scheduler.stale_contracts == set()
+    assert len(streamer.fetch_calls) == calls_before  # minuta bez jediné kotace
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == 1 and "Proces stál" in warnings[0] and "360 kotací" in warnings[0]
+
+    clock.advance(60.0)
+    wall.advance(60.0)
+    after = await scheduler.sweep(contracts, SPOT)
+    assert after.total == 360  # křídla hned, ne až za `wings_sweep_every` cyklů
+    assert after.greeks_complete == 360
+    assert all(quote.age_s(clock()) == 0.0 for quote in scheduler.quotes().values())
+
+
+@pytest.mark.parametrize(
+    ("wall_s", "mono_s"),
+    [
+        (60.0, 60.0),  # běžný chod: obě hodiny stejně
+        (80.0, 60.0),  # korekce času pod prahem
+        (60.0, 90.0),  # nástěnné hodiny posunuté zpět: zamrznutí to není
+    ],
+)
+async def test_rozchod_hodin_pod_prahem_cache_drzi(
+    caplog: pytest.LogCaptureFixture, wall_s: float, mono_s: float
+) -> None:
+    """Rozchod do `CLOCK_FREEZE_THRESHOLD_S` nebo opačným směrem cache nezahodí (#1784)."""
+    contracts = chain_360()
+    streamer = MockQuoteStreamer()
+    clock, wall = FakeClock(), FakeWall()
+    settings = Settings(wings_sweep_every=3, atm_sweep_width=30)
+    scheduler = SubscriptionScheduler(streamer, settings, clock=clock, utc_now=wall)
+
+    await scheduler.sweep(contracts, SPOT)
+    with caplog.at_level(logging.WARNING, logger="gexlens_engine.ibkr.scheduler"):
+        for _ in range(3):
+            clock.advance(mono_s)
+            wall.advance(wall_s)
+            metrics = await scheduler.sweep(contracts, SPOT)
+            assert metrics.total > 0
+            assert len(scheduler.quotes()) == 360
+
+    assert not any("Proces stál" in r.getMessage() for r in caplog.records)

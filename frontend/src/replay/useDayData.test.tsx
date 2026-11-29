@@ -64,10 +64,17 @@ function makeInputs(): ReplayInputs {
   }
 }
 
-type FakeSocket = LiveSocket & { emit: (channel: string, data: unknown) => void }
+type FakeSocket = LiveSocket & {
+  emit: (channel: string, data: unknown) => void
+  /** Probuzení zařízení (#1784) a otevření nového socketu po něm. */
+  wake: () => void
+  reopen: () => void
+}
 
 function makeSocket(): FakeSocket {
   const handlers = new Map<string, Set<(data: unknown) => void>>()
+  const wakeHandlers = new Set<() => void>()
+  const reconnectHandlers = new Set<() => void>()
   const socket = {
     subscribe: (channel: string, handler: (data: unknown) => void) => {
       let set = handlers.get(channel)
@@ -79,10 +86,19 @@ function makeSocket(): FakeSocket {
     },
     unsubscribe: (channel: string, handler: (data: unknown) => void) =>
       handlers.get(channel)?.delete(handler),
-    onReconnect: () => () => {},
+    onReconnect: (handler: () => void) => {
+      reconnectHandlers.add(handler)
+      return () => reconnectHandlers.delete(handler)
+    },
+    onWake: (handler: () => void) => {
+      wakeHandlers.add(handler)
+      return () => wakeHandlers.delete(handler)
+    },
     connect: () => {},
     close: () => {},
     emit: (channel: string, data: unknown) => handlers.get(channel)?.forEach((h) => h(data)),
+    wake: () => wakeHandlers.forEach((h) => h()),
+    reopen: () => reconnectHandlers.forEach((h) => h()),
   }
   return socket as unknown as FakeSocket
 }
@@ -641,6 +657,75 @@ test('selhané obnovy ukážou stáří dat do 2 cyklů; obnova indikaci smaže 
     await vi.advanceTimersByTimeAsync(30_000)
   })
   expect(result.current.staleData).toBeNull()
+})
+
+// ── Probuzení zařízení (#1784) ──────────────────────────────────────
+
+test('po probuzení zařízení živý den není aktuální, dokud ho nový socket nedočte (#1784)', async () => {
+  vi.setSystemTime(new Date('2026-08-12T14:00:00Z')) // uprostřed seance, viz #516 výš
+  const today = sessionDateIso()
+  vi.mocked(fetchReplayInputs).mockResolvedValue({ ...makeInputs(), date: today })
+  const socket = makeSocket()
+  const { result } = renderHook(() => useDayData('ES', '20260716', today, 'intraday', socket))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(result.current.waking).toBeNull()
+
+  // Spánek 5 h: hned po probuzení je vidět, že zobrazený stav je starý
+  vi.setSystemTime(new Date('2026-08-12T19:00:00Z'))
+  act(() => socket.wake())
+  expect(result.current.waking).toEqual({ lastMinuteIso: '2026-07-16T15:00:00.000Z' })
+  expect(result.current.day.source).toBe('replay') // data zůstávají, jen se značkou
+  expect(fetchReplayInputs).toHaveBeenCalledTimes(1) // dočte až nový socket (síť zpět)
+
+  await act(async () => {
+    socket.reopen()
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(fetchReplayInputs).toHaveBeenCalledTimes(2)
+  expect(result.current.waking).toBeNull()
+})
+
+test('fetch spuštěný před spánkem značku probuzení nesmaže (#1784)', async () => {
+  vi.setSystemTime(new Date('2026-08-12T14:00:00Z'))
+  const today = sessionDateIso()
+  vi.mocked(fetchReplayInputs).mockResolvedValueOnce({ ...makeInputs(), date: today })
+  const socket = makeSocket()
+  const { result } = renderHook(() => useDayData('ES', '20260716', today, 'intraday', socket))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  // Rekonciliace se spustí před spánkem, odpověď dorazí až po probuzení
+  let resolveLate: (inputs: ReplayInputs) => void = () => {}
+  vi.mocked(fetchReplayInputs).mockReturnValueOnce(
+    new Promise<ReplayInputs>((resolve) => {
+      resolveLate = resolve
+    }),
+  )
+  act(() => socket.reopen())
+  vi.setSystemTime(new Date('2026-08-12T19:00:00Z'))
+  act(() => socket.wake())
+  await act(async () => {
+    resolveLate({ ...makeInputs(), date: today })
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(result.current.waking).not.toBeNull()
+})
+
+test('probuzení nad uzavřenou seancí data nezneplatní (#1784)', async () => {
+  vi.setSystemTime(new Date('2026-08-12T14:00:00Z'))
+  vi.mocked(fetchReplayInputs).mockResolvedValue(makeInputs()) // 16. 7. = uzavřená seance
+  const socket = makeSocket()
+  const { result } = renderHook(() =>
+    useDayData('ES', '20260716', '2026-07-16', 'intraday', socket),
+  )
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  act(() => socket.wake())
+  expect(result.current.waking).toBeNull()
 })
 
 test('živá minuta z WS nese mid pro P/C v prémiích (#835)', async () => {

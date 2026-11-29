@@ -418,6 +418,15 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-11-29 — po spánku notebooku vypadaly kotace z doby před ním čerstvé (#1784).**
+  Stáří kotace (`stale_age`) bylo `time.monotonic()` minus čas příjmu. Ve VM WSL2 stojí přes spánek
+  hostitele celá VM a Linux `CLOCK_MONOTONIC` uspání nepočítá. Po probuzení si nástěnné hodiny čas
+  dorovnají, monotónní ne. 6. 11. tak ES v 15:11 UTC neslo 102 kotací z 08:55 se stářím 2,7–14 s
+  a GEX, zdi i mapa se počítaly z dat starých 6 h. Mechanismus zbývá potvrdit sondou hodin
+  (`scripts/probe_clock_sleep_1784.py`), oprava je obranná a platí pro oba kandidáty.
+  → Stáří měřené monotónními hodinami je jen stáří běhu procesu. Kde proces může zamrznout (spánek
+  hostitele, pauza VM), se rozchod nástěnných a monotónních hodin hlídá a data z doby před ním se
+  zahodí. Totéž platí pro klienta: časovače prohlížeče ve spánku stojí, socket může viset.
 - **2026-11-25 — bar IBKR první minuty po reconnectu nesl jen půl minuty a přebil úplný bar z tasty (#1876).**
   `RealTimeBarAggregator` skládal minutu z 5s barů, které právě přišly, a úplnost nesledoval. Po
   Error 1100 začal stream v :30 a bar ES 24. 11. 05:27 UTC měl objem 17 místo ~60. Protože přišel

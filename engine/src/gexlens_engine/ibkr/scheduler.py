@@ -11,6 +11,12 @@ Fallback greeks (#547): když kotace strike tečou, ale TWS trvale nedodává
 modelGreeks (7. 8.: celé ATM pásmo NQ QN1 0DTE), dopočítá scheduler po
 `greeks_fallback_sweeps` sweepech vlastní BS greeks z mid ceny a strike označí
 zdrojem `computed` — snapshot se zapíše místo celodenní díry.
+
+Zamrznutí procesu (#1784): stáří kotace měří monotónní hodiny, které ve VM přes
+spánek hostitele stojí (Linux `CLOCK_MONOTONIC` uspání nepočítá). Sweep proto
+porovná, o kolik od minulého sweepu pokročily nástěnné a monotónní hodiny; při
+rozchodu nad `CLOCK_FREEZE_THRESHOLD_S` zahodí cache kotací a minutu nechá
+mezerou, další sweep začne jako po startu (ATM i křídla).
 """
 
 import asyncio
@@ -38,6 +44,12 @@ GREEKS_SOURCE_COMPUTED = "computed"
 # a Parquet partice bez značky se čtou jako `ibkr` (zpětná kompatibilita).
 FEED_IBKR = "ibkr"
 FEED_TASTY = "tasty"
+
+# O kolik smí nástěnné hodiny mezi dvěma sweepy utéct monotónním, než se proces
+# bere jako zamrzlý (#1784). 6. 11. 2026 stál engine přes spánek notebooku 6 h
+# a první sweep po probuzení zapsal kotace z doby před spánkem se stářím 0–14 s.
+# Běžná korekce času (NTP) je o řády menší; minutová kadence sweepu práh nemění.
+CLOCK_FREEZE_THRESHOLD_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -252,6 +264,8 @@ class SubscriptionScheduler:
         # sweep skončil první dávkou bez jediné kotace (hrana do logu)
         self._not_connected = 0
         self._silent = False
+        # Nástěnné a monotónní hodiny na začátku minulého sweepu (#1784)
+        self._last_clocks: tuple[float, float] | None = None
         self.last_metrics: SweepMetrics | None = None
 
     @property
@@ -272,6 +286,14 @@ class SubscriptionScheduler:
     async def sweep(self, contracts: Sequence[OptionContractSpec], spot: float) -> SweepMetrics:
         """Jeden kompletní sweep: výběr dle priority, dávky, repair s backoffem, metriky."""
         start = self._clock()
+        if self._frozen_since_last_sweep(start):
+            # Minuta po zamrznutí je mezera (#1784): žádná kotace, ani čerstvě
+            # stažená — nerozlišíme, jestli ji Gateway neposlal ze své cache
+            metrics = SweepMetrics(
+                total=0, greeks_complete=0, repair_count=0, stale_count=0, sweep_duration_s=0.0
+            )
+            self.last_metrics = metrics
+            return metrics
         selected = self._select_contracts(contracts, spot)
         self._prune_state(contracts)
         self._partials.clear()
@@ -476,6 +498,36 @@ class SubscriptionScheduler:
             self._settings.repair_backoff_base_s,
             self._settings.repair_backoff_max_s,
         )
+
+    def _frozen_since_last_sweep(self, mono: float) -> bool:
+        """Proces od minulého sweepu stál (#1784) → cache kotací pryč, True.
+
+        Stáří kotace (`CachedQuote.age_s`) měří monotónní hodiny. Ve VM WSL2
+        stojí přes spánek hostitele a po probuzení pokračují, kde skončily,
+        kdežto nástěnné hodiny si čas dorovnají. Kotace přijatá těsně před
+        spánkem by bez tohoto testu vypadala čerstvá. Cache se proto zahodí
+        a další sweep začne jako po startu: ATM i křídla, repair bez backoffu.
+        Čítače BS fallbacku zůstávají (viz `reset_repair_state`).
+        """
+        wall = self._utc_now().timestamp()
+        last = self._last_clocks
+        self._last_clocks = (wall, mono)
+        if last is None:
+            return False
+        jump_s = (wall - last[0]) - (mono - last[1])
+        if jump_s <= CLOCK_FREEZE_THRESHOLD_S:
+            return False
+        logger.warning(
+            "Proces stál: od minulého sweepu utekly nástěnné hodiny monotónním o %.0f s "
+            "(spánek hostitele?) — zahazuji %d kotací z cache, minuta zůstane mezerou (#1784)",
+            jump_s,
+            len(self._cache),
+        )
+        self._cache.clear()
+        self._stale.clear()
+        self.reset_repair_state()
+        self._cycle = 0  # další sweep i s křídly, jako po startu
+        return True
 
     def reset_repair_state(self) -> None:
         """Zahodí repair kola a backoff všech kontraktů (#1307).

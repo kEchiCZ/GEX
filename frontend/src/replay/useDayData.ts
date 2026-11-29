@@ -313,6 +313,9 @@ export interface DayFeed {
   /** Data se nedaří obnovit (#516): ≥ N selhání po sobě → banner se stářím.
   Null = obnovy fungují (nebo není co obnovovat — demo/daily). */
   staleData: { failures: number; lastMinuteIso: string | null; atMs: number } | null
+  /** Zařízení spalo (#1784) a balík živého dne se po probuzení ještě nedočetl:
+  zobrazený stav končí minutou `lastMinuteIso`. Null = aktuální (nebo daily). */
+  waking: { lastMinuteIso: string | null } | null
   /** Daily pohled se skládá (#1206): kolik dnů z kolika už dorazilo. Null =
   hotovo nebo intraday. Do dokončení UI ukazuje progres, ne demo banner. */
   dailyProgress: { done: number; total: number } | null
@@ -351,6 +354,9 @@ export function useDayData(
   // `atMs` = čas posledního selhání, ze kterého banner počítá stáří dat
   // (render nesmí sahat na Date.now, #1123)
   const [refreshFailures, setRefreshFailures] = useState({ count: 0, atMs: 0 })
+  // Probuzení zařízení (#1784): čas probuzení, dokud balík živého dne nedočte
+  // fetch spuštěný až po něm; dřívější fetch nese stav z doby před spánkem
+  const [wokeAtMs, setWokeAtMs] = useState<number | null>(null)
   // Živý spot (#128, #143): rozdělaná svíčka aktuální minuty + záložní bary minut bez skutečného baru
   const [spotBars, setSpotBars] = useState<SpotBar[]>([])
 
@@ -368,6 +374,7 @@ export function useDayData(
     setDailyProgress(null)
     setSpotBars([])
     setRefreshFailures({ count: 0, atMs: 0 })
+    setWokeAtMs(null)
     setMissing('loading')
     if (import.meta.env.DEV) {
       console.debug(`[replay-cache #514] ${symbol}|${expiry}|${date}: ${cached ? 'hit — okamžitý render' : 'miss — plný fetch'}`) // prettier-ignore
@@ -392,6 +399,15 @@ export function useDayData(
     const id = setInterval(() => setReconcileTick((n) => n + 1), LIVE_RECONCILE_MS)
     return () => clearInterval(id)
   }, [timeframe])
+  // Probuzení zařízení (#1784): živý den do dočtení není aktuální. Dočtení
+  // spustí `onReconnect` po otevření nového socketu — tedy až se síť vrátí;
+  // uzavřená seance se nemění, tu probuzení nezneplatní
+  useEffect(() => {
+    if (!socket || timeframe !== 'intraday') return
+    return socket.onWake(() => {
+      if (date >= sessionDateIso()) setWokeAtMs(Date.now())
+    })
+  }, [socket, timeframe, date])
 
   // Úvodní / rekonciliační fetch celého balíku. Uzavřená seance (den před
   // dnešním obchodním dnem, #512) je immutable — kešovaný balík se znovu
@@ -404,6 +420,7 @@ export function useDayData(
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     const loadStart = perfStart() // měřič výkonu (#1409): načtení dne → vykreslení
+    const startedMs = Date.now()
     fetchReplayInputs(symbol, expiry, date)
       .then((loaded) => {
         if (cancelled) return
@@ -412,6 +429,7 @@ export function useDayData(
           perfBegin('dayLoad', loadStart)
           setInputs(loaded)
           setRefreshFailures({ count: 0, atMs: 0 })
+          setWokeAtMs((woke) => (woke !== null && woke <= startedMs ? null : woke))
         } else {
           // Prázdná odpověď = neúspěšná obnova (#516) — počítá se a zkouší znovu
           const atMs = Date.now()
@@ -807,11 +825,16 @@ export function useDayData(
           atMs: refreshFailures.atMs,
         }
       : null
+  const waking =
+    timeframe === 'intraday' && inputs && wokeAtMs !== null
+      ? { lastMinuteIso: inputs.minutes.at(-1) ?? null }
+      : null
   if (timeframe === 'daily') {
     return {
       day: daily ?? fallback,
       live: EMPTY_LIVE,
       staleData: null,
+      waking: null,
       dailyProgress,
       availability: 'ready',
       dataSymbol: daily ? dailySymbol : null,
@@ -828,6 +851,7 @@ export function useDayData(
     day: replayDay ?? (availability === 'empty' ? fallback : blank),
     live: replayDay ? live : EMPTY_LIVE,
     staleData,
+    waking,
     dailyProgress: null,
     availability,
     dataSymbol: replayDay && inputs ? inputs.symbol : null,
