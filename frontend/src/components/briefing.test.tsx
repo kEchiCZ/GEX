@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { BriefingView } from './BriefingView'
+import { IVR_PRIMARY_HIDDEN_BY } from '../api/briefing'
 
 const useAppStateMock = vi.fn()
 vi.mock('../state/AppState', () => ({
@@ -283,39 +284,70 @@ test('karta Volatilita (#873): hodnoty z /volregime a /emrespect, EM z prop', as
   expect(screen.getByTestId('vol-emrespect').textContent).toContain('close uvnitř pásma 75 % dnů (n=12/90 d)') // prettier-ignore
 })
 
-test('IV percentil (#871): primárně ibkr percentil, rank a tasty v tooltipu', async () => {
-  mockApis({
-    ivrank: {
-      latest: [
-        { session_date: '2026-08-26', source: 'ibkr', iv: 0.1191, iv_rank: 0.31, iv_percentile: 0.19, sample: 252 }, // prettier-ignore
-        { session_date: '2026-08-26', source: 'tasty', iv: 0.1557, iv_rank: 0.3119, iv_percentile: 0.1883, sample: 0 }, // prettier-ignore
-      ],
-    },
-  })
-  render(<BriefingView />)
-  await waitFor(() => {
-    expect(screen.getByTestId('vol-ivr').textContent).toContain('p19 · IV 11.9 % (252 dnů)')
-  })
-  const title = screen.getByTestId('vol-ivr').getAttribute('title') ?? ''
-  expect(title).toContain('IV Rank')
-  expect(title).toContain('31')
-  expect(title).toContain('tasty')
-  // Řada pod MIN_SAMPLE (percentil null) se chová jako bez dat
-})
+test.runIf(IVR_PRIMARY_HIDDEN_BY !== null)(
+  'skryté primární IVR (#1905): řádek „—“ s odkazem, prémie se nepočítá',
+  async () => {
+    mockApis({
+      ivrank: {
+        latest: [
+          { session_date: '2026-11-25', source: 'ibkr', iv: 0.912784, iv_rank: 0.95, iv_percentile: 0.99, sample: 252 }, // prettier-ignore
+          { session_date: '2026-11-25', source: 'tasty', iv: 0.243, iv_rank: 0.4, iv_percentile: 0.5, sample: 252 }, // prettier-ignore
+        ],
+      },
+    })
+    render(<BriefingView />)
+    await waitFor(() => {
+      expect(screen.getByTestId('vol-ivr').textContent).toContain('— dočasně skrytý (#1905)')
+    })
+    const title = screen.getByTestId('vol-ivr').getAttribute('title') ?? ''
+    expect(title).toContain('dočasně skrytý (#1905)')
+    expect(title).not.toContain('p99')
+    expect(screen.getByTestId('vol-premium').textContent).toContain(
+      '— IV percentil je dočasně skrytý (#1905)',
+    )
+  },
+)
 
-test('IV percentil bez ibkr řady říká, že se plní po settle', async () => {
-  mockApis({
-    ivrank: {
-      latest: [
-        { session_date: '2026-08-26', source: 'ibkr', iv: 0.12, iv_rank: null, iv_percentile: null, sample: 10 }, // prettier-ignore
-      ],
-    },
-  })
-  render(<BriefingView />)
-  await waitFor(() => {
-    expect(screen.getByTestId('vol-ivr').textContent).toContain('bez dat')
-  })
-})
+// Dočasně (#1905): primární IVR je skryté, testy se vrátí s opravou řady ibkr
+test.skipIf(IVR_PRIMARY_HIDDEN_BY !== null)(
+  'IV percentil (#871): primárně ibkr percentil, rank a tasty v tooltipu',
+  async () => {
+    mockApis({
+      ivrank: {
+        latest: [
+          { session_date: '2026-08-26', source: 'ibkr', iv: 0.1191, iv_rank: 0.31, iv_percentile: 0.19, sample: 252 }, // prettier-ignore
+          { session_date: '2026-08-26', source: 'tasty', iv: 0.1557, iv_rank: 0.3119, iv_percentile: 0.1883, sample: 0 }, // prettier-ignore
+        ],
+      },
+    })
+    render(<BriefingView />)
+    await waitFor(() => {
+      expect(screen.getByTestId('vol-ivr').textContent).toContain('p19 · IV 11.9 % (252 dnů)')
+    })
+    const title = screen.getByTestId('vol-ivr').getAttribute('title') ?? ''
+    expect(title).toContain('IV Rank')
+    expect(title).toContain('31')
+    expect(title).toContain('tasty')
+    // Řada pod MIN_SAMPLE (percentil null) se chová jako bez dat
+  },
+)
+
+test.skipIf(IVR_PRIMARY_HIDDEN_BY !== null)(
+  'IV percentil bez ibkr řady říká, že se plní po settle',
+  async () => {
+    mockApis({
+      ivrank: {
+        latest: [
+          { session_date: '2026-08-26', source: 'ibkr', iv: 0.12, iv_rank: null, iv_percentile: null, sample: 10 }, // prettier-ignore
+        ],
+      },
+    })
+    render(<BriefingView />)
+    await waitFor(() => {
+      expect(screen.getByTestId('vol-ivr').textContent).toContain('bez dat')
+    })
+  },
+)
 
 test('karta Volatilita bez dat říká proč — žádný dosazený default (ADR-0028)', async () => {
   mockApis()

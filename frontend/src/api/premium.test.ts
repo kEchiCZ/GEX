@@ -1,6 +1,6 @@
 /** Rich/cheap prémie (#875): prahy, chybějící vstupy, texty. */
 import { expect, test } from 'vitest'
-import { premiumLabel, premiumReading, premiumTooltip } from './briefing'
+import { IVR_PRIMARY_HIDDEN_BY, premiumLabel, premiumReading, premiumTooltip } from './briefing'
 import type { IvRankRow, VolRegimeRow } from './briefing'
 
 function iv(percentile: number | null): IvRankRow[] {
@@ -27,7 +27,18 @@ function vol(percentile: number): VolRegimeRow {
   }
 }
 
-test('klasifikace rich/neutral/cheap s prahem ±20 p. b.', () => {
+// Dočasně (#1905): primární IVR je skryté, takže se spread nepočítá; testy
+// klasifikace a textů se vrátí s opravou řady ibkr
+const ivrHidden = IVR_PRIMARY_HIDDEN_BY !== null
+
+test.runIf(ivrHidden)(
+  'skryté primární IVR (#1905): prémie se nepočítá ani z platných čísel',
+  () => {
+    expect(premiumReading(iv(0.85), vol(0.4))).toBeNull()
+  },
+)
+
+test.skipIf(ivrHidden)('klasifikace rich/neutral/cheap s prahem ±20 p. b.', () => {
   expect(premiumReading(iv(0.85), vol(0.4))?.label).toBe('rich')
   expect(premiumReading(iv(0.1), vol(0.6))?.label).toBe('cheap')
   expect(premiumReading(iv(0.5), vol(0.4))?.label).toBe('neutral')
@@ -41,7 +52,7 @@ test('bez IVR nebo vol režimu žádný default (AC #875)', () => {
   expect(premiumReading(iv(0.5), null)).toBeNull()
 })
 
-test('texty řádku a odřádkovaný tooltip — spread viditelně', () => {
+test.skipIf(ivrHidden)('texty řádku a odřádkovaný tooltip — spread viditelně', () => {
   const rich = premiumReading(iv(0.85), vol(0.4))!
   // Spread přímo v řádku (zpětná vazba 27. 8.): pásma hodnotí rozdíl,
   // ne IV/HV samotné — musí být vidět, které číslo se hodnotí
