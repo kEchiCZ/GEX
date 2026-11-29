@@ -1328,6 +1328,12 @@ Jak číst jednotlivé řádky:
   očekávání, prémie dražší · **p80–100** drahá prémie, stres kolem událostí
   (široké EM). Hranice jsou vodítko, ne signál — p1 tedy čti jako „očekávaný
   pohyb u ročního minima", ne jako pokyn něco udělat.
+  **Dočasně skryté (od 29. 11. 2026, #1905):** řada IV z IBKR, ze které se
+  percentil i IV Rank počítají, je kvantovaná po ~4 p. b. a nese nesmyslné
+  hodnoty (ES 25. 11. 91 %). Štítek v hlavičce proto ukazuje **„IV —"**, řádek
+  v Briefingu „— dočasně skrytý (#1905)" a tooltip vysvětlí proč; zůstává jen
+  křížová kontrola z tastytrade. Řádek **Prémie (IV − HV)** se do opravy
+  nepočítá. Po opravě řady se čísla vrátí.
 - **Prémie (IV − HV)** (v1.12, #875) — spread percentilů: **IV percentil**
   (co trh do budoucna OCEŇUJE) minus **percentil realizovaného rozsahu
   seance** (co se reálně DĚJE, řádek „Režim"). **Proč z pohledu tradera:**

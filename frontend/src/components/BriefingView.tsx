@@ -23,6 +23,7 @@ import {
   fetchTypicalReactions,
   fetchVolRegimeLatest,
   gammaRegimeLabel,
+  IVR_PRIMARY_HIDDEN_BY,
   ivRankPrimary,
   ivRankTooltip,
   premiumLabel,
@@ -759,6 +760,9 @@ export function BriefingView({ expectedMove = null }: { expectedMove?: ExpectedM
                     // Primárně percentil z řady ibkr (rozhodnutí 26. 8.);
                     // rank a tasty kontrola žijí v tooltipu
                     const primary = ivRankPrimary(ivRank)
+                    if (IVR_PRIMARY_HIDDEN_BY !== null) {
+                      return `— dočasně skrytý (#${IVR_PRIMARY_HIDDEN_BY}), důvod v tooltipu`
+                    }
                     if (primary === null) {
                       return 'bez dat — řada se plní po settle (backfill rok zpět)'
                     }
@@ -780,8 +784,9 @@ export function BriefingView({ expectedMove = null }: { expectedMove?: ExpectedM
                     // Rich/cheap (#875, D5): spread implied − realized percentilu.
                     // Bez IVR nebo vol režimu žádný default — poctivé „bez dat"
                     const reading = premiumReading(ivRank, volRegime)
-                    return reading
-                      ? premiumLabel(reading)
+                    if (reading) return premiumLabel(reading)
+                    return IVR_PRIMARY_HIDDEN_BY !== null
+                      ? `— IV percentil je dočasně skrytý (#${IVR_PRIMARY_HIDDEN_BY})`
                       : 'bez dat — potřebuje IV percentil i vol režim'
                   })()}
                 </td>

@@ -8,7 +8,12 @@ v tooltipu. Bez dat se chip NEkreslí — hlavička nemá ukazovat prázdné pol
 ani dosazený „normál". Denní hodnota → obnova à 10 min stačí.
 */
 import { useEffect, useState } from 'react'
-import { fetchIvRankLatest, ivRankPrimary, ivRankTooltip } from '../api/briefing'
+import {
+  fetchIvRankLatest,
+  IVR_PRIMARY_HIDDEN_BY,
+  ivRankPrimary,
+  ivRankTooltip,
+} from '../api/briefing'
 import type { IvRankRow } from '../api/briefing'
 import { useAppState } from '../state/AppState'
 
@@ -33,6 +38,14 @@ export function IvRankChip() {
     }
   }, [symbol])
 
+  // Dočasně skryté (#1905): čip zůstává na místě s „—“, důvod nese tooltip
+  if (IVR_PRIMARY_HIDDEN_BY !== null && rows.length > 0) {
+    return (
+      <span className="iv-rank-badge" data-testid="ivrank-chip" title={ivRankTooltip(rows)}>
+        IV —
+      </span>
+    )
+  }
   const primary = ivRankPrimary(rows)
   if (primary === null) return null
   return (
