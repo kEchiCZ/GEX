@@ -92,6 +92,17 @@ from gexlens_engine.ibkr.underlying import (
     UnderlyingBackfiller,
     contract_mismatch,
 )
+from gexlens_engine.instance import (
+    InstanceError,
+    Role,
+    RoleGate,
+    overlay_machine_settings,
+    read_instance,
+    read_machine_settings,
+    restart_process,
+    run_viewer,
+    stop_active,
+)
 from gexlens_engine.instruments import (
     InstrumentPipeline,
     InstrumentSetupError,
@@ -1784,6 +1795,37 @@ async def main() -> None:
             "UI zůstane bez živých dat (vygeneruj přes scripts/init-secrets.ps1)"
         )
     publisher = HttpPublisher(api_base, api_token)
+    # Role stroje (#1847, ADR-0063 bod 2): bez data/local/instance.json aktivní jako dřív.
+    # V prohlížení se nezaloží nic z aktivního běhu (IBKR, tasty, PG, joby); smyčka jen
+    # publikuje /status, a jakmile je role aktivní, pokračuje start níž, tedy start jako
+    # dnes včetně degradovaného startu z cache discovery bez IBKR (#1153)
+    try:
+        instance_state = read_instance(settings.data_dir)
+        machine_settings = read_machine_settings(settings.data_dir)
+    except InstanceError as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(2) from exc
+    if instance_state.role is Role.VIEWER:
+        activated = await run_viewer(settings.data_dir, instance_state, publisher=publisher)
+        if activated is None:  # bez `stop` se run_viewer vrací jen s rolí aktivní
+            raise RuntimeError("run_viewer skončil bez role aktivní")
+        instance_state = activated
+        try:
+            machine_settings = read_machine_settings(settings.data_dir)
+        except InstanceError as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(2) from exc
+    role_gate = RoleGate(settings.data_dir, instance_state)
+    # Nastavení stroje přebíjí .env i PG (#1847, past #446/#992): adresa IBKR patří stroji,
+    # obnova DB z druhého stroje ji nesmí přepsat. Bez souboru beze změny
+    if machine_settings and apply_connection_settings(settings, machine_settings):
+        logger.warning(
+            "Nastavení stroje (data/local/instance_settings.json) přebíjí .env i Settings: "
+            "engine jde na %s:%d (clientId %d)",
+            settings.ibkr_host,
+            settings.ibkr_port,
+            settings.ibkr_client_id,
+        )
     ib = IB()
     # Náhrobky reqId → kontrakt (#863): plní se týmž hookem jako LineGauge
     # (streamer volá sample() po každé subskripci), škrcení řeší třída sama
@@ -3429,7 +3471,20 @@ async def main() -> None:
     # Symbol → remediační pokus BS fallbacku, o jehož čekání na konec RTH už
     # log ví (#1315) — WARNING jednou na pokus, ne každou minutu RTH
     bs_wait_logged: dict[str, int] = {}
+
+    async def flush_recorders() -> None:
+        """Poslední drain recorderů s vlastní periodou (tisky tasty, stín CumΔ) při stopu."""
+        shadow_stop.set()
+        if shadow_tasks:
+            await asyncio.gather(*shadow_tasks, return_exceptions=True)
+
     while True:
+        # Role na začátku minuty (#1847): předchozí minuta je tu už celá zapsaná, takže
+        # přechod do prohlížení dopíše jen recordery, zapíše engine_stopped.json a proces
+        # se nahradí novým, který naběhne v prohlížení (nic z aktivního běhu nepřežije)
+        if role_gate.poll().role is Role.VIEWER:
+            await stop_active(role_gate, flush=flush_recorders, disconnect=ib.disconnect)
+            restart_process()
         # Štítek z okna minuty podle nástěnných hodin (#1713), ne floor(start):
         # start klouzal o přetažení kol a přetečení hranice ztratilo minutu
         now = cycle_minute(dt.datetime.now(dt.UTC), planned_minute)
@@ -3459,6 +3514,13 @@ async def main() -> None:
                 ]
             )
             stored = await asyncio.to_thread(watchlist_reader.settings_map, keys)
+            # Adresa IBKR ze souboru stroje přebíjí PG (#1847); soubor se čte při každém
+            # pollu, takže změnu z API (F16) engine převezme stejně jako změnu v Settings
+            try:
+                machine_settings = read_machine_settings(settings.data_dir)
+            except InstanceError as exc:
+                logger.error("Nastavení stroje nejde přečíst, platí poslední přečtené: %s", exc)
+            stored = overlay_machine_settings(stored, machine_settings)
             subscription_alerts["enabled"] = stored.get("subscription_alert_enabled") is not False
             restart_pipelines = apply_runtime_settings(settings, stored)
             # Nová verze prahů šablon (#794 fáze 2): API po zápisu pošle NOTIFY
@@ -3667,6 +3729,7 @@ async def main() -> None:
             logger.exception("Vzorek trade větve selhal — minuta bez vzorku je mezera (#1460)")
             trade_branch_states = {}
         results = await gather_metrics(run_list, now)
+        role_gate.record_cycle(results, now)
         # Roll expirace v jejím settle (#1331, ADR-0039 bod 2): pipeline, jejíž
         # expirace v `now` vypršela, právě proběhla posledním cyklem — prvním po
         # settle. V něm moduly uzavřou, co k settle patří (timeout sond T9 a
@@ -3853,6 +3916,8 @@ async def main() -> None:
                 # ukazovala `disk — / —`; klíče chybí do prvního měření
                 **disk_watch.status_fields(int(settings.disk_limit_gb * 1024**3)),
                 **aggregate_status(results),
+                # Role stroje, epocha a poslední zapsaná minuta po symbolech (#1847)
+                **role_gate.status_fields(),
             )
 
         # Purge jednou denně v zavřeném trhu (denní pauza CME, #1337) na pozadí;
