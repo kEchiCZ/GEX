@@ -30,7 +30,10 @@ OUT_DIR="${OUT_DIR:-$HOME}"
 STATUS_URL="${STATUS_URL:-http://127.0.0.1:8080/api/status}"
 ENGINE_CTR="${ENGINE_CTR:-gex-engine-1}"
 GATEWAY_CTR="${GATEWAY_CTR:-gex-ib-gateway-1}"
-SAMPLE_SECOND="${SAMPLE_SECOND:-45}" # vzorek v :45 — po konci cyklu ES, NQ i sekundárních expirací
+# Vzorek v :55: 30. 11. končil řetězec cyklu nejpozději 46 s po štítku minuty (sekundární
+# expirace NQ), vzorek v :45 by delší cyklus v /status neviděl. Bránu (délka cyklu, přetažené
+# minuty) počítej z řádků „Cyklus …“ v logu enginu; /status po minutě je jen kontrola.
+SAMPLE_SECOND="${SAMPLE_SECOND:-55}"
 
 die() {
   echo "measure-rth: $*" >&2

@@ -2197,9 +2197,9 @@ PC zůstalo beze změny, obě relace tasty běžely souběžně a KPI tasty na P
 
 - **Služby** (`docker stats`, p50 · p95 · max):
   - engine: CPU 12 · 19 · 46 % jádra, RAM max 1,6 GiB;
-  - ib-gateway: CPU 2 · 104 · 172 %, špičky ze záplavy 354 při sweepu; RAM 1,28 GiB bez růstu;
-  - news-engine: CPU p95 21 %, max 102 %; RAM 0,37 GiB;
-  - api: RAM 1,1 GiB; postgres: 0,26 GiB;
+  - ib-gateway: CPU 2 · 104 · 172 %, špičky ze záplavy 354 při sweepu; RAM 1,25 GiB bez růstu;
+  - news-engine: CPU p95 21 %, max 102 %; RAM 0,36 GiB;
+  - api: RAM 1,1 GiB; postgres: 0,25 GiB;
   - steal ≤ 1,9 %.
 - **Rezerva CPU je 5 p. b.** Oracle počítá P95 z kratších vzorků než minutový průměr
   z `/proc/stat` (ten má p95 46,6 %). Rezerva platí bez market dat IBKR; sweep přes IBKR se
@@ -2218,8 +2218,10 @@ PC zůstalo beze změny, obě relace tasty běžely souběžně a KPI tasty na P
   - `scripts/server/measure-rth.sh` zapisuje po minutě CPU z `/proc/stat`, `free`, zram,
     `/status` a `docker stats` a průběžně čte log enginu a Gateway. Spuštění přes
     `systemd-run` je v hlavičce skriptu, výstup jde do `~/rth-<den>-*` uživatele `gex`.
+    Délku cyklu a přetažené minuty počítej z řádků „Cyklus …“ v logu enginu. Vzorek
+    `/status` jednou za minutu slouží jen ke kontrole.
   - Porovnání s PC (jen čtení z API obou strojů):
-    `PYTHONPATH=engine/src uv run python scripts/compare_server_pc_1803.py --date <den> --server-ssh gex@<host>`.
+    `uv run python scripts/compare_server_pc_1803.py --date <den> --server-ssh gex@<host>`.
 - **Cílový stav** (Rozhodnuto 1. 12. v #1094, dodatek ADR-0063 připraví F15 #1847): server bude
   jediný sběr a zapisovatel a PC jen prohlížení. Migrace #1809 proběhne až po zaplacení
   subskripce druhého username a splnění brány #1856. Do té doby sbírá PC z IBKR jako dnes
