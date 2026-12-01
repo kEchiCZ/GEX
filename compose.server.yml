@@ -80,6 +80,10 @@ services:
       AUTO_RESTART_TIME: "11:05 PM"
       TWS_COLD_RESTART: "22:30"
       TZ: ${IBKR_GATEWAY_TZ:-Europe/Prague}
+      # Halda 768 MB stačí bez subskripce: v RTH 30. 11. (#1803) RSS kontejneru
+      # 1 277–1 281 MiB bez růstu, žádné OOM. Limit cpus: Gateway nemá — špičky
+      # až 1,7 jádra (záplava 354) cyklus nezdržely (0 přetažených minut, steal
+      # ≤ 1,9 %). S market daty druhého username obojí přeměří #1856.
       JAVA_HEAP_SIZE: 768
       TWS_SETTINGS_PATH: /home/ibgateway/tws_settings
     volumes:

@@ -2176,10 +2176,54 @@ Co IBKR dodá na druhém username **bez subskripce** (otevřený trh, Gateway ar
   naprázdno); s market daty ji přeměří #1856. **Limity `cpus:`** z `compose.yml`: engine 2.0 na
   2 OCPU neomezuje, news-engine 1.5 strop 75 % hostitele (naměřeno ~3 %); `ib-gateway` limit nemá.
   Beze změny do kroku B #1803 (RTH na tasty) a #1856 (IBKR se subskripcí) — jedno 2min měření
-  mimo RTH na rozhodnutí nestačí.
+  mimo RTH na rozhodnutí nestačí. Krok B je níže a nic z toho neměnil.
 - **Pasti prvního startu** (řeší `compose.server.yml`): svazek nastavení patří rootovi a Gateway
   (uid 1000) padá na `jts.ini: Permission denied` → jednorázová služba `ib-gateway-init`;
   prázdné `EXISTING_SESSION_DETECTED_ACTION` = ruční volba → `primary`.
+
+#### Seance RTH na tasty (30. 11. 2026, krok B #1803)
+
+Brána F6 (ADR-0063 bod 11) na jedné celé seanci RTH (390 minut). Server bral data z tasty,
+IB Gateway běžel na druhém username bez subskripce a `feed_comparison` byl vypnutý (#1902).
+PC zůstalo beze změny, obě relace tasty běžely souběžně a KPI tasty na PC se nezhoršily.
+
+| Brána | Naměřeno | Práh |
+|---|---|---|
+| cyklus celého řetězce (konec posledního cyklu po štítku minuty) | p50 19 s · p95 32,6 s · max 46 s | ≤ 90 s ✅ |
+| přetažené / ztracené minuty ES a NQ | 0 / 0 (390/390 cyklů) | 0 ✅ |
+| CPU hostitele, konzole Oracle (P95 po hodinách) | 33–80 % | ≤ 85 % ✅ |
+| RAM hostitele | 36–43 % (max 5,15 GB z 11,9 GB), swap 0 | ≤ 85 % ✅ |
+| IB Gateway | bez restartu a pádu | ✅ |
+
+- **Služby** (`docker stats`, p50 · p95 · max):
+  - engine: CPU 12 · 19 · 46 % jádra, RAM max 1,6 GiB;
+  - ib-gateway: CPU 2 · 104 · 172 %, špičky ze záplavy 354 při sweepu; RAM 1,28 GiB bez růstu;
+  - news-engine: CPU p95 21 %, max 102 %; RAM 0,37 GiB;
+  - api: RAM 1,1 GiB; postgres: 0,26 GiB;
+  - steal ≤ 1,9 %.
+- **Rezerva CPU je 5 p. b.** Oracle počítá P95 z kratších vzorků než minutový průměr
+  z `/proc/stat` (ten má p95 46,6 %). Rezerva platí bez market dat IBKR; sweep přes IBKR se
+  subskripcí přeměří #1856 stejným skriptem.
+- **`JAVA_HEAP_SIZE` 768 a limity `cpus:` beze změny.** Halda stačí (RSS stabilní, žádné OOM).
+  Souboj o CPU data neukazují (0 přetažených minut, steal ≤ 1,9 %). Zátěž se změní se
+  subskripcí (#1856).
+- **Kvalita dat téže seance, server (tasty) × PC (IBKR)** (detail v #1803):
+  - 0 chybějících minut na obou strojích;
+  - spot shodný, GEX po strikech s korelací 0,999;
+  - OI shodné v 99,7–100 % řádků, zdi shodné v 85–98 % minut;
+  - zero gamma shodná v mediánu, ale p95 rozdílu je 31 b u ES a 92 b u NQ, protože flip je
+    citlivý na plochý profil gammy;
+  - bez subskripce serveru chybí kotace, denní kumulativní objem, greeks a archiv OI z IBKR.
+- **Měření znovu:**
+  - `scripts/server/measure-rth.sh` zapisuje po minutě CPU z `/proc/stat`, `free`, zram,
+    `/status` a `docker stats` a průběžně čte log enginu a Gateway. Spuštění přes
+    `systemd-run` je v hlavičce skriptu, výstup jde do `~/rth-<den>-*` uživatele `gex`.
+  - Porovnání s PC (jen čtení z API obou strojů):
+    `PYTHONPATH=engine/src uv run python scripts/compare_server_pc_1803.py --date <den> --server-ssh gex@<host>`.
+- **Cílový stav** (Rozhodnuto 1. 12. v #1094, dodatek ADR-0063 připraví F15 #1847): server bude
+  jediný sběr a zapisovatel a PC jen prohlížení. Migrace #1809 proběhne až po zaplacení
+  subskripce druhého username a splnění brány #1856. Do té doby sbírá PC z IBKR jako dnes
+  a server běží jako test bez Telegramu.
 
 ### Oracle Cloud — založení serveru (#1802)
 
