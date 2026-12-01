@@ -281,6 +281,21 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
   | **A brána na tasty teď, IBKR po zaplacení (zvoleno 19. 11.)** | server a migrace (#1809) nečekají na platbu | zátěž IBKR na 2 OCPU změří až #1856; do té doby server sbírá degradovaně (bod 8) |
   | B brána až s IBKR po zaplacení | měří plnou zátěž najednou | server i migrace stojí do platby |
   | C bez brány | nic se neměří | přetažené minuty by se ukázaly až v provozu (ztracená minuta ES i NQ) |
+
+  **Dodatek 1. 12. 2026 (F6 krok B, #1803):** brána je **splněna**. Měřila se seance po 30. 11.
+  (390 minut RTH): server bral data z tasty, Gateway běžel na druhém username bez subskripce
+  a PC zůstalo beze změny. Výsledky (ADMIN-MANUAL kap. 14):
+  - cyklus celého řetězce p95 32,6 s, max 46 s;
+  - 0 přetažených a 0 ztracených minut ES i NQ;
+  - CPU hostitele v konzoli Oracle P95 po hodinách 33–80 % (rezerva 5 p. b.);
+  - RAM 36–43 %, swap 0;
+  - IB Gateway bez pádu.
+
+  Plán B netcup ani placené OCPU nejsou potřeba a `JAVA_HEAP_SIZE` ani limity `cpus:` se
+  nemění. Zátěž sweepu přes IBKR dál přeměří #1856. Výsledek je zapsaný v Rozhodnuto 1. 12.
+  v #1094 spolu s volbou „server trvale aktivní“ (B s podmínkou): migrace #1809 až po #1856
+  a zaplacení subskripce. Ta volba mění variantu A v tabulce výše („migrace nečeká na platbu“).
+  Zapíše ji vlastní dodatek k bodům 2 a 11, připravený v session F15 #1847.
 - **Místo:** boot volume 200 GB; server drží data i repo (~2× data), růst ~5,2 GB/měs. →
   měření komprese parquetů #1855 (dodatek ADR-0029) před první zálohou do repa (#1804),
   hlídka místa #1567.
