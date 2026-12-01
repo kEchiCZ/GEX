@@ -25,7 +25,7 @@ from gexlens_engine.instance import (
     RoleGate,
     read_instance,
     run_viewer,
-    seconds_to_next_minute,
+    watch_role,
 )
 from gexlens_engine.memwatch import MemoryWatch
 from gexlens_engine.storage.sentiment import ensure_sentiment_schema, seed_news_sources
@@ -725,22 +725,6 @@ async def _run_active(
                 waiter.cancel()
         stop.set()
 
-    async def role_watch_loop() -> None:
-        """Role na začátku každé minuty (#1847); prohlížení zastaví všechny smyčky."""
-        while not stop.is_set():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    stop.wait(), timeout=seconds_to_next_minute(dt.datetime.now(dt.UTC))
-                )
-            if stop.is_set():
-                return
-            if gate.poll().role is Role.VIEWER:
-                logger.warning(
-                    "Role stroje: prohlížení — news-engine zastavuje collectory, "
-                    "klasifikaci a push (#1847)"
-                )
-                stop.set()
-
     # Skutečně založené collectory, ne klíče v konfiguraci: klíč bez collectoru
     # (BLS, BEA) tvrdil, že zdroj běží (audit #1473, oddíl 4)
     logger.info(
@@ -761,7 +745,8 @@ async def _run_active(
         alpaca_loop(),
         bluesky_loop(),
         shutdown_watch(),
-        role_watch_loop(),
+        # Role na začátku každé minuty; prohlížení zastaví všechny smyčky (#1847)
+        watch_role(gate, stop),
     )
     return gate.state
 

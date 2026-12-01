@@ -415,6 +415,27 @@ async def run_viewer(
             return current
 
 
+async def watch_role(
+    gate: RoleGate,
+    stop: asyncio.Event,
+    *,
+    now: Callable[[], dt.datetime] = _utcnow,
+) -> None:
+    """Hlídá roli aktivního běhu, který se ukončuje událostí `stop` (news-engine, #1847).
+
+    Na začátku každé minuty přečte roli; prohlížení nastaví `stop`, takže všechny smyčky
+    běhu doběhnou. Skončí taky, když `stop` nastaví někdo jiný (SIGTERM).
+    """
+    while not stop.is_set():
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=seconds_to_next_minute(now()))
+        if stop.is_set():
+            return
+        if gate.poll().role is Role.VIEWER:
+            logger.warning("Role stroje: prohlížení, aktivní běh končí (#1847)")
+            stop.set()
+
+
 def _viewer_status(gate: RoleGate) -> dict[str, object]:
     fields: dict[str, object] = {**VIEWER_STATUS, **gate.status_fields()}
     try:
