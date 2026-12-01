@@ -1,0 +1,482 @@
+"""Role stroje aktivní / prohlížení a nastavení stroje (ADR-0063 body 2, 3 a 12; #1847).
+
+Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnova ho nepřenáší
+(`full_backup.py`, `restore.py`, #1799 a #1800):
+- `instance.json`: role (`active` | `viewer`), epocha a čas poslední změny (`changed_at`, UTC).
+  Zapisuje ho API (F16 #1848) a bootstrap serveru (#1802), engine a news-engine ho jen čtou.
+  **Bez souboru je role aktivní**, takže PC se chová přesně jako před #1847.
+- `instance_settings.json`: nastavení stroje. Engine z něj čte adresu IBKR, která přebíjí
+  hodnoty z PG, aby ji obnova ani synchronizace DB nepřepsala (past #446/#992). Ostatní klíče
+  patří F16.
+- `engine_stopped.json`: potvrzení, že engine po přechodu do prohlížení dopsal minutu
+  a recordery a odpojil se od zdrojů. Čeká na ně orchestrace přepnutí (#1808).
+
+Role se čte na začátku každé minuty. Poškozený soubor je chyba, role se z něj nehádá: při
+startu shodí proces, za běhu platí poslední přečtená role a chyba jde do logu.
+
+Úlohy hostitele (#1857) se ptají příkazem `python -m gexlens_engine.instance role`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import datetime as dt
+import json
+import logging
+import os
+import sys
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import NoReturn, Protocol
+
+logger = logging.getLogger(__name__)
+
+LOCAL_DIR = "local"
+INSTANCE_FILE = "instance.json"
+SETTINGS_FILE = "instance_settings.json"
+STOPPED_FILE = "engine_stopped.json"
+
+#: Kolik sekund smí trvat dopsání recorderů při přechodu do prohlížení. Compose dává
+#: kontejneru při `docker stop` 10 s, tady proces běží dál, takže stačí strop proti zaseknutí.
+STOP_FLUSH_TIMEOUT_S = 30.0
+
+#: Pole /status enginu v roli prohlížení. Přepisují hodnoty posledního aktivního běhu, které
+#: API drží (`StatusStore.update` slučuje): UI nesmí ukazovat „● Live“ ze staré minuty.
+#: `connection` je `None`, ne text: API každou hodnotu kromě `connected` bere jako výpadek IBKR
+#: a při otevřeném trhu by poslalo upozornění i na Telegram (`AlertEngine.observe_connection`).
+#: Stroj v prohlížení spojení nemá a hlídač výpadku na něm neběží (ADR-0063 bod 2).
+VIEWER_STATUS: dict[str, object] = {
+    "engine": "viewer",
+    "connection": None,
+    "last_tick_ts": None,
+}
+
+
+class Role(StrEnum):
+    ACTIVE = "active"
+    VIEWER = "viewer"
+
+
+class InstanceError(ValueError):
+    """Soubor v `data/local/` existuje, ale nejde přečíst nebo má neplatný obsah."""
+
+
+@dataclass(frozen=True)
+class InstanceState:
+    role: Role
+    epoch: int
+    changed_at: dt.datetime | None
+    #: False = `instance.json` chybí a platí výchozí role aktivní
+    present: bool
+
+
+DEFAULT_STATE = InstanceState(Role.ACTIVE, 0, None, present=False)
+
+
+def local_dir(data_dir: Path) -> Path:
+    return data_dir / LOCAL_DIR
+
+
+def _utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
+def _iso(ts: dt.datetime) -> str:
+    """UTC ISO 8601 se `Z`, stejný tvar jako `changed_at` z bootstrapu (#1802)."""
+    return ts.astimezone(dt.UTC).isoformat().replace("+00:00", "Z")
+
+
+def _read_json_object(path: Path) -> dict[str, object] | None:
+    """Objekt JSON ze souboru; `None` = soubor chybí."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise InstanceError(f"{path}: nejde přečíst ({exc})") from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise InstanceError(f"{path}: neplatný JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise InstanceError(f"{path}: čeká se objekt JSON, je {type(data).__name__}")
+    return data
+
+
+def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
+    """Zápis přes dočasný soubor a `os.replace`: čtenář nikdy neuvidí půlku souboru."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _parse_utc(value: object, path: Path, key: str) -> dt.datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InstanceError(f"{path}: `{key}` má být řetězec ISO 8601, je {value!r}")
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise InstanceError(f"{path}: `{key}` není čas ISO 8601 ({value!r})") from exc
+    if parsed.tzinfo is None:
+        raise InstanceError(f"{path}: `{key}` je bez časové zóny ({value!r})")
+    return parsed.astimezone(dt.UTC)
+
+
+def _non_negative_int(value: object, path: Path, key: str) -> int:
+    # bool je v Pythonu podtyp int: `true` by jinak prošlo jako 1
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise InstanceError(f"{path}: `{key}` má být celé číslo ≥ 0, je {value!r}")
+    return value
+
+
+def parse_instance(data: Mapping[str, object], path: Path) -> InstanceState:
+    raw_role = data.get("role")
+    try:
+        role = Role(raw_role) if isinstance(raw_role, str) else None
+    except ValueError:
+        role = None
+    if role is None:
+        raise InstanceError(f"{path}: `role` má být active nebo viewer, je {raw_role!r}")
+    epoch = _non_negative_int(data.get("epoch", 0), path, "epoch")
+    changed_at = _parse_utc(data.get("changed_at"), path, "changed_at")
+    return InstanceState(role, epoch, changed_at, present=True)
+
+
+def read_instance(data_dir: Path) -> InstanceState:
+    """Stav stroje z `data/local/instance.json`; bez souboru role aktivní."""
+    path = local_dir(data_dir) / INSTANCE_FILE
+    data = _read_json_object(path)
+    if data is None:
+        return DEFAULT_STATE
+    return parse_instance(data, path)
+
+
+def read_machine_settings(data_dir: Path) -> dict[str, object]:
+    """Adresa IBKR z `data/local/instance_settings.json`; bez souboru `{}`.
+
+    Vrací jen přítomné klíče `ibkr_host`, `ibkr_port`, `ibkr_client_id` s ověřenou hodnotou.
+    Neplatná hodnota je chyba: tiše ignorovaná by engine poslala na adresu z PG, tedy
+    přesně do pasti, kterou soubor řeší.
+    """
+    path = local_dir(data_dir) / SETTINGS_FILE
+    data = _read_json_object(path)
+    if data is None:
+        return {}
+    machine: dict[str, object] = {}
+    if "ibkr_host" in data:
+        host = data["ibkr_host"]
+        if not isinstance(host, str) or not host.strip():
+            raise InstanceError(f"{path}: `ibkr_host` má být neprázdný řetězec, je {host!r}")
+        machine["ibkr_host"] = host.strip()
+    for key, low, high in (("ibkr_port", 1, 65535), ("ibkr_client_id", 0, 999)):
+        if key not in data:
+            continue
+        value = data[key]
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise InstanceError(f"{path}: `{key}` má být celé číslo {low}–{high}, je {value!r}")
+        machine[key] = value
+    return machine
+
+
+def overlay_machine_settings(
+    stored: Mapping[str, object], machine: Mapping[str, object]
+) -> dict[str, object]:
+    """Nastavení z PG přebité nastavením stroje (past #446/#992).
+
+    Bez souboru (`machine` prázdné) je výsledek totožný se `stored`.
+    """
+    return {**stored, **machine}
+
+
+@dataclass(frozen=True)
+class EngineStopped:
+    """Obsah `engine_stopped.json`. `epoch` a `role_changed_at` párují potvrzení se změnou
+    role, takže starý soubor z dřívějšího zastavení nejde splést s novým (#1808)."""
+
+    stopped_at: dt.datetime
+    epoch: int
+    role_changed_at: dt.datetime | None
+    #: Symbol → poslední minuta, jejíž cyklus doběhl (`run_minute` bez výjimky). Při zavřeném
+    #: trhu nebo bez dat nemusí mít řádek v partici; dorovnání (#1808) bere celé dnešní partice
+    last_written_minute: dict[str, dt.datetime]
+    #: False = dopsání recorderů selhalo nebo nedoběhlo (detail v logu enginu)
+    flushed: bool
+
+
+def write_engine_stopped(data_dir: Path, stopped: EngineStopped) -> Path:
+    path = local_dir(data_dir) / STOPPED_FILE
+    _write_json_atomic(
+        path,
+        {
+            "stopped_at": _iso(stopped.stopped_at),
+            "epoch": stopped.epoch,
+            "role_changed_at": (
+                _iso(stopped.role_changed_at) if stopped.role_changed_at is not None else None
+            ),
+            "last_written_minute": {
+                symbol: _iso(minute)
+                for symbol, minute in sorted(stopped.last_written_minute.items())
+            },
+            "flushed": stopped.flushed,
+        },
+    )
+    return path
+
+
+def read_engine_stopped(data_dir: Path) -> EngineStopped | None:
+    path = local_dir(data_dir) / STOPPED_FILE
+    data = _read_json_object(path)
+    if data is None:
+        return None
+    stopped_at = _parse_utc(data.get("stopped_at"), path, "stopped_at")
+    if stopped_at is None:
+        raise InstanceError(f"{path}: chybí `stopped_at`")
+    raw_minutes = data.get("last_written_minute", {})
+    if not isinstance(raw_minutes, dict):
+        raise InstanceError(f"{path}: `last_written_minute` má být objekt")
+    minutes: dict[str, dt.datetime] = {}
+    for symbol, raw in raw_minutes.items():
+        minute = _parse_utc(raw, path, f"last_written_minute.{symbol}")
+        if minute is not None:
+            minutes[str(symbol)] = minute
+    flushed = data.get("flushed")
+    if not isinstance(flushed, bool):
+        raise InstanceError(f"{path}: `flushed` má být true nebo false, je {flushed!r}")
+    return EngineStopped(
+        stopped_at=stopped_at,
+        epoch=_non_negative_int(data.get("epoch", 0), path, "epoch"),
+        role_changed_at=_parse_utc(data.get("role_changed_at"), path, "role_changed_at"),
+        last_written_minute=minutes,
+        flushed=flushed,
+    )
+
+
+@dataclass
+class RoleGate:
+    """Role čtená na začátku každé minuty a poslední zapsané minuty pro /status (#1847)."""
+
+    data_dir: Path
+    state: InstanceState
+    last_written: dict[str, dt.datetime] = field(default_factory=dict)
+
+    def poll(self) -> InstanceState:
+        """Přečte roli znovu. Neplatný soubor nechá poslední roli a zapíše chybu do logu.
+
+        Za běhu se role nehádá ani nepadá: aktivní stroj s rozbitým souborem sbírá dál
+        a chyba je vidět v logu každou minutu, dokud ji někdo neopraví.
+        """
+        try:
+            state = read_instance(self.data_dir)
+        except InstanceError as exc:
+            logger.error("Stav stroje nejde přečíst, role zůstává %s: %s", self.state.role, exc)
+            return self.state
+        if state.role is not self.state.role or state.epoch != self.state.epoch:
+            logger.warning(
+                "Role stroje: %s (epocha %d) → %s (epocha %d)",
+                self.state.role,
+                self.state.epoch,
+                state.role,
+                state.epoch,
+            )
+        self.state = state
+        return state
+
+    def record_cycle(
+        self, results: Iterable[tuple[str, object | None]], minute: dt.datetime
+    ) -> None:
+        """Zapamatuje minutu u symbolů, jejichž cyklus doběhl (`gather_metrics` vrátil metriky)."""
+        for symbol, metrics in results:
+            if metrics is not None:
+                self.last_written[symbol] = minute
+
+    def status_fields(self) -> dict[str, object]:
+        return {
+            "role": self.state.role.value,
+            "epoch": self.state.epoch,
+            "last_written_minute": {
+                symbol: _iso(minute) for symbol, minute in sorted(self.last_written.items())
+            },
+        }
+
+
+def seconds_to_next_minute(now: dt.datetime) -> float:
+    """Čekání do začátku další minuty nástěnných hodin (nejméně 0,5 s)."""
+    elapsed = now.second + now.microsecond / 1e6
+    return max(0.5, 60.0 - elapsed)
+
+
+async def stop_active(
+    gate: RoleGate,
+    *,
+    flush: Callable[[], Awaitable[None]],
+    disconnect: Callable[[], object],
+    now: Callable[[], dt.datetime] = _utcnow,
+    flush_timeout_s: float = STOP_FLUSH_TIMEOUT_S,
+) -> EngineStopped:
+    """Přechod aktivní → prohlížení (#1847).
+
+    Rozběhnutá minuta je v tu chvíli už dopsaná: brána se ptá na začátku minuty, tedy až po
+    zápisu předchozí. Tady se dopíšou recordery s vlastní periodou (tisky tasty, stín CumΔ),
+    odpojí se zdroje a zapíše se `engine_stopped.json`. Selhání dopsání stop nezastaví, jen ho
+    potvrzení nese (`flushed: false`) a log ho hlásí.
+    """
+    flushed = True
+    try:
+        await asyncio.wait_for(flush(), timeout=flush_timeout_s)
+    except TimeoutError:
+        flushed = False
+        logger.error(
+            "Dopsání recorderů nedoběhlo do %g s, potvrzení nese flushed=false", flush_timeout_s
+        )
+    except Exception:
+        flushed = False
+        logger.exception("Dopsání recorderů selhalo, potvrzení nese flushed=false")
+    try:
+        disconnect()
+    except Exception:
+        logger.exception("Odpojení zdrojů při přechodu do prohlížení selhalo")
+    stopped = EngineStopped(
+        stopped_at=now(),
+        epoch=gate.state.epoch,
+        role_changed_at=gate.state.changed_at,
+        last_written_minute=dict(gate.last_written),
+        flushed=flushed,
+    )
+    path = write_engine_stopped(gate.data_dir, stopped)
+    logger.warning(
+        "Engine zastaven pro roli prohlížení (epocha %d), potvrzení %s; poslední minuty: %s",
+        stopped.epoch,
+        path,
+        {symbol: _iso(minute) for symbol, minute in sorted(stopped.last_written_minute.items())},
+    )
+    return stopped
+
+
+def restart_process() -> NoReturn:
+    """Nahradí proces enginu novým během téhož příkazu (`os.execv`, PID zůstává).
+
+    Aktivní běh má desítky úloh a vláken (supervisor IBKR, který se sám znovu připojí,
+    hlídače výpadku, tasty, NOTIFY, joby na pozadí) a žádný úklid. Nový proces je jediná
+    cesta, po které z aktivního běhu nic nezůstane. Docker restart nepočítá a restart policy
+    se nepoužije.
+    """
+    logger.warning("Nový proces enginu: start v roli podle data/local/instance.json")
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable, "-m", "gexlens_engine"])
+
+
+class StatusPublisher(Protocol):
+    async def status(self, **fields: object) -> None: ...
+
+
+async def run_viewer(
+    data_dir: Path,
+    state: InstanceState,
+    *,
+    publisher: StatusPublisher | None = None,
+    stop: asyncio.Event | None = None,
+    now: Callable[[], dt.datetime] = _utcnow,
+    wait: Callable[[float], Awaitable[None]] | None = None,
+) -> InstanceState | None:
+    """Stroj v roli prohlížení: jen čte roli a publikuje /status, dokud není aktivní.
+
+    Nepřipojuje IBKR ani tasty, nespouští sweep ani joby, nic nezapisuje do `data/` ani PG
+    a neposílá alerty (#1847). Vrátí nový stav, jakmile je role aktivní. `None` vrátí, když
+    se mezitím nastavil `stop` (news-engine při SIGTERM).
+    """
+
+    async def _default_wait(seconds: float) -> None:
+        if stop is None:
+            await asyncio.sleep(seconds)
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=seconds)
+
+    pause = wait or _default_wait
+    gate = RoleGate(data_dir, state)
+    logger.warning(
+        "Role stroje: prohlížení (epocha %d): nesbírá, nezapisuje, neposílá upozornění (#1847)",
+        state.epoch,
+    )
+    while True:
+        if publisher is not None:
+            await publisher.status(**_viewer_status(gate))
+        await pause(seconds_to_next_minute(now()))
+        if stop is not None and stop.is_set():
+            return None
+        current = gate.poll()
+        if current.role is Role.ACTIVE:
+            logger.warning("Role stroje: aktivní (epocha %d), start sběru", current.epoch)
+            return current
+
+
+async def watch_role(
+    gate: RoleGate,
+    stop: asyncio.Event,
+    *,
+    now: Callable[[], dt.datetime] = _utcnow,
+) -> None:
+    """Hlídá roli aktivního běhu, který se ukončuje událostí `stop` (news-engine, #1847).
+
+    Na začátku každé minuty přečte roli; prohlížení nastaví `stop`, takže všechny smyčky
+    běhu doběhnou. Skončí taky, když `stop` nastaví někdo jiný (SIGTERM).
+    """
+    while not stop.is_set():
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=seconds_to_next_minute(now()))
+        if stop.is_set():
+            return
+        if gate.poll().role is Role.VIEWER:
+            logger.warning("Role stroje: prohlížení, aktivní běh končí (#1847)")
+            stop.set()
+
+
+def _viewer_status(gate: RoleGate) -> dict[str, object]:
+    fields: dict[str, object] = {**VIEWER_STATUS, **gate.status_fields()}
+    try:
+        stopped = read_engine_stopped(gate.data_dir)
+    except InstanceError as exc:
+        logger.error("Potvrzení zastavení nejde přečíst: %s", exc)
+        stopped = None
+    fields["last_written_minute"] = (
+        {symbol: _iso(minute) for symbol, minute in sorted(stopped.last_written_minute.items())}
+        if stopped is not None
+        else {}
+    )
+    fields["stopped_at"] = _iso(stopped.stopped_at) if stopped is not None else None
+    return fields
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m gexlens_engine.instance",
+        description="Role stroje (data/local/instance.json, #1847)",
+    )
+    parser.add_argument("command", choices=("role",), help="role: vypíše active nebo viewer")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path(os.environ.get("GEXLENS_DATA_DIR", "data")),
+        help="datový adresář (výchozí GEXLENS_DATA_DIR, jinak ./data)",
+    )
+    args = parser.parse_args(argv)
+    try:
+        state = read_instance(args.data_dir)
+    except InstanceError as exc:
+        print(f"chyba: {exc}", file=sys.stderr)
+        return 2
+    print(state.role.value)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

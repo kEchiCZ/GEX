@@ -302,6 +302,88 @@ Bary podkladu (#221): **Backfill 1min barů** při startu pipeline (aktuální d
 
 Odolnost: **reconnect nesmí umlknout** (#770): `_supervise()` je odolná smyčka nad `_try_connect()` — výjimka v iteraci (padlý odběratel stavu, selhaná resubskripce) se zaloguje a jede se dál, selhaná resubskripce jde rovnou na reconnect; **watchdog běží záměrně mimo supervisora** a křísí mrtvou smyčku (čítač `ConnectionManager.supervisor_restarts` — nenulová hodnota je nález, do logu jde jako vzkříšení supervisora), po `RECONNECT_STALL_ALERT_S` hlásí `connection_stall` (18. 8. byl engine 8 h offline bez jediného řádku). ConnectionManager watchdog (heartbeat 30/15 s + exponenciální reconnect + plná resubskripce — **vč. spot tickeru a realtime barů podkladu** přes `on_resubscribe`), spot fallback last → marketPrice → close (start i o víkendu), discovery s timeoutem a retry (sec-def farm výpadky), výjimka v cyklu nikdy neshodí smyčku, pacing guard historical requestů (≤60/10 min, dedup, priorita).
 
+### Role stroje: aktivní a prohlížení (#1847, ADR-0063 body 2, 3 a 12)
+
+Každý stroj (PC, server) má roli **aktivní** (sbírá a zapisuje) nebo **prohlížení** (jen
+čtení). Stav i nastavení stroje leží v `data/local/`. Ten adresář patří stroji: úplná záloha
+ho vynechává a obnova ho nepřepisuje (kap. 6).
+
+| Soubor | Obsah | Zapisuje | Čte |
+|---|---|---|---|
+| `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API (F16 #1848) | engine, news-engine, CLI |
+| `instance_settings.json` | adresa IBKR: `ibkr_host`, `ibkr_port`, `ibkr_client_id` (další klíče F16) | API (F16), do té doby ručně | engine |
+| `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení | orchestrace přepnutí (#1808), `/status` v prohlížení |
+
+**Bez `instance.json` je role aktivní** a PC se chová přesně jako před #1847. Engine
+i news-engine čtou roli **na začátku každé minuty**.
+
+**Engine aktivní** běží jako dřív. `/status` nese navíc `role`, `epoch`
+a `last_written_minute`, tedy minutu posledního doběhlého cyklu po symbolech. Při zavřeném
+trhu nebo bez dat ta minuta nemusí mít řádek v partici.
+
+**Engine v prohlížení:**
+- nepřipojuje IBKR ani tasty, nespouští sweep ani joby;
+- nic nezapisuje do `data/` ani PG, neposílá upozornění ani Telegram;
+- každou minutu publikuje `/status` s poli `engine: viewer`, `connection: null`,
+  `last_tick_ts: null`, `role`, `epoch`, `last_written_minute` a `stopped_at`
+  (poslední dvě z `engine_stopped.json`).
+
+`connection` je schválně `null`: API bere každý text kromě `connected` jako výpadek IBKR
+a při otevřeném trhu by poslalo upozornění i na Telegram (`AlertEngine.observe_connection`).
+
+UI do F21 (#1853) ukazuje takový engine jako offline („Stale“). API slučuje pole statusu
+(`StatusStore.update`), takže ostatní čísla posledního aktivního běhu tam zůstanou do restartu
+API; řeší F16 (#1848).
+
+**Přechod aktivní → prohlížení** se projeví na začátku další minuty (≤ 60 s):
+1. rozběhnutá minuta je v tu chvíli dopsaná, partice se zapisují hned (kap. 6);
+2. engine dopíše recordery s vlastní periodou (tisky tasty, stín CumΔ), strop 30 s;
+3. odpojí IBKR;
+4. zapíše `engine_stopped.json` (`flushed: false` = dopsání selhalo, detail v logu);
+5. nahradí se novým procesem (`os.execv`), který naběhne v prohlížení. PID ani kontejner se
+   nemění a `RestartCount` neroste.
+
+Nový proces je jediná cesta, po které z aktivního běhu nic nezůstane: supervisor IBKR by se
+sám znovu připojil, hlídače by hlásily výpadek a úlohy na pozadí by zapisovaly.
+
+**Přechod prohlížení → aktivní** je start jako dnes v témže procesu. Bez IBKR proběhne
+degradovaný start z cache discovery přes tasty (#1153) a na IBKR engine přejde sám.
+
+**news-engine** v prohlížení nezaloží nic: žádné schéma, collectory, klasifikaci, push ani
+zápis do PG. Aktivní běh skončí do minuty po přepnutí do prohlížení (`instance.watch_role`),
+SIGTERM funguje jako dřív.
+
+**Poškozený soubor** se nehádá:
+- při startu engine i news-engine skončí chybou (engine kódem 1 přes `_guarded_main`). Restart
+  policy je zkouší znovu a důvod je v logu;
+- za běhu platí poslední přečtená role a chyba jde do logu každou minutu;
+- neplatná hodnota v `instance_settings.json` (prázdný host, port mimo 1–65535, clientId mimo
+  0–999) je chyba stejně.
+
+**Nastavení stroje** přebíjí `.env` i hodnoty ze Settings v PG (past #446/#992), takže obnova
+DB z druhého stroje adresu IBKR nepřepíše. Engine ho čte při startu a při každém čtení
+nastavení z PG. Klíč, který v souboru chybí, se bere z PG jako dřív. Bez souboru se nic
+nemění. Zápis z UI a migrace hodnot z PG přijdou s F16 (#1848).
+
+**Dotaz na roli** pro úlohy hostitele (#1857):
+
+```
+docker compose exec engine python -m gexlens_engine.instance role   # vypíše active nebo viewer
+python -m gexlens_engine.instance role --data-dir data               # mimo kontejner
+```
+
+Exit 0 s rolí na výstupu, exit 2 s chybou na stderr. Výchozí adresář je `GEXLENS_DATA_DIR`,
+jinak `./data`.
+
+**Změna role do F16:** jen na výzvu vlastníka. Zapisuje se celý soubor najednou (dočasný
+soubor a `mv`) jako vlastník souborů `data/` (uid 10001), a epocha se při aktivaci zvedá.
+Endpoint, který to udělá sám, přidá F16 (#1848).
+
+**Server:** bootstrap mu založil roli prohlížení (kap. 14). Engine před #1847 roli nečetl
+a server sbírá jako test (ADR-0063 bod 12). **Před nasazením enginu s #1847 na server**
+nastav roli podle rozhodnutí v PR #1928 (doporučeno `active` jako výjimka testu). Jinak
+engine na serveru po nasazení přestane sbírat a hrozí nečinnost instance Oracle.
+
 ### Provozní upozornění při zavřeném trhu (#1307)
 
 Engine běží i o víkendu, v denní pauze CME (po–čt 16:00–17:00 CT) a o svátcích:
@@ -2432,8 +2514,9 @@ Kroky obnovy, každý až po úspěchu předchozího:
    týž krok (`restore.quarantine_missing`) po `restic restore`.
 8. **Výpis:** doby kroků, chybějící tajemství cíle jen jmény (`config/secret-keys.txt`
    proti prostředí kontejneru, tedy `.env` cíle) a připomínka, když chybí
-   `data/local/instance_settings.json`. Do F15/F16 (#1847, #1848) berou host a port IBKR
-   z obnovené DB zdroje (past #446/#992), proto je po obnově zkontroluj v Settings.
+   `data/local/instance_settings.json`. Od #1847 bere engine adresu IBKR přednostně z něj
+   (kap. 5, Role stroje). Bez souboru platí host a port z obnovené DB zdroje (past #446/#992),
+   proto je po obnově zkontroluj v Settings. Zápis souboru z UI přijde s F16 (#1848).
 
 **Režim výměny DB** (`--swap-db`, jediná implementace pro synchronizaci #1851): `CREATE
 DATABASE <db>_sync_<čas>`, `pg_restore` do ní a pak v jedné transakci ukončení spojení

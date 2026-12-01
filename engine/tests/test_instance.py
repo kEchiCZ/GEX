@@ -1,0 +1,464 @@
+"""Role stroje aktivní / prohlížení a nastavení stroje (#1847, ADR-0063 body 2, 3 a 12)."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from gexlens_engine import __main__ as engine_main
+from gexlens_engine import instance
+from gexlens_engine.config import Settings
+from gexlens_engine.instance import (
+    DEFAULT_STATE,
+    EngineStopped,
+    InstanceError,
+    Role,
+    RoleGate,
+    overlay_machine_settings,
+    read_engine_stopped,
+    read_instance,
+    read_machine_settings,
+    run_viewer,
+    stop_active,
+    watch_role,
+    write_engine_stopped,
+)
+from gexlens_engine.runtime_settings import apply_connection_settings
+
+T0 = dt.datetime(2026, 12, 2, 15, 30, tzinfo=dt.UTC)
+
+
+def write_role(data_dir: Path, role: str, epoch: int = 0) -> None:
+    """Soubor v tvaru, který zakládá bootstrap serveru (#1802) a bude psát API (F16)."""
+    local = data_dir / "local"
+    local.mkdir(parents=True, exist_ok=True)
+    (local / "instance.json").write_text(
+        json.dumps({"role": role, "epoch": epoch, "changed_at": "2026-11-20T14:40:29Z"}),
+        encoding="utf-8",
+    )
+
+
+def tree(data_dir: Path) -> dict[str, tuple[int, int]]:
+    """Spy na `data/`: každý soubor s velikostí a mtime; zápis cokoli změní."""
+    return {
+        str(path.relative_to(data_dir)): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in sorted(data_dir.rglob("*"))
+        if path.is_file()
+    }
+
+
+class FakePublisher:
+    """Zaznamená /status i kanály; `publish` (alerty) se v prohlížení volat nesmí."""
+
+    def __init__(self) -> None:
+        self.statuses: list[dict[str, object]] = []
+        self.published: list[tuple[str, dict[str, object]]] = []
+
+    async def status(self, **fields: object) -> None:
+        self.statuses.append(fields)
+
+    async def publish(self, channel: str, data: dict[str, object]) -> None:
+        self.published.append((channel, data))
+
+
+# --- stav stroje ---------------------------------------------------------------------------
+
+
+def test_bez_souboru_je_role_aktivni(tmp_path: Path) -> None:
+    assert read_instance(tmp_path) == DEFAULT_STATE
+    assert DEFAULT_STATE.role is Role.ACTIVE
+    assert DEFAULT_STATE.present is False
+
+
+def test_tvar_z_bootstrapu_serveru(tmp_path: Path) -> None:
+    write_role(tmp_path, "viewer", epoch=3)
+
+    state = read_instance(tmp_path)
+
+    assert state.role is Role.VIEWER
+    assert state.epoch == 3
+    assert state.changed_at == dt.datetime(2026, 11, 20, 14, 40, 29, tzinfo=dt.UTC)
+    assert state.present is True
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{nedokončený",
+        "[]",
+        json.dumps({"epoch": 1}),
+        json.dumps({"role": "standby"}),
+        json.dumps({"role": "active", "epoch": -1}),
+        json.dumps({"role": "active", "epoch": True}),
+        json.dumps({"role": "active", "changed_at": "2026-11-20T14:40:29"}),
+        json.dumps({"role": "active", "changed_at": 5}),
+    ],
+)
+def test_neplatny_soubor_je_chyba_ne_odhad(tmp_path: Path, content: str) -> None:
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "instance.json").write_text(content, encoding="utf-8")
+
+    with pytest.raises(InstanceError):
+        read_instance(tmp_path)
+
+
+# --- nastavení stroje (past #446/#992) -----------------------------------------------------
+
+
+def write_machine(data_dir: Path, values: dict[str, object]) -> None:
+    (data_dir / "local").mkdir(parents=True, exist_ok=True)
+    (data_dir / "local" / "instance_settings.json").write_text(json.dumps(values), encoding="utf-8")
+
+
+def test_nastaveni_stroje_bez_souboru_je_prazdne(tmp_path: Path) -> None:
+    assert read_machine_settings(tmp_path) == {}
+
+
+def test_nastaveni_stroje_vraci_jen_adresu_ibkr(tmp_path: Path) -> None:
+    write_machine(
+        tmp_path,
+        {"ibkr_host": " ib-gateway ", "ibkr_port": 4003, "peer_url": "https://jinde"},
+    )
+
+    assert read_machine_settings(tmp_path) == {"ibkr_host": "ib-gateway", "ibkr_port": 4003}
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"ibkr_host": ""},
+        {"ibkr_host": 7},
+        {"ibkr_port": 0},
+        {"ibkr_port": "4003"},
+        {"ibkr_port": True},
+        {"ibkr_client_id": 1000},
+    ],
+)
+def test_neplatne_nastaveni_stroje_je_chyba(tmp_path: Path, values: dict[str, object]) -> None:
+    write_machine(tmp_path, values)
+
+    with pytest.raises(InstanceError):
+        read_machine_settings(tmp_path)
+
+
+def test_nastaveni_stroje_prebiji_pg(tmp_path: Path) -> None:
+    """Obnova DB z druhého stroje přinese jeho adresu IBKR; soubor stroje vyhraje."""
+    settings = Settings(_env_file=None, ibkr_host="127.0.0.1", ibkr_port=7496, ibkr_client_id=1)  # type: ignore[call-arg]
+    write_machine(tmp_path, {"ibkr_host": "ib-gateway", "ibkr_port": 4003, "ibkr_client_id": 7})
+    stored_pg: dict[str, object] = {"ibkr_host": "host.docker.internal", "ibkr_port": 4001}
+
+    machine = read_machine_settings(tmp_path)
+    assert apply_connection_settings(settings, machine) is True
+    changed = apply_connection_settings(settings, overlay_machine_settings(stored_pg, machine))
+
+    assert changed is False
+    assert (settings.ibkr_host, settings.ibkr_port, settings.ibkr_client_id) == (
+        "ib-gateway",
+        4003,
+        7,
+    )
+
+
+def test_bez_souboru_plati_pg_jako_dnes(tmp_path: Path) -> None:
+    settings = Settings(_env_file=None, ibkr_host="127.0.0.1", ibkr_port=7496)  # type: ignore[call-arg]
+    stored_pg: dict[str, object] = {"ibkr_host": "host.docker.internal", "ibkr_port": 4001}
+
+    merged = overlay_machine_settings(stored_pg, read_machine_settings(tmp_path))
+
+    assert merged == stored_pg
+    assert apply_connection_settings(settings, merged) is True
+    assert (settings.ibkr_host, settings.ibkr_port) == ("host.docker.internal", 4001)
+
+
+# --- brána role ----------------------------------------------------------------------------
+
+
+def test_brana_pozna_zmenu_role(tmp_path: Path) -> None:
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    assert gate.poll().role is Role.ACTIVE
+
+    write_role(tmp_path, "viewer", epoch=2)
+
+    assert gate.poll().role is Role.VIEWER
+    assert gate.state.epoch == 2
+
+
+def test_brana_pri_poskozenem_souboru_drzi_posledni_roli(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_role(tmp_path, "active", epoch=4)
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    (tmp_path / "local" / "instance.json").write_text("{", encoding="utf-8")
+
+    with caplog.at_level(logging.ERROR):
+        state = gate.poll()
+
+    assert state.role is Role.ACTIVE
+    assert state.epoch == 4
+    assert "nejde přečíst" in caplog.text
+
+
+def test_status_nese_roli_epochu_a_posledni_minutu(tmp_path: Path) -> None:
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    gate.record_cycle([("ES", object()), ("NQ", None)], T0)
+
+    assert gate.status_fields() == {
+        "role": "active",
+        "epoch": 0,
+        "last_written_minute": {"ES": "2026-12-02T15:30:00Z"},
+    }
+
+
+# --- potvrzení zastavení a přechod aktivní → prohlížení --------------------------------------
+
+
+def test_engine_stopped_tam_a_zpet(tmp_path: Path) -> None:
+    stopped = EngineStopped(
+        stopped_at=T0,
+        epoch=5,
+        role_changed_at=T0 - dt.timedelta(seconds=20),
+        last_written_minute={"ES": T0 - dt.timedelta(minutes=1)},
+        flushed=True,
+    )
+
+    path = write_engine_stopped(tmp_path, stopped)
+
+    assert path == tmp_path / "local" / "engine_stopped.json"
+    assert read_engine_stopped(tmp_path) == stopped
+    assert list((tmp_path / "local").glob("*.tmp")) == []
+
+
+async def test_prechod_uprostred_minuty_dopise_minutu_a_dal_nezapisuje(tmp_path: Path) -> None:
+    """Smyčka enginu se ptá na roli na začátku minuty, stejně jako `main()`.
+
+    Role se přepne během zápisu minuty 2: minuta 2 se dopíše, vznikne engine_stopped.json
+    s minutou 2 a minuta 3 se nezapíše.
+    """
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    written: list[dt.datetime] = []
+    calls: list[str] = []
+
+    async def flush() -> None:
+        calls.append("flush")
+
+    minutes = [T0 + dt.timedelta(minutes=k) for k in range(3)]
+    clock = {"now": T0}
+    for minute in minutes:
+        clock["now"] = minute
+        if gate.poll().role is Role.VIEWER:
+            await stop_active(
+                gate,
+                flush=flush,
+                disconnect=lambda: calls.append("disconnect"),
+                now=lambda: clock["now"],
+            )
+            break
+        if minute == minutes[1]:
+            write_role(tmp_path, "viewer", epoch=1)  # změna role uprostřed zápisu minuty 2
+        written.append(minute)
+        gate.record_cycle([("ES", object()), ("NQ", object())], minute)
+
+    assert written == minutes[:2]
+    assert calls == ["flush", "disconnect"]
+    stopped = read_engine_stopped(tmp_path)
+    assert stopped is not None
+    assert stopped.last_written_minute == {"ES": minutes[1], "NQ": minutes[1]}
+    assert stopped.epoch == 1
+    assert stopped.role_changed_at == dt.datetime(2026, 11, 20, 14, 40, 29, tzinfo=dt.UTC)
+    assert stopped.flushed is True
+
+
+async def test_zaseknute_dopsani_stop_nezastavi(tmp_path: Path) -> None:
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    disconnected: list[bool] = []
+
+    async def hang() -> None:
+        await asyncio.sleep(10)
+
+    stopped = await stop_active(
+        gate, flush=hang, disconnect=lambda: disconnected.append(True), flush_timeout_s=0.01
+    )
+
+    assert stopped.flushed is False
+    assert disconnected == [True]
+    assert read_engine_stopped(tmp_path) == stopped
+
+
+async def test_chyba_dopsani_stop_nezastavi(tmp_path: Path) -> None:
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+
+    async def broken() -> None:
+        raise OSError("disk")
+
+    stopped = await stop_active(gate, flush=broken, disconnect=lambda: None)
+
+    assert stopped.flushed is False
+    assert (tmp_path / "local" / "engine_stopped.json").exists()
+
+
+# --- engine v roli prohlížení ---------------------------------------------------------------
+
+
+class FakeClock:
+    """Simulované minuty: `wait` posune hodiny a po `flip_after` minutách přepne roli."""
+
+    def __init__(self, data_dir: Path, *, flip_after: int | None) -> None:
+        self.data_dir = data_dir
+        self.now = T0 + dt.timedelta(seconds=5)
+        self.minutes = 0
+        self.flip_after = flip_after
+
+    async def wait(self, seconds: float) -> None:
+        self.now += dt.timedelta(seconds=seconds)
+        self.minutes += 1
+        if self.flip_after is not None and self.minutes >= self.flip_after:
+            write_role(self.data_dir, "active", epoch=2)
+
+
+async def test_prohlizeni_tri_minuty_bez_zapisu_a_alertu(tmp_path: Path) -> None:
+    """V prohlížení 3 minuty: jen /status, 0 zápisů do data/, 0 alertů; pak start."""
+    write_role(tmp_path, "viewer", epoch=1)
+    write_engine_stopped(
+        tmp_path,
+        EngineStopped(T0, 1, None, {"ES": T0 - dt.timedelta(minutes=1)}, flushed=True),
+    )
+    (tmp_path / "snapshots").mkdir()
+    before = tree(tmp_path)
+    publisher = FakePublisher()
+    clock = FakeClock(tmp_path, flip_after=3)
+
+    state = await run_viewer(
+        tmp_path,
+        read_instance(tmp_path),
+        publisher=publisher,
+        now=lambda: clock.now,
+        wait=clock.wait,
+    )
+
+    assert state is not None and state.role is Role.ACTIVE and state.epoch == 2
+    assert len(publisher.statuses) == 3
+    assert publisher.published == []
+    for fields in publisher.statuses:
+        assert fields["engine"] == "viewer"
+        assert fields["role"] == "viewer"
+        assert fields["epoch"] == 1
+        assert fields["last_tick_ts"] is None
+        assert fields["connection"] is None  # text by API vyhodnotilo jako výpadek IBKR
+        assert fields["last_written_minute"] == {"ES": "2026-12-02T15:29:00Z"}
+    changed = {name for name, meta in tree(tmp_path).items() if before.get(name) != meta} - {
+        str(Path("local") / "instance.json")
+    }
+    assert changed == set()
+
+
+async def test_prohlizeni_skonci_signalem(tmp_path: Path) -> None:
+    write_role(tmp_path, "viewer")
+    stop = asyncio.Event()
+    stop.set()
+
+    assert await run_viewer(tmp_path, read_instance(tmp_path), stop=stop) is None
+
+
+async def test_main_v_prohlizeni_nezaklada_ibkr_ani_pg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`main()` v prohlížení: žádné IB(), PG ani alert; po přepnutí na aktivní start jako dnes."""
+    write_role(tmp_path, "viewer", epoch=1)
+    (tmp_path / "snapshots").mkdir()
+    before = tree(tmp_path)
+    publisher = FakePublisher()
+
+    class ReachedActiveStart(Exception):
+        pass
+
+    def fake_ib() -> None:
+        raise ReachedActiveStart
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("v prohlížení se PG nezakládá")
+
+    async def status_then_flip(**fields: object) -> None:
+        publisher.statuses.append(fields)
+        if len(publisher.statuses) == 3:
+            write_role(tmp_path, "active", epoch=2)
+
+    publisher.status = status_then_flip  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        engine_main,
+        "load_settings",
+        lambda: Settings(_env_file=None, data_dir=tmp_path),  # type: ignore[call-arg]
+    )
+    monkeypatch.setattr(engine_main, "install_stack_dump", lambda: False)
+    monkeypatch.setattr(engine_main, "HttpPublisher", lambda *args: publisher)
+    monkeypatch.setattr(engine_main, "IB", fake_ib)
+    monkeypatch.setattr(engine_main, "create_engine", forbidden)
+    monkeypatch.setattr(instance, "seconds_to_next_minute", lambda now: 0.0)
+
+    with pytest.raises(ReachedActiveStart):
+        await engine_main.main()
+
+    assert len(publisher.statuses) == 3
+    assert all(fields["role"] == "viewer" for fields in publisher.statuses)
+    assert publisher.published == []
+    changed = {name for name, meta in tree(tmp_path).items() if before.get(name) != meta} - {
+        str(Path("local") / "instance.json")
+    }
+    assert changed == set()
+
+
+# --- news-engine: hlídání role aktivního běhu ------------------------------------------------
+
+
+async def test_watch_role_zastavi_aktivni_beh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(instance, "seconds_to_next_minute", lambda now: 0.0)
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    stop = asyncio.Event()
+    task = asyncio.create_task(watch_role(gate, stop))
+    await asyncio.sleep(0.01)
+    assert not stop.is_set()
+
+    write_role(tmp_path, "viewer")
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert stop.is_set()
+
+
+async def test_watch_role_skonci_se_stopem(tmp_path: Path) -> None:
+    stop = asyncio.Event()
+    task = asyncio.create_task(watch_role(RoleGate(tmp_path, DEFAULT_STATE), stop))
+    stop.set()
+
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+# --- CLI pro úlohy hostitele ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"), [(None, "active"), ("active", "active"), ("viewer", "viewer")]
+)
+def test_cli_role(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], role: str | None, expected: str
+) -> None:
+    if role is not None:
+        write_role(tmp_path, role)
+
+    assert instance.main(["role", "--data-dir", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.strip() == expected
+
+
+def test_cli_role_poskozeny_soubor(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "instance.json").write_text("{", encoding="utf-8")
+
+    assert instance.main(["role", "--data-dir", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "chyba" in captured.err

@@ -19,6 +19,14 @@ from collections.abc import Sequence
 
 from sqlalchemy import create_engine
 
+from gexlens_engine.instance import (
+    InstanceState,
+    Role,
+    RoleGate,
+    read_instance,
+    run_viewer,
+    watch_role,
+)
 from gexlens_engine.memwatch import MemoryWatch
 from gexlens_engine.storage.sentiment import ensure_sentiment_schema, seed_news_sources
 from gexlens_news.anomaly_job import AnomalyJob
@@ -216,6 +224,35 @@ def build_collectors(
 
 
 async def run(settings: NewsSettings) -> None:
+    """Běh podle role stroje (#1847, ADR-0063 bod 2).
+
+    Aktivní stroj sbírá jako dřív. V prohlížení neběží collectory, klasifikace ani push
+    a nic se nezapisuje do PG; role se čte na začátku každé minuty. Bez
+    `data/local/instance.json` je role aktivní, takže chování je beze změny.
+    """
+    shutdown = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        # Windows nemá add_signal_handler pro SIGTERM — KeyboardInterrupt
+        # odchytí `main`; proces se tam ukončí korektně
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, shutdown.set)
+    # Neplatný soubor role při startu shodí proces viditelně, role se nehádá
+    state = read_instance(settings.data_dir)
+    while not shutdown.is_set():
+        if state.role is Role.VIEWER:
+            activated = await run_viewer(settings.data_dir, state, stop=shutdown)
+            if activated is None:
+                break
+            state = activated
+        state = await _run_active(settings, state, shutdown)
+    logger.info("news-engine ukončen")
+
+
+async def _run_active(
+    settings: NewsSettings, state: InstanceState, shutdown: asyncio.Event
+) -> InstanceState:
+    """Aktivní běh: skončí po SIGTERM (`shutdown`) nebo po přechodu role do prohlížení."""
     engine = create_engine(settings.database_url, pool_pre_ping=True)
     ensure_sentiment_schema(engine)
     # Registr zdrojů (#578 A): insert-if-missing — ruční editace se nepřepisují
@@ -248,13 +285,9 @@ async def run(settings: NewsSettings) -> None:
     # Hlídka jednotlivých RSS feedů (#1451) — zdraví zdroje vidí jen celek
     feed_watch = FeedWatch([c for c in collectors if isinstance(c, RssCollector)])
 
+    # Konec aktivního běhu pro všechny smyčky: SIGTERM nebo role prohlížení (#1847)
     stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        # Windows nemá add_signal_handler pro SIGTERM — KeyboardInterrupt
-        # odchytí `main`; proces se tam ukončí korektně
-        with contextlib.suppress(NotImplementedError):
-            loop.add_signal_handler(sig, stop.set)
+    gate = RoleGate(settings.data_dir, state)
 
     classification = RuleClassificationJob(engine)
     # Gemini pass (#281): bez klíče se nespouští — pravidlová klasifikace
@@ -682,6 +715,16 @@ async def run(settings: NewsSettings) -> None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=60.0)
 
+    async def shutdown_watch() -> None:
+        """SIGTERM ukončí aktivní běh; po konci běhu z jiného důvodu úloha skončí taky."""
+        waiters = [asyncio.create_task(shutdown.wait()), asyncio.create_task(stop.wait())]
+        try:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+        stop.set()
+
     # Skutečně založené collectory, ne klíče v konfiguraci: klíč bez collectoru
     # (BLS, BEA) tvrdil, že zdroj běží (audit #1473, oddíl 4)
     logger.info(
@@ -689,20 +732,31 @@ async def run(settings: NewsSettings) -> None:
         len(collectors),
         ", ".join(sorted(collector.name for collector in collectors)) or "žádné",
     )
-    await asyncio.gather(
-        runner.run(stop=stop),
-        classification_loop(),
-        reaction_loop(),
-        llm_loop(),
-        ngram_loop(),
-        crowd_loop(),
-        ff_actual_loop(),
-        release_preview_loop(),
-        feed_watch_loop(),
-        alpaca_loop(),
-        bluesky_loop(),
-    )
-    logger.info("news-engine ukončen")
+    try:
+        await asyncio.gather(
+            runner.run(stop=stop),
+            classification_loop(),
+            reaction_loop(),
+            llm_loop(),
+            ngram_loop(),
+            crowd_loop(),
+            ff_actual_loop(),
+            release_preview_loop(),
+            feed_watch_loop(),
+            alpaca_loop(),
+            bluesky_loop(),
+            shutdown_watch(),
+            # Role na začátku každé minuty; prohlížení zastaví všechny smyčky (#1847)
+            watch_role(gate, stop),
+        )
+    finally:
+        # Po přechodu do prohlížení proces běží dál: spojení do PG a HTTP klienti
+        # aktivního běhu se zavřou, další aktivní běh si založí vlastní
+        await fetcher.client.aclose()
+        if publisher is not None:
+            await publisher.close()
+        engine.dispose()
+    return gate.state
 
 
 def status(settings: NewsSettings) -> int:
