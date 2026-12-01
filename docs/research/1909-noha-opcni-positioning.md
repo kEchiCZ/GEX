@@ -9,6 +9,8 @@
 > Zapsáno po skončení seance 1. 12. 2026 (17:00 ET) a sloučeno před rozhodovacím časem K1 první dopředné
 > seance 2. 12. 2026 (15:30 ET = 20:30 UTC); čas sloučení je v historii gitu. Do zápisu nebyl spočítán žádný
 > výnos pravidla K1 ani jeho variant; co bylo vidět dřív, je v oddíle „Co už bylo vidět“.
+> Doplněno 1. 12. 2026 po sloučení: oddíl „Běh na historii 20. 7. – 1. 12. 2026“ a odrážka o něm ve Shrnutí.
+> Ostatní text předregistrace se nezměnil.
 > Jednotky: čisté USD po nákladech (MES 0,744 b = 3,72 $, MNQ 1,11 b = 2,22 $ za round-trip), denní řada přes
 > všechny obchodní dny včetně nul, Sharpe = Ø / σ × √252.
 > **Podle těchto pravidel se neobchoduje.**
@@ -30,6 +32,10 @@
 - **Co čekat:** rok měření umí cíl zamítnout nebo doložit kladnou hranu; Sharpe > 2 doloží zřídka (při
   skutečném Sharpe 3,0 ve 12 % případů). Pozorovaný Sharpe 1,9 po roce znamená „cíl otevřený, kladná hrana
   nedoložena“ (práh 2,14).
+- **Běh na historii (1. 12. 2026, popis, ne důkaz):** K1 má 45 obchodů a Sharpe +0,42 ± 1,63, hrana není
+  odlišitelná od nuly. Přínos positioningu doložen není a vyšel s opačným znaménkem (záporný režim dopadl
+  lépe). Průměr denních USD je nad nulou, K1 se proto měří dopředně s vahou **w = 7**. Kniha MES 2 : 7 má na
+  95 dnech Sharpe 1,34 (bez K1 1,49), kniha MNQ 5 : 1 má 3,25.
 
 ## Co se měří
 
@@ -241,6 +247,85 @@ Kalendář, deklarace rollů, kontrola nocí FOMC a výhrady k barům se dělaj�
 v `1901-dopredne-mereni-noh.md` (kroky 1, 3, 4, 5); hranice rollů zapsané v #1901 se použijí beze změny.
 Hlásí-li hlavička jiný počet dnů než 60 / 126 / 252 / 504 / 756, změnil se kalendář obchodních dnů v enginu:
 rozdíl se zapíše do #1909. Celý výstup jde jako komentář `[AI Agent]` do #1909 s verdiktem a s commitem běhu.
+
+## Běh na historii 20. 7. – 1. 12. 2026 (popis, ne důkaz)
+
+Jediný běh proběhl 1. 12. 2026 ve 22:47 UTC nad commitem `b1f81f1` (sloučení předregistrace ve 22:45 UTC),
+příkazem z oddílu „Postup vyhodnocení“ a s kalendářem exportovaným ve 22:46 UTC. Hlavička hlásí 95
+obchodních dnů a „jediný běh na historii“, oddíl „Výhrady k datům“ je prázdný. Celý výstup je v komentáři
+u #1909. Běh se neopakuje.
+
+**Váha w = 7** (σ 2× `a1_ES` 218,2 $/den za 590 dnů, σ K1 33,3 $/den za 95 dnů). Je zmrazená; v příkazu
+kontrolního bodu je `--weight 7`.
+
+**Pravidlo po běhu na historii:** průměr denních USD K1 je +0,88 $, tedy nad nulou. **K1 se měří dopředně**
+od 2. 12. 2026 a hlavní test pro ES je kniha MES 2 : 7.
+
+### K1 a varianty (1 MES, čisté USD)
+
+| Řada | Obchodů | Na stopu | Σ USD | Ø b na obchod | Kladných | Sharpe (95 %) | maxDD |
+|---|---:|---:|---:|---:|---:|---|---:|
+| **K1**, kladný režim | 45 | 12 | +84 | +0,37 | 49 % | +0,42 (−2,77 až +3,61) | −168 |
+| (a), záporný režim | 43 | 16 | +249 | +1,16 | 51 % | +0,97 (−2,23 až +4,16) | −272 |
+| (b), bez podmínky režimu | 94 | 29 | +362 | +0,77 | 51 % | +1,10 (−2,09 až +4,30) | −327 |
+| (b) od 29. 7. 2024, 590 dnů | 580 | – | +345 | – | – | +0,17 (−1,11 až +1,45) | −1 203 |
+
+- **Hrana K1 není na historii odlišitelná od nuly** (t +0,26, chyba ročního Sharpe ±1,63). Stop zasáhl
+  12 obchodů ze 45.
+- **Přínos positioningu doložen není a vyšel s opačným znaménkem:** Ø K1 − Ø (a) = −0,78 b na obchod,
+  t −0,32 (práh 1,645). Reverze do závěru dopadla v záporném režimu lépe než v kladném, na který K1 sází.
+  Ani tenhle rozdíl nic nedokládá, je hluboko pod chybou odhadu.
+- **Proti buňce H2, ze které hypotéza vznikla** (+2,7 b na obchod, 41 obchodů, bez stopu), dává
+  předregistrované pravidlo +0,37 b na 45 obchodech. Liší se stopem 10 b, časem rozhodnutí, zdrojem režimu
+  a seancemi 30. 11. a 1. 12. 2026 (oba obchody K1 skončily na stopu). Kolik z rozdílu dělá která změna,
+  z jednoho běhu poznat nejde a další běh se kvůli tomu nedělá.
+- Nepodmíněná reverze (b) má za 590 dnů od 29. 7. 2024 Sharpe +0,17: delší řada hranu neukazuje.
+
+### Nohy a knihy na týchž 95 dnech (čisté USD)
+
+| Řada | Σ USD | Sharpe (95 %) | maxDD | Nejhorší den |
+|---|---:|---|---:|---:|
+| `a1_ES` po 1 MES (kniha MES bez K1 je dvojnásobek, Sharpe stejný) | +1 258 | +1,49 (−1,71 až +4,69) | −662 | −394 |
+| **kniha MES 2 : 7** (hlavní test ES) | +3 102 | +1,34 (−1,86 až +4,54) | −1 545 | −789 |
+| kniha MES 2 : 1 (doplňkově, K1 v jednotce ADR-0038) | +2 599 | +1,51 (−1,69 až +4,70) | −1 334 | −789 |
+| `fomc_night_NQ` po 1 MNQ (3 noci) | +486 | +2,25 (−0,96 až +5,46) | −12 | −12 |
+| `s1_NQ` po 1 MNQ | +3 920 | +2,27 (−0,94 až +5,48) | −975 | −613 |
+| **kniha MNQ 5 : 1** (hlavní test NQ) | +6 352 | +3,25 (+0,02 až +6,47) | −716 | −613 |
+| `K3v` (doplňkově) | +8 868 | +3,63 (+0,40 až +6,87) | −1 863 | −1 300 |
+| `K3v` + 7× K1 (doplňkově) | +9 454 | +3,33 (+0,11 až +6,56) | −1 905 | −1 300 |
+
+- **Kniha MES s K1 vyšla hůř než bez ní:** Sharpe 1,34 proti 1,49. K1 s vahou 7 přidala asi 590 $, denní
+  kolísání knihy ale zvedla víc. Rozdíl 0,15 je desetina chyby odhadu a nic nerozhoduje.
+- Korelace K1 × `a1_ES` je +0,12; obě nohy byly aktivní zároveň v 9 dnech.
+- **K potřebnému Sharpe:** při této korelaci a `a1_ES` na 1,36 by kniha MES se Sharpe 2,0 potřebovala K1
+  kolem 1,6 (vzorec z oddílu „Proč tahle hypotéza“). Na historii má K1 0,42 ± 1,63.
+- **Kniha MNQ 5 : 1** má na 95 dnech 3,25. Obě její nohy byly vybrané na datech, která okno obsahuje, a za
+  celou historii do 25. 11. 2026 má táž kniha 1,98 (0,69 až 3,27). Není to nové zjištění ani doklad cíle.
+- Řádky kritérií skript na historii vypisuje jen popisně (u všech řad „SR > 0 nedoloženo“, „SR ≥ 2
+  nezamítnuto“, kolaps ne); verdikt z nich není.
+
+### Data běhu
+
+- **Den bez rozhodnutí:** 27. 11. 2026, zkrácená seance (bary končí ve 13:14 ET).
+- **Režim** v 94 dnech s rozhodnutím: kladný 45×, záporný 43×, neurčený 6×. Všech šest neurčených dnů nemá
+  řádek `levels` se štítkem 15:24 až 15:28 ET: 24. 7. (úrovně 0DTE končí v 15:07 ET), 18. 8. (9:37),
+  4. 9. (10:09), 10. 9. (14:21), 17. 9. (partice neexistuje) a 9. 10. 2026 (10:18). Od 12. 10. 2026 takový
+  den nebyl (36 seancí).
+- **Kalendář:** 1 140 událostí High USD, poslední 4. 12. 2026; stejné řádky jako export z 30. 11. 2026.
+- Skript se od sloučení nezměnil (blob `cd332d6b4e53aa9f62c6e42eb16d6a468ea75815`).
+
+### Co z běhu plyne a co ne
+
+- Podle předregistrovaného pravidla K1 pokračuje. Výsledek +0,42 ji nevyřazuje ani nepotvrzuje.
+- Do kontrolních bodů se nemění pravidlo, okno, stop ani váha. Varianta (a) ani (b) se hlavním pravidlem
+  nestává: vybrat ji teď by byl výběr podle této tabulky.
+- Druhá hypotéza nohy, kterou strop #1909 dovoluje, zůstává nevyužitá.
+- První kontrolní bod je 1. 3. 2027 (60 seancí, rozhoduje jen kolaps):
+
+  ```
+  uv run python scripts/measure_positioning_leg_1909.py --calendar usd_high.csv \
+      --from 2026-12-02 --to 2027-03-01 --weight 7 --roll <hranice z #1901> --events
+  ```
 
 ## Data a jejich stáří
 
