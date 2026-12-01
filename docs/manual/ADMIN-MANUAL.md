@@ -318,14 +318,18 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 i news-engine čtou roli **na začátku každé minuty**.
 
 **Engine aktivní** běží jako dřív. `/status` nese navíc `role`, `epoch`
-a `last_written_minute`, tedy minutu posledního doběhlého cyklu po symbolech.
+a `last_written_minute`, tedy minutu posledního doběhlého cyklu po symbolech. Při zavřeném
+trhu nebo bez dat ta minuta nemusí mít řádek v partici.
 
 **Engine v prohlížení:**
 - nepřipojuje IBKR ani tasty, nespouští sweep ani joby;
 - nic nezapisuje do `data/` ani PG, neposílá upozornění ani Telegram;
-- každou minutu publikuje `/status` s poli `engine: viewer`, `connection: viewer`,
+- každou minutu publikuje `/status` s poli `engine: viewer`, `connection: null`,
   `last_tick_ts: null`, `role`, `epoch`, `last_written_minute` a `stopped_at`
   (poslední dvě z `engine_stopped.json`).
+
+`connection` je schválně `null`: API bere každý text kromě `connected` jako výpadek IBKR
+a při otevřeném trhu by poslalo upozornění i na Telegram (`AlertEngine.observe_connection`).
 
 UI do F21 (#1853) ukazuje takový engine jako offline („Stale“). API slučuje pole statusu
 (`StatusStore.update`), takže ostatní čísla posledního aktivního běhu tam zůstanou do restartu
@@ -350,8 +354,8 @@ zápis do PG. Aktivní běh skončí do minuty po přepnutí do prohlížení (`
 SIGTERM funguje jako dřív.
 
 **Poškozený soubor** se nehádá:
-- při startu engine skončí s kódem 2 a news-engine s chybou, restart policy je zkouší znovu
-  a důvod je v logu;
+- při startu engine i news-engine skončí chybou (engine kódem 1 přes `_guarded_main`). Restart
+  policy je zkouší znovu a důvod je v logu;
 - za běhu platí poslední přečtená role a chyba jde do logu každou minutu;
 - neplatná hodnota v `instance_settings.json` (prázdný host, port mimo 1–65535, clientId mimo
   0–999) je chyba stejně.

@@ -348,6 +348,7 @@ async def test_prohlizeni_tri_minuty_bez_zapisu_a_alertu(tmp_path: Path) -> None
         assert fields["role"] == "viewer"
         assert fields["epoch"] == 1
         assert fields["last_tick_ts"] is None
+        assert fields["connection"] is None  # text by API vyhodnotilo jako výpadek IBKR
         assert fields["last_written_minute"] == {"ES": "2026-12-02T15:29:00Z"}
     changed = {name for name, meta in tree(tmp_path).items() if before.get(name) != meta} - {
         str(Path("local") / "instance.json")

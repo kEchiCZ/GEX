@@ -46,9 +46,12 @@ STOP_FLUSH_TIMEOUT_S = 30.0
 
 #: Pole /status enginu v roli prohlížení. Přepisují hodnoty posledního aktivního běhu, které
 #: API drží (`StatusStore.update` slučuje): UI nesmí ukazovat „● Live“ ze staré minuty.
+#: `connection` je `None`, ne text: API každou hodnotu kromě `connected` bere jako výpadek IBKR
+#: a při otevřeném trhu by poslalo upozornění i na Telegram (`AlertEngine.observe_connection`).
+#: Stroj v prohlížení spojení nemá a hlídač výpadku na něm neběží (ADR-0063 bod 2).
 VIEWER_STATUS: dict[str, object] = {
     "engine": "viewer",
-    "connection": "viewer",
+    "connection": None,
     "last_tick_ts": None,
 }
 
@@ -200,7 +203,8 @@ class EngineStopped:
     stopped_at: dt.datetime
     epoch: int
     role_changed_at: dt.datetime | None
-    #: Symbol → poslední minuta, jejíž cyklus doběhl a zapsal partice
+    #: Symbol → poslední minuta, jejíž cyklus doběhl (`run_minute` bez výjimky). Při zavřeném
+    #: trhu nebo bez dat nemusí mít řádek v partici; dorovnání (#1808) bere celé dnešní partice
     last_written_minute: dict[str, dt.datetime]
     #: False = dopsání recorderů selhalo nebo nedoběhlo (detail v logu enginu)
     flushed: bool

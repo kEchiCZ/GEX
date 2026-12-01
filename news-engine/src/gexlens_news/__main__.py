@@ -732,22 +732,30 @@ async def _run_active(
         len(collectors),
         ", ".join(sorted(collector.name for collector in collectors)) or "žádné",
     )
-    await asyncio.gather(
-        runner.run(stop=stop),
-        classification_loop(),
-        reaction_loop(),
-        llm_loop(),
-        ngram_loop(),
-        crowd_loop(),
-        ff_actual_loop(),
-        release_preview_loop(),
-        feed_watch_loop(),
-        alpaca_loop(),
-        bluesky_loop(),
-        shutdown_watch(),
-        # Role na začátku každé minuty; prohlížení zastaví všechny smyčky (#1847)
-        watch_role(gate, stop),
-    )
+    try:
+        await asyncio.gather(
+            runner.run(stop=stop),
+            classification_loop(),
+            reaction_loop(),
+            llm_loop(),
+            ngram_loop(),
+            crowd_loop(),
+            ff_actual_loop(),
+            release_preview_loop(),
+            feed_watch_loop(),
+            alpaca_loop(),
+            bluesky_loop(),
+            shutdown_watch(),
+            # Role na začátku každé minuty; prohlížení zastaví všechny smyčky (#1847)
+            watch_role(gate, stop),
+        )
+    finally:
+        # Po přechodu do prohlížení proces běží dál: spojení do PG a HTTP klienti
+        # aktivního běhu se zavřou, další aktivní běh si založí vlastní
+        await fetcher.client.aclose()
+        if publisher is not None:
+            await publisher.close()
+        engine.dispose()
     return gate.state
 
 
