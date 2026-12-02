@@ -558,7 +558,42 @@ async def test_main_v_prohlizeni_nezaklada_ibkr_ani_pg(
     changed = {name for name, meta in tree(tmp_path).items() if before.get(name) != meta} - {
         str(Path("local") / "instance.json")
     }
-    assert changed == set()
+    # Jediný zápis v prohlížení: revize služby pro `/instance` (#1848), stav stroje, ne data
+    assert changed == {str(Path("local") / "versions" / "engine.json")}
+    assert set(instance.read_service_versions(tmp_path)) == {"engine"}
+
+
+def test_revize_sluzby_zapis_a_cteni(tmp_path: Path) -> None:
+    instance.write_service_version(
+        tmp_path, "engine", environ={"GEXLENS_BUILD_SHA": "a" * 40}, now=lambda: T0
+    )
+    instance.write_service_version(tmp_path, "news-engine", environ={}, now=lambda: T0)
+
+    versions = instance.read_service_versions(tmp_path)
+
+    assert versions == {
+        "engine": instance.ServiceVersion("a" * 40, T0),
+        "news-engine": instance.ServiceVersion("dev", T0),
+    }
+
+
+def test_revize_sluzby_selhani_zapisu_start_nezastavi(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "local").write_text("soubor místo adresáře", encoding="utf-8")
+
+    with caplog.at_level(logging.ERROR):
+        instance.write_service_version(tmp_path, "engine", environ={})
+
+    assert "Revizi služby engine nejde zapsat" in caplog.text
+
+
+def test_neplatna_revize_sluzby_je_chyba(tmp_path: Path) -> None:
+    (tmp_path / "local" / "versions").mkdir(parents=True)
+    (tmp_path / "local" / "versions" / "engine.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(InstanceError):
+        instance.read_service_versions(tmp_path)
 
 
 # --- news-engine: hlídání role aktivního běhu ------------------------------------------------

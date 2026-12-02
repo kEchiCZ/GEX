@@ -4,6 +4,7 @@ ADR-0063 body 2, 3, 6 a 12. Soubory stavu stroje čte a píše `gexlens_engine.i
 se ověřuje HTTP vrstva a middleware jen pro čtení v roli prohlížení.
 """
 
+import datetime as dt
 import json
 import re
 from pathlib import Path
@@ -18,7 +19,11 @@ from gexlens_api.instance_routes import VIEWER_DETAIL, WRITE_METHODS, viewer_wri
 from gexlens_api.main import create_app
 from gexlens_api.meta_repo import MetaRepository
 from gexlens_engine.config import Settings
-from gexlens_engine.instance import overlay_machine_settings, read_machine_settings
+from gexlens_engine.instance import (
+    overlay_machine_settings,
+    read_machine_settings,
+    write_service_version,
+)
 
 TOKEN = "test-token"
 AUTH = {"X-GEXLens-Token": TOKEN}
@@ -370,6 +375,12 @@ def test_instance_preposle_stav_sluzeb_hostitele(
     monkeypatch.setenv("GEXLENS_BUILD_SHA", "a" * 40)
     viewer_with_peer(settings)
     write_json(local(settings) / "gateway_state.json", {"state": "stopped", "reason": "viewer"})
+    write_service_version(
+        settings.data_dir,
+        "engine",
+        environ={"GEXLENS_BUILD_SHA": "b" * 40},
+        now=lambda: dt.datetime(2026, 12, 2, 12, tzinfo=dt.UTC),
+    )
     (local(settings) / "idle.json").write_text("[1]", encoding="utf-8")
 
     instance = client.get("/instance").json()
@@ -377,7 +388,13 @@ def test_instance_preposle_stav_sluzeb_hostitele(
     assert (instance["role"], instance["epoch"], instance["role_file"]) == ("viewer", 1, True)
     assert instance["changed_at"] == "2026-12-02T12:00:00Z"
     assert instance["peer_url"] == PEER
-    assert instance["versions"]["api"] == "a" * 40
+    assert instance["versions"]["api"]["build_sha"] == "a" * 40
+    assert instance["versions"]["engine"] == {
+        "build_sha": "b" * 40,
+        "started_at": "2026-12-02T12:00:00Z",
+    }
+    # frontend hlásí revizi až od F10 #1807, ops od F7a #1804 (Rozhodnuto 2. 12., 1 A)
+    assert instance["versions"]["frontend"] is None
     assert set(instance["versions"]) == {"engine", "api", "news-engine", "frontend", "ops"}
     assert instance["gateway_state"] == {"state": "stopped", "reason": "viewer"}
     assert instance["idle"] is None
@@ -440,3 +457,14 @@ def test_nastaveni_stroje_po_obnove_z_jineho_stroje_zustanou(
         assert view["ibkr_host"] == "host.docker.internal"
         assert view["ibkr_port"] == 7497
         assert "ibkr_client_id" not in view  # platí `.env` stroje, ne hodnota ze serveru
+
+
+def test_neplatna_revize_sluzby_v_errors(client: TestClient, settings: Settings) -> None:
+    (local(settings) / "versions").mkdir()
+    (local(settings) / "versions" / "engine.json").write_text("{}", encoding="utf-8")
+
+    instance = client.get("/instance").json()
+
+    assert instance["versions"] is None
+    assert "versions" in instance["errors"]
+    assert instance["role"] == "active"  # ostatní pole platí dál

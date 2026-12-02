@@ -17,11 +17,10 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-import os
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -31,21 +30,23 @@ from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from gexlens_api.full_backup import BUILD_SHA_ENV
 from gexlens_engine.instance import (
     GATEWAY_STATE_FILE,
     IDLE_FILE,
     MACHINE_KEYS,
     PEER_URL_KEY,
     SETTINGS_FILE,
+    VERSIONS_DIR,
     InstanceError,
     InstanceState,
     Role,
+    build_sha,
     local_dir,
     migrate_machine_settings,
     read_instance,
     read_local_object,
     read_machine_file,
+    read_service_versions,
     write_local_object,
     write_machine_settings,
     write_role,
@@ -86,14 +87,24 @@ def _utcnow() -> dt.datetime:
 
 
 #: Služby stroje, jejichž revize image nese `GET /instance` (#1807 aktualizace PC, #1851
-#: synchronizace odmítne jinou verzi)
+#: synchronizace odmítne jinou verzi). Rozhodnuto 2. 12. (1 A): služby hlásí revizi samy
+#: při startu; `ops` začne v F7a #1804, frontend v F10 #1807, do té doby `None`.
 SERVICES = ("engine", "api", "news-engine", "frontend", "ops")
 
+#: Start procesu API: `started_at` jeho revize (API ji čte z vlastního prostředí)
+_API_STARTED_AT = dt.datetime.now(dt.UTC).replace(microsecond=0)
 
-def service_versions() -> dict[str, str | None]:
-    """Revize image po službách; `None` = služba svou revizi zatím nehlásí."""
-    versions: dict[str, str | None] = dict.fromkeys(SERVICES)
-    versions["api"] = os.environ.get(BUILD_SHA_ENV, "").strip() or "dev"
+
+def service_versions(data_dir: Path) -> dict[str, dict[str, str] | None]:
+    """Revize image po službách (`build_sha`, `started_at`); `None` = služba ji nehlásí.
+
+    API bere vlastní revizi z prostředí, ostatní z `data/local/versions/` (#1848).
+    Neplatný soubor je `InstanceError`.
+    """
+    versions: dict[str, dict[str, str] | None] = dict.fromkeys(SERVICES)
+    for service, version in read_service_versions(data_dir).items():
+        versions[service] = {"build_sha": version.build_sha, "started_at": _iso(version.started_at)}
+    versions["api"] = {"build_sha": build_sha(), "started_at": _iso(_API_STARTED_AT)}
     return versions
 
 
@@ -363,7 +374,6 @@ def build_instance_router(
     require_token: Callable[..., None],
     status_snapshot: Callable[[], dict[str, object]],
     on_role_change: Callable[[], None],
-    versions: Callable[[], Mapping[str, object]],
     now: Callable[[], dt.datetime] = _utcnow,
 ) -> APIRouter:
     router = APIRouter(tags=["instance"])
@@ -402,6 +412,11 @@ def build_instance_router(
         except InstanceError as exc:
             errors[REQUESTS_DIR] = error_text(exc, data_dir)
             request = None
+        try:
+            versions: dict[str, dict[str, str] | None] | None = service_versions(data_dir)
+        except InstanceError as exc:
+            errors[VERSIONS_DIR] = error_text(exc, data_dir)
+            versions = None
         snapshot = status_snapshot()
         return {
             "role": state.role.value if state is not None else None,
@@ -413,7 +428,7 @@ def build_instance_router(
             ),
             #: False = `instance.json` chybí a platí výchozí role aktivní
             "role_file": state.present if state is not None else None,
-            "versions": versions(),
+            "versions": versions,
             "engine": snapshot.get("engine"),
             "last_written_minute": snapshot.get("last_written_minute"),
             "peer_url": settings.get(PEER_URL_KEY),

@@ -62,7 +62,6 @@ from gexlens_api.instance_routes import (
     ViewerReadOnlyMiddleware,
     build_instance_router,
     role_fields,
-    service_versions,
 )
 from gexlens_api.live import LiveHub, TooManyChannels, TooManySubscribers, parse_channels
 from gexlens_api.meta_repo import MetaRepository
@@ -537,7 +536,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             require_token=require_token,
             status_snapshot=status_store.snapshot,
             on_role_change=publish_status,
-            versions=service_versions,
         )
     )
 

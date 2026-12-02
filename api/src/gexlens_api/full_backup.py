@@ -60,6 +60,7 @@ from starlette.types import Receive, Scope, Send
 from gexlens_api.backup import dump_command, dump_env
 from gexlens_api.security import TOKEN_HEADER, OneTimeTickets
 from gexlens_engine.compute.marketclock import is_market_closed
+from gexlens_engine.instance import BUILD_SHA_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,6 @@ TMP_SUFFIX = ".tmp"
 SHA_PLACEHOLDER = "0" * 64
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 ENV_PREFIXES = ("GEXLENS_", "IBKR_")
-BUILD_SHA_ENV = "GEXLENS_BUILD_SHA"
 # Proměnné, které nastavuje image, ne `.env` — do šablony nepatří
 IMAGE_KEYS = frozenset({BUILD_SHA_ENV})
 

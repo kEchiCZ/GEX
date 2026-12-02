@@ -54,7 +54,6 @@ from sqlalchemy.pool import NullPool
 
 from gexlens_api.backup import connection_args, dump_env
 from gexlens_api.full_backup import (
-    BUILD_SHA_ENV,
     CHUNK_BYTES,
     DATA_PREFIX,
     DUMP_NAME,
@@ -73,6 +72,7 @@ from gexlens_api.full_backup import (
     ensure_outside_backup,
     scan_data,
 )
+from gexlens_engine.instance import BUILD_SHA_ENV
 
 logger = logging.getLogger(__name__)
 

@@ -13,6 +13,7 @@ Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnov
   a recordery a odpojil se od zdrojů. Čeká na ně orchestrace přepnutí (#1808).
 - `gateway_state.json` (#1850) a `idle.json` (#1806) zapisují služby hostitele, API je jen
   přeposílá v `GET /instance`.
+- `versions/<služba>.json`: revize image, kterou služba zapsala při startu (#1848).
 
 Role se čte na začátku každé minuty. Poškozený soubor je chyba, role se z něj nehádá: při
 startu shodí proces, za běhu platí poslední přečtená role a chyba jde do logu.
@@ -44,6 +45,9 @@ SETTINGS_FILE = "instance_settings.json"
 STOPPED_FILE = "engine_stopped.json"
 GATEWAY_STATE_FILE = "gateway_state.json"
 IDLE_FILE = "idle.json"
+#: Revize image po službách (`write_service_version`, #1848)
+VERSIONS_DIR = "versions"
+BUILD_SHA_ENV = "GEXLENS_BUILD_SHA"
 
 #: Adresa IBKR stroje. Je-li soubor stroje, engine tyto klíče z PG nebere vůbec (#1848):
 #: klíč, který v souboru chybí, má hodnotu z `.env`, ne z DB, kterou mohla přepsat obnova
@@ -318,6 +322,60 @@ def read_local_object(data_dir: Path, name: str) -> dict[str, object] | None:
 def write_local_object(data_dir: Path, name: str, payload: Mapping[str, object]) -> None:
     """Zápis souboru v `data/local/` celého najednou (požadavky z UI, #1848)."""
     _write_json_atomic(local_dir(data_dir) / name, payload)
+
+
+@dataclass(frozen=True)
+class ServiceVersion:
+    """Revize image služby, jak ji služba nahlásila při startu (#1848, Rozhodnuto 2. 12. 1 A)."""
+
+    #: commit image (`GEXLENS_BUILD_SHA`, týž jako label revize, který kontroluje deploy
+    #: skript); `dev` = lokální build
+    build_sha: str
+    #: start procesu: soubor po zastavené službě nese revizi jejího posledního startu
+    started_at: dt.datetime
+
+
+def build_sha(environ: Mapping[str, str] = os.environ) -> str:
+    return environ.get(BUILD_SHA_ENV, "").strip() or "dev"
+
+
+def write_service_version(
+    data_dir: Path,
+    service: str,
+    *,
+    environ: Mapping[str, str] = os.environ,
+    now: Callable[[], dt.datetime] = _utcnow,
+) -> None:
+    """Zapíše revizi služby do `data/local/versions/<služba>.json` při startu procesu.
+
+    Zapisuje se v obou rolích: `/instance` ji potřebuje hlavně na stroji v prohlížení
+    (aktualizace PC #1807, synchronizace #1851). Selhání zápisu start nezastaví, jen ho
+    zapíše do logu: verze je pak v `/instance` neznámá, sběr jede dál.
+    """
+    try:
+        write_local_object(
+            data_dir,
+            f"{VERSIONS_DIR}/{service}.json",
+            {"service": service, "build_sha": build_sha(environ), "started_at": _iso(now())},
+        )
+    except OSError:
+        logger.exception("Revizi služby %s nejde zapsat do data/local/%s", service, VERSIONS_DIR)
+
+
+def read_service_versions(data_dir: Path) -> dict[str, ServiceVersion]:
+    """Revize služeb z `data/local/versions/`; neplatný soubor je `InstanceError`."""
+    directory = local_dir(data_dir) / VERSIONS_DIR
+    versions: dict[str, ServiceVersion] = {}
+    for path in sorted(directory.glob("*.json")):
+        data = _read_json_object(path)
+        if data is None:  # smazaný mezi výpisem a čtením
+            continue
+        sha = data.get("build_sha")
+        started_at = _parse_utc(data.get("started_at"), path, "started_at")
+        if not isinstance(sha, str) or not sha or started_at is None:
+            raise InstanceError(f"{path}: čeká se `build_sha` a `started_at`")
+        versions[path.stem] = ServiceVersion(sha, started_at)
+    return versions
 
 
 @dataclass(frozen=True)
