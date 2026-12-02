@@ -5,11 +5,14 @@ Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnov
 - `instance.json`: role (`active` | `viewer`), epocha a čas poslední změny (`changed_at`, UTC).
   Zapisuje ho API (F16 #1848) a bootstrap serveru (#1802), engine a news-engine ho jen čtou.
   **Bez souboru je role aktivní**, takže PC se chová přesně jako před #1847.
-- `instance_settings.json`: nastavení stroje. Engine z něj čte adresu IBKR, která přebíjí
-  hodnoty z PG, aby ji obnova ani synchronizace DB nepřepsala (past #446/#992). Ostatní klíče
-  patří F16.
+- `instance_settings.json`: nastavení stroje (`MACHINE_KEYS`). Engine z něj čte adresu IBKR,
+  která přebíjí hodnoty z PG, aby ji obnova ani synchronizace DB nepřepsala (past #446/#992).
+  Zapisuje ho API (`PUT /settings/{klíč}`, #1848) a při prvním startu do něj přenese hodnoty
+  z PG (`migrate_machine_settings`).
 - `engine_stopped.json`: potvrzení, že engine po přechodu do prohlížení dopsal minutu
   a recordery a odpojil se od zdrojů. Čeká na ně orchestrace přepnutí (#1808).
+- `gateway_state.json` (#1850) a `idle.json` (#1806) zapisují služby hostitele, API je jen
+  přeposílá v `GET /instance`.
 
 Role se čte na začátku každé minuty. Poškozený soubor je chyba, role se z něj nehádá: při
 startu shodí proces, za běhu platí poslední přečtená role a chyba jde do logu.
@@ -39,6 +42,17 @@ LOCAL_DIR = "local"
 INSTANCE_FILE = "instance.json"
 SETTINGS_FILE = "instance_settings.json"
 STOPPED_FILE = "engine_stopped.json"
+GATEWAY_STATE_FILE = "gateway_state.json"
+IDLE_FILE = "idle.json"
+
+#: Adresa IBKR stroje. Je-li soubor stroje, engine tyto klíče z PG nebere vůbec (#1848):
+#: klíč, který v souboru chybí, má hodnotu z `.env`, ne z DB, kterou mohla přepsat obnova
+IBKR_KEYS = ("ibkr_host", "ibkr_port", "ibkr_client_id")
+#: Přepínač „IBKR na serveru“ (ADR-0063 bod 8): čte ho služba Gateway na serveru (#1850)
+IBKR_ON_SERVER_KEY = "ibkr_on_server"
+#: Adresa druhého stroje (`https://…`, jediný zdroj, #1848): `GET /instance` a 409 v prohlížení
+PEER_URL_KEY = "peer_url"
+MACHINE_KEYS = (*IBKR_KEYS, IBKR_ON_SERVER_KEY, PEER_URL_KEY)
 
 #: Kolik sekund smí trvat dopsání recorderů při přechodu do prohlížení. Compose dává
 #: kontejneru při `docker stop` 10 s, tady proces běží dál, takže stačí strop proti zaseknutí.
@@ -158,41 +172,152 @@ def read_instance(data_dir: Path) -> InstanceState:
     return parse_instance(data, path)
 
 
-def read_machine_settings(data_dir: Path) -> dict[str, object]:
-    """Adresa IBKR z `data/local/instance_settings.json`; bez souboru `{}`.
+def _machine_value(key: str, value: object, path: Path) -> object:
+    """Ověřená hodnota jednoho klíče nastavení stroje; neplatná je `InstanceError`."""
+    if key == "ibkr_host":
+        if not isinstance(value, str) or not value.strip():
+            raise InstanceError(f"{path}: `ibkr_host` má být neprázdný řetězec, je {value!r}")
+        return value.strip()
+    if key in ("ibkr_port", "ibkr_client_id"):
+        low, high = (1, 65535) if key == "ibkr_port" else (0, 999)
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise InstanceError(f"{path}: `{key}` má být celé číslo {low}–{high}, je {value!r}")
+        return value
+    if key == IBKR_ON_SERVER_KEY:
+        if not isinstance(value, bool):
+            raise InstanceError(f"{path}: `{key}` má být true nebo false, je {value!r}")
+        return value
+    if key == PEER_URL_KEY:
+        url = value.strip().rstrip("/") if isinstance(value, str) else ""
+        if not url.startswith(("http://", "https://")) or len(url) > 300 or " " in url:
+            raise InstanceError(f"{path}: `{key}` má být adresa http(s)://…, je {value!r}")
+        return url
+    raise InstanceError(f"{path}: `{key}` není nastavení stroje")
 
-    Vrací jen přítomné klíče `ibkr_host`, `ibkr_port`, `ibkr_client_id` s ověřenou hodnotou.
-    Neplatná hodnota je chyba: tiše ignorovaná by engine poslala na adresu z PG, tedy
-    přesně do pasti, kterou soubor řeší.
+
+def _parse_machine(
+    data: Mapping[str, object], path: Path, keys: Iterable[str]
+) -> dict[str, object]:
+    return {key: _machine_value(key, data[key], path) for key in keys if key in data}
+
+
+def read_machine_settings(data_dir: Path) -> dict[str, object] | None:
+    """Adresa IBKR z `data/local/instance_settings.json`; `None` = soubor chybí.
+
+    Vrací jen přítomné klíče `IBKR_KEYS` s ověřenou hodnotou. Neplatná hodnota je chyba:
+    tiše ignorovaná by engine poslala na adresu z PG, tedy přesně do pasti, kterou soubor
+    řeší. Ostatní klíče engine nečte, takže jejich chyba sběr nezastaví.
     """
     path = local_dir(data_dir) / SETTINGS_FILE
     data = _read_json_object(path)
     if data is None:
-        return {}
-    machine: dict[str, object] = {}
-    if "ibkr_host" in data:
-        host = data["ibkr_host"]
-        if not isinstance(host, str) or not host.strip():
-            raise InstanceError(f"{path}: `ibkr_host` má být neprázdný řetězec, je {host!r}")
-        machine["ibkr_host"] = host.strip()
-    for key, low, high in (("ibkr_port", 1, 65535), ("ibkr_client_id", 0, 999)):
-        if key not in data:
-            continue
-        value = data[key]
-        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            raise InstanceError(f"{path}: `{key}` má být celé číslo {low}–{high}, je {value!r}")
-        machine[key] = value
-    return machine
+        return None
+    return _parse_machine(data, path, IBKR_KEYS)
+
+
+def read_machine_file(data_dir: Path) -> dict[str, object] | None:
+    """Všechna nastavení stroje (`MACHINE_KEYS`) ověřená; `None` = soubor chybí (API, #1848)."""
+    path = local_dir(data_dir) / SETTINGS_FILE
+    data = _read_json_object(path)
+    if data is None:
+        return None
+    return _parse_machine(data, path, MACHINE_KEYS)
 
 
 def overlay_machine_settings(
-    stored: Mapping[str, object], machine: Mapping[str, object]
+    stored: Mapping[str, object], machine: Mapping[str, object] | None
 ) -> dict[str, object]:
     """Nastavení z PG přebité nastavením stroje (past #446/#992).
 
-    Bez souboru (`machine` prázdné) je výsledek totožný se `stored`.
+    Bez souboru (`machine` je `None`) je výsledek totožný se `stored`. Se souborem se adresa
+    IBKR z PG nebere vůbec (#1848): obnova DB z druhého stroje by jinak doplnila klíč, který
+    v souboru chybí, cizí hodnotou.
     """
-    return {**stored, **machine}
+    if machine is None:
+        return dict(stored)
+    own = {key: value for key, value in stored.items() if key not in IBKR_KEYS}
+    return {**own, **machine}
+
+
+def write_machine_settings(data_dir: Path, updates: Mapping[str, object]) -> dict[str, object]:
+    """Změní nastavení stroje v `instance_settings.json` a vrátí jeho ověřený obsah (#1848).
+
+    `None` klíč odebere (adresa IBKR pak platí z `.env`). Klíče mimo `MACHINE_KEYS`, které
+    v souboru už jsou, zůstanou. Neplatná hodnota je `InstanceError` a soubor se nezmění.
+    Zápis je celý soubor najednou: engine ho čte při každém pollu nastavení.
+    """
+    path = local_dir(data_dir) / SETTINGS_FILE
+    merged = dict(_read_json_object(path) or {})
+    for key, value in updates.items():
+        if key not in MACHINE_KEYS:
+            raise InstanceError(f"{path}: `{key}` není nastavení stroje")
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = _machine_value(key, value, path)
+    validated = _parse_machine(merged, path, MACHINE_KEYS)
+    _write_json_atomic(path, {**merged, **validated})
+    return validated
+
+
+def migrate_machine_settings(data_dir: Path, stored: Mapping[str, object]) -> dict[str, object]:
+    """Jednorázový přenos adresy IBKR z PG do souboru stroje (#1848).
+
+    Volá se jen bez souboru: jeho vznik je značka, že přenos proběhl, a od té chvíle engine
+    adresu IBKR z PG nebere. Přenesou se jen platné hodnoty `IBKR_KEYS` z `stored`. Neplatná
+    hodnota v PG (engine ji dřív sevřel do mezí) se nepřenese a zapíše se do logu; klíč pak
+    platí z `.env` jako u stroje, který ho v Settings nikdy neměl.
+    """
+    path = local_dir(data_dir) / SETTINGS_FILE
+    migrated: dict[str, object] = {}
+    for key in IBKR_KEYS:
+        if stored.get(key) is None:
+            continue
+        try:
+            migrated[key] = _machine_value(key, stored[key], path)
+        except InstanceError as exc:
+            logger.error("Nastavení %s z PG se do souboru stroje nepřeneslo: %s", key, exc)
+    _write_json_atomic(path, migrated)
+    return migrated
+
+
+def write_role(
+    data_dir: Path,
+    role: Role,
+    *,
+    peer_epoch: int = 0,
+    now: Callable[[], dt.datetime] = _utcnow,
+) -> tuple[InstanceState, bool]:
+    """Nastaví roli v `instance.json`; vrací (nový stav, změnil se?) (#1848, ADR-0063 bod 6).
+
+    - Aktivace (z prohlížení) nastaví epochu na max(vlastní, `peer_epoch`) + 1, takže stroj
+      aktivovaný později má vždy vyšší epochu než druhý stroj.
+    - Přechod do prohlížení epochu nemění.
+    - Táž role nic nezapíše (idempotence): bez souboru je role aktivní, takže aktivace stroje
+      bez souboru soubor nezaloží.
+    Poškozený soubor je `InstanceError`: epochu z něj nejde odvodit.
+    """
+    current = read_instance(data_dir)
+    if role is current.role:
+        return current, False
+    epoch = max(current.epoch, peer_epoch) + 1 if role is Role.ACTIVE else current.epoch
+    changed_at = now().astimezone(dt.UTC).replace(microsecond=0)
+    _write_json_atomic(
+        local_dir(data_dir) / INSTANCE_FILE,
+        {"role": role.value, "epoch": epoch, "changed_at": _iso(changed_at)},
+    )
+    return InstanceState(role, epoch, changed_at, present=True), True
+
+
+def read_local_object(data_dir: Path, name: str) -> dict[str, object] | None:
+    """Objekt JSON ze souboru v `data/local/` (stav služeb hostitele, požadavky z UI);
+    `None` = soubor chybí."""
+    return _read_json_object(local_dir(data_dir) / name)
+
+
+def write_local_object(data_dir: Path, name: str, payload: Mapping[str, object]) -> None:
+    """Zápis souboru v `data/local/` celého najednou (požadavky z UI, #1848)."""
+    _write_json_atomic(local_dir(data_dir) / name, payload)
 
 
 @dataclass(frozen=True)

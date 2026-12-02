@@ -115,8 +115,9 @@ def write_machine(data_dir: Path, values: dict[str, object]) -> None:
     (data_dir / "local" / "instance_settings.json").write_text(json.dumps(values), encoding="utf-8")
 
 
-def test_nastaveni_stroje_bez_souboru_je_prazdne(tmp_path: Path) -> None:
-    assert read_machine_settings(tmp_path) == {}
+def test_nastaveni_stroje_bez_souboru_je_none(tmp_path: Path) -> None:
+    assert read_machine_settings(tmp_path) is None
+    assert instance.read_machine_file(tmp_path) is None
 
 
 def test_nastaveni_stroje_vraci_jen_adresu_ibkr(tmp_path: Path) -> None:
@@ -153,6 +154,7 @@ def test_nastaveni_stroje_prebiji_pg(tmp_path: Path) -> None:
     stored_pg: dict[str, object] = {"ibkr_host": "host.docker.internal", "ibkr_port": 4001}
 
     machine = read_machine_settings(tmp_path)
+    assert machine is not None
     assert apply_connection_settings(settings, machine) is True
     changed = apply_connection_settings(settings, overlay_machine_settings(stored_pg, machine))
 
@@ -173,6 +175,154 @@ def test_bez_souboru_plati_pg_jako_dnes(tmp_path: Path) -> None:
     assert merged == stored_pg
     assert apply_connection_settings(settings, merged) is True
     assert (settings.ibkr_host, settings.ibkr_port) == ("host.docker.internal", 4001)
+
+
+def test_se_souborem_se_adresa_ibkr_z_pg_nebere(tmp_path: Path) -> None:
+    """Klíč, který v souboru chybí, nesmí doplnit DB obnovená z druhého stroje (#1848):
+    platí pro něj `.env` (výchozí `Settings`), ostatní nastavení z PG zůstanou."""
+    settings = Settings(_env_file=None, ibkr_host="127.0.0.1", ibkr_port=7496, ibkr_client_id=1)  # type: ignore[call-arg]
+    write_machine(tmp_path, {"ibkr_host": "ib-gateway"})
+    stored_pg: dict[str, object] = {
+        "ibkr_host": "host.docker.internal",
+        "ibkr_port": 4001,
+        "ibkr_client_id": 9,
+        "batch_size": 40,
+    }
+
+    merged = overlay_machine_settings(stored_pg, read_machine_settings(tmp_path))
+
+    assert merged == {"ibkr_host": "ib-gateway", "batch_size": 40}
+    apply_connection_settings(settings, merged)
+    assert (settings.ibkr_host, settings.ibkr_port, settings.ibkr_client_id) == (
+        "ib-gateway",
+        7496,
+        1,
+    )
+
+
+def test_neplatna_adresa_druheho_stroje_sber_nezastavi(tmp_path: Path) -> None:
+    write_machine(tmp_path, {"ibkr_port": 4003, "peer_url": "ftp://x", "ibkr_on_server": "ano"})
+
+    assert read_machine_settings(tmp_path) == {"ibkr_port": 4003}
+    with pytest.raises(InstanceError):
+        instance.read_machine_file(tmp_path)
+
+
+def test_zapis_nastaveni_stroje(tmp_path: Path) -> None:
+    write_machine(tmp_path, {"ibkr_port": 4003, "budouci_klic": 1})
+
+    saved = instance.write_machine_settings(
+        tmp_path,
+        {
+            "ibkr_host": " ib-gateway ",
+            "peer_url": "https://server.example/",
+            "ibkr_on_server": True,
+        },
+    )
+
+    assert saved == {
+        "ibkr_host": "ib-gateway",
+        "ibkr_port": 4003,
+        "ibkr_on_server": True,
+        "peer_url": "https://server.example",
+    }
+    raw = json.loads((tmp_path / "local" / "instance_settings.json").read_text(encoding="utf-8"))
+    assert raw["budouci_klic"] == 1  # neznámý klíč souboru zůstane
+    assert not list((tmp_path / "local").glob("*.tmp"))  # dočasný soubor po os.replace zmizí
+
+    assert instance.write_machine_settings(tmp_path, {"ibkr_port": None}) == {
+        "ibkr_host": "ib-gateway",
+        "ibkr_on_server": True,
+        "peer_url": "https://server.example",
+    }
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [{"ibkr_port": 0}, {"ibkr_port": "4003"}, {"peer_url": "server"}, {"batch_size": 10}],
+)
+def test_neplatny_zapis_nastaveni_stroje_soubor_nezmeni(
+    tmp_path: Path, updates: dict[str, object]
+) -> None:
+    write_machine(tmp_path, {"ibkr_port": 4003})
+    before = (tmp_path / "local" / "instance_settings.json").read_bytes()
+
+    with pytest.raises(InstanceError):
+        instance.write_machine_settings(tmp_path, updates)
+
+    assert (tmp_path / "local" / "instance_settings.json").read_bytes() == before
+
+
+def test_migrace_z_pg_prenese_jen_platnou_adresu_ibkr(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    stored_pg: dict[str, object] = {
+        "ibkr_host": "host.docker.internal",
+        "ibkr_port": 70000,  # engine dřív sevřel do mezí, do souboru nepatří
+        "ibkr_client_id": 3,
+        "theme": "dark",
+    }
+
+    with caplog.at_level(logging.ERROR):
+        migrated = instance.migrate_machine_settings(tmp_path, stored_pg)
+
+    assert migrated == {"ibkr_host": "host.docker.internal", "ibkr_client_id": 3}
+    assert read_machine_settings(tmp_path) == migrated
+    assert "ibkr_port" in caplog.text
+
+
+def test_migrace_bez_hodnot_v_pg_zalozi_prazdny_soubor(tmp_path: Path) -> None:
+    """Prázdný soubor je značka hotové migrace: adresa IBKR pak platí z `.env`, ne z PG."""
+    assert instance.migrate_machine_settings(tmp_path, {}) == {}
+    assert read_machine_settings(tmp_path) == {}
+
+
+# --- zápis role (F16 #1848, ADR-0063 bod 6) --------------------------------------------------
+
+
+def test_aktivace_zvedne_epochu_nad_druhy_stroj(tmp_path: Path) -> None:
+    write_role(tmp_path, "viewer", epoch=2)
+
+    state, changed = instance.write_role(tmp_path, Role.ACTIVE, peer_epoch=5, now=lambda: T0)
+
+    assert changed is True
+    assert (state.role, state.epoch, state.changed_at) == (Role.ACTIVE, 6, T0)
+    assert read_instance(tmp_path) == state
+
+
+def test_aktivace_bez_epochy_druheho_stroje_zvedne_vlastni(tmp_path: Path) -> None:
+    write_role(tmp_path, "viewer", epoch=2)
+
+    state, _ = instance.write_role(tmp_path, Role.ACTIVE, now=lambda: T0)
+
+    assert state.epoch == 3
+
+
+def test_deaktivace_epochu_nemeni(tmp_path: Path) -> None:
+    write_role(tmp_path, "active", epoch=4)
+
+    state, changed = instance.write_role(tmp_path, Role.VIEWER, peer_epoch=9, now=lambda: T0)
+
+    assert changed is True
+    assert (state.role, state.epoch) == (Role.VIEWER, 4)
+    raw = json.loads((tmp_path / "local" / "instance.json").read_text(encoding="utf-8"))
+    assert raw == {"role": "viewer", "epoch": 4, "changed_at": "2026-12-02T15:30:00Z"}
+
+
+def test_tataz_role_nic_nezapise(tmp_path: Path) -> None:
+    state, changed = instance.write_role(tmp_path, Role.ACTIVE, peer_epoch=3)
+
+    assert changed is False
+    assert state == DEFAULT_STATE
+    assert not (tmp_path / "local" / "instance.json").exists()
+
+
+def test_zapis_role_nad_poskozenym_souborem_je_chyba(tmp_path: Path) -> None:
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "instance.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(InstanceError):
+        instance.write_role(tmp_path, Role.ACTIVE)
 
 
 # --- brána role ----------------------------------------------------------------------------
