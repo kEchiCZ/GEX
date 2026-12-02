@@ -7,7 +7,8 @@
   Rozhodnuto). Plán epiky vlastník schválil 19. 11. komentářem „schvaluji“ (#1094
   issuecomment-7021302156).
   **Dodatek 1. 12. 2026 (bod 12, server trvale aktivní po migraci, #1926) čeká na rozhodnutí
-  vlastníka v PR** (`needs-decision`); volbu „B s podmínkou“ udělal vlastník 1. 12. v #1094.
+  vlastníka v PR** (`needs-decision`); volbu „B s podmínkou“ udělal vlastník 1. 12. v #1094,
+  roli serveru do migrace (A `active`) a F24 #1856 na P1 2. 12. v chatu („2. A, 3. Ano“).
 - **Datum:** 2026-11-19, dodatek 2026-12-01
 - **Mění:** SPEC kap. 8 „Bezpečnost: Vše lokální; API bind na localhost“ (bod 9). Dočasně
   R5 a R1 na serveru do zaplacení subskripce druhého username (bod 8, konec po #1856).
@@ -331,8 +332,8 @@ Always Free (bod 1). A pravidelné přepínání sběru (bod 5) je nejsložitěj
 - Server běží dál jako **test**. Sbírá (tasty a druhý username bez subskripce), ale bez
   Telegramu a klíčů zdrojů zpráv. Jeho data se do PC neslučují a před migrací se odloží
   stranou (#1809 krok 1).
-- Výjimka z pravidla „sbírá vždy jen jeden stroj“ platí jen pro tento test. Roli serveru do
-  migrace rozhoduje otázka níže.
+- Výjimka z pravidla „sbírá vždy jen jeden stroj“ platí jen pro tento test. Server má do
+  migrace roli `active` (vlastník 2. 12., varianta A níže).
 
 **Podmínka migrace:**
 - Migrace #1809 proběhne až po **zaplacení subskripce druhého username** a **splněné bráně
@@ -384,10 +385,11 @@ bývá jen v nouzi, jen tehdy hrozí nečinnost. Hlídka #1806 platí beze změn
 | F19 #1851 | hlavní směr server → PC; PC → server jen jako krok #1808 a #1809, bez samostatné akce |
 | F20 #1852 | PC v prohlížení: „Stáhnout data ze serveru“ a „Aktualizovat PC na verzi serveru“; nouze: „Převzít sběr na PC“ s potvrzením, v nouzi „Vrátit sběr na server“; bez „Nahrát data na server“ a pravidelného „Přepnout sběr“; upozornění nečinnosti jen při serveru v prohlížení |
 | F21 #1853 | rozsah beze změny; banner a připomínka při startu PC jsou po migraci běžný stav PC |
-| F24 #1856 | na kritické cestě k migraci (dosud „po zaplacení“, P2) |
+| F24 #1856 | na kritické cestě k migraci, P1 (vlastník 2. 12.; dosud „po zaplacení“, P2) |
 
 **Role serveru do migrace** (F15 #1847 začne roli číst; bootstrap #1802 dal serveru
-`viewer`, dnešní engine ji nečte a sbírá):
+`viewer`, dnešní engine ji nečte a sbírá). **Vlastník 2. 12.: A.** Před nasazením enginu
+s #1847 na server se jeho `instance.json` přepíše na `active`:
 
 | Varianta | + | − |
 |---|---|---|
