@@ -6,9 +6,14 @@
   (bod 11)). Body zapisují rozhodnutí vlastníka z 12., 13. a 19. 11. 2026 v epice #1094 (sekce
   Rozhodnuto). Plán epiky vlastník schválil 19. 11. komentářem „schvaluji“ (#1094
   issuecomment-7021302156).
-- **Datum:** 2026-11-19
+  **Dodatek 1. 12. 2026 (bod 12, server trvale aktivní po migraci, #1926) přijat 2. 12. 2026**
+  (vlastník v chatu k PR #1928: „Ano“ k dodatku jako celku, „2. A, 3. Ano“ k roli serveru do
+  migrace a F24 #1856 na P1); volbu „B s podmínkou“ udělal vlastník 1. 12. v #1094.
+- **Datum:** 2026-11-19, dodatek 2026-12-01
 - **Mění:** SPEC kap. 8 „Bezpečnost: Vše lokální; API bind na localhost“ (bod 9). Dočasně
   R5 a R1 na serveru do zaplacení subskripce druhého username (bod 8, konec po #1856).
+  Dodatek 1. 12. (bod 12) mění cílový stav bodů 2, 4, 5 a 11: po migraci je server jediný
+  sběr a zapisovatel, přepnutí (#1808) je jen nouzový postup.
   Doplňuje ADR-0024 (dodatek 19. 11.: navázání denního stavu), ADR-0047 bod 1 a 4 (bod návratu,
   aditivní změny) a ADR-0029 (věčný archiv se přenáší a zálohuje, nemaže; komprese #1855).
 - **Implementace:** epika #1094, Fázovaný plán: F1 #1798 (image arm64), F2 #1799, F3 #1800,
@@ -65,6 +70,9 @@ paměť ~44 %, stroj v prohlížení řeší bod 11.
 | C plán B netcup RS 1000 G12 (x86) | x86 jako PC, Gateway bez rizika arm64 | placené, 8 GB RAM; použije se jen při nesplnění brány F6 se stejnými skripty |
 
 ### 2. Dva rovnocenné stroje, vždy jeden aktivní
+> Cílový stav po migraci mění bod 12 (dodatek 1. 12.): server jediný sběr a zapisovatel,
+> PC prohlížení, vývoj a nouzová záloha.
+
 PC a server mají stejný kód, image a skripty. Role stroje je **aktivní** nebo **prohlížení**:
 
 | | Aktivní | Prohlížení |
@@ -135,6 +143,8 @@ Stroj; požadavek do 1 min provede úloha hostitele PC, protože kontejnery nema
 | C příkaz v terminálu | nic nového v UI | vyžaduje terminál, z aplikace nejde |
 
 ### 5. Přepnutí aktivního stroje
+> Bod 12 (dodatek 1. 12.) zužuje přepnutí na nouzové převzetí sběru PC a návrat na server.
+
 1. **Předsynchronizace** za běhu zdroje (bez mezery v datech);
 2. zdroj do prohlížení: dopíše minutu, uloží checkpoint denního stavu (dodatek ADR-0024),
    na serveru se zastaví Gateway;
@@ -295,10 +305,105 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
   nemění. Zátěž sweepu přes IBKR dál přeměří #1856. Výsledek je zapsaný v Rozhodnuto 1. 12.
   v #1094 spolu s volbou „server trvale aktivní“ (B s podmínkou): migrace #1809 až po #1856
   a zaplacení subskripce. Ta volba mění variantu A v tabulce výše („migrace nečeká na platbu“).
-  Zapíše ji vlastní dodatek k bodům 2 a 11, připravený v session F15 #1847.
+  Zapisuje ji bod 12.
 - **Místo:** boot volume 200 GB; server drží data i repo (~2× data), růst ~5,2 GB/měs. →
   měření komprese parquetů #1855 (dodatek ADR-0029) před první zálohou do repa (#1804),
   hlídka místa #1567.
+
+### 12. Dodatek 1. 12. 2026: server trvale aktivní po migraci (varianta B s podmínkou, #1926)
+Brána F6 je splněna (bod 11). Vlastník 1. 12. v #1094 zvolil **B s podmínkou**. Server
+v prohlížení by byl nečinný: 24. 11. bez sběru měl CPU 2,1 % a paměť 12,5 %, tedy pod prahem
+Always Free (bod 1). A pravidelné přepínání sběru (bod 5) je nejsložitější část epiky.
+
+**Cílový stav po migraci (#1809)** nahrazuje „dva rovnocenné stroje“ z bodu 2:
+
+| | Server | PC |
+|---|---|---|
+| Sběr (engine, news-engine, IB Gateway) | ano: druhý username, tasty jako fallback | ne (prohlížení); nouzově převezme sběr |
+| Zápis uživatelských dat | ano | ne (API 409, UI vypnuté prvky) |
+| Noční joby, Telegram, zdroje zpráv | ano | ne |
+| Automatická záloha | do repa serveru (bod 7) | ne; kopie snapshotů serveru na T7 (#1805) |
+| Čtení | ano | ano, z poslední synchronizace |
+| Vývoj, testy nad reálnými daty | ne (#1854) | ano |
+
+**Do migrace (podmínka):**
+- PC je aktivní jako dnes: IBKR hlavního username, Telegram, zdroje zpráv, noční joby,
+  zálohy PC (#1804).
+- Server běží dál jako **test**. Sbírá (tasty a druhý username bez subskripce), ale bez
+  Telegramu a klíčů zdrojů zpráv. Jeho data se do PC neslučují a před migrací se odloží
+  stranou (#1809 krok 1).
+- Výjimka z pravidla „sbírá vždy jen jeden stroj“ platí jen pro tento test. Server má do
+  migrace roli `active` (vlastník 2. 12., varianta A níže).
+
+**Podmínka migrace:**
+- Migrace #1809 proběhne až po **zaplacení subskripce druhého username** a **splněné bráně
+  F24 #1856** (sweep přes IBKR na 2 OCPU).
+- Mění variantu A tabulky brány v bodě 11 („server a migrace nečekají na platbu“). Na platbu
+  teď čeká migrace, server sám ne.
+- Odchylka od R5 a R1 (bod 8) tím skončí **před** migrací, ne po ní. PC sbírá z IBKR hlavního
+  username, dokud server nemá vlastní data IBKR.
+
+**Hlavní username nikdy na server** (beze změny, bod 8). Vlastník 1. 12.: „hlavní účet mám
+přihlášený na lokálním PC, na serveru ho přihlašovat nechci“.
+
+**Telegram a zdroje zpráv:**
+- Po migraci běží jen na serveru, tak jako dnes na PC.
+- Tajemství Telegramu a klíče zdrojů zpráv (Alpaca, Finnhub, Gemini) vloží vlastník na server
+  přes SSH při migraci.
+- `.env` PC je ponechá, protože je potřebuje nouzové převzetí. V prohlížení je PC nepoužívá
+  (role, #1847).
+
+**Synchronizace (bod 4):**
+- Běžně jde jen server → PC („Stáhnout data ze serveru“, PC v prohlížení).
+- Opačný směr PC → server se používá jen jako krok migrace (#1809) a návratu po nouzi (níže).
+- Samostatné tlačítko „Nahrát data na server“ v bloku Stroj odpadá (#1852). Kód obou směrů
+  zůstává jeden (#1851).
+
+**Přepnutí (bod 5) se zužuje na nouzový postup (#1808):**
+- *Nouzové převzetí sběru PC:* server nesbírá nebo je nedostupný → z PC ručně „Převzít sběr
+  na PC“ s epochou max + 1 (bod 6). Je-li server dosažitelný, jde nejdřív do prohlížení
+  a dorovná se (bod 5, kroky 1–3). Jinak se nedorovnává a mezera = doba výpadku.
+- *Návrat na server po nouzi* jde touž cestou jako migrace: PC → server (předsynchronizace,
+  PC do prohlížení, dorovnání, server aktivní). Cíl mezery ≤ 4 min platí pro tento směr.
+- Pravidelné přepínání sběru oběma směry jako běžná funkce odpadá.
+- Pojistka dvou aktivních (bod 6) platí beze změny. Do migrace ale nesmí shodit test serveru
+  (oba stroje aktivní); jak, navrhne #1808.
+
+**Zálohy (bod 7):** beze změny. Do migrace zálohuje aktivní PC na T7 (#1804). Po migraci
+zálohuje server do svého repa a PC kopíruje jeho snapshoty na T7 (#1805).
+
+**Nečinnost (bod 11):** server je do migrace aktivní jako test a po ní aktivní. V prohlížení
+bývá jen v nouzi, jen tehdy hrozí nečinnost. Hlídka #1806 platí beze změny.
+
+**Dopad na fáze #1094:**
+
+| Fáze | Změna |
+|---|---|
+| F11 #1808 | nouzové převzetí sběru PC a návrat na server, pojistka dvou aktivních s výjimkou testu; bez pravidelného přepínání oběma směry |
+| F12 #1809 | „Začíná po“ navíc F24 #1856 a zaplacená subskripce; tajemství Telegramu a zpráv na server; dohled 7 dní s nácvikem nouzového převzetí a návratu místo „server → PC → server“ |
+| F17 #1849 | rozsah beze změny; hodnota hlavně pro restart a nasazení na témže stroji, migraci a návrat po nouzi |
+| F19 #1851 | hlavní směr server → PC; PC → server jen jako krok #1808 a #1809, bez samostatné akce |
+| F20 #1852 | PC v prohlížení: „Stáhnout data ze serveru“ a „Aktualizovat PC na verzi serveru“; nouze: „Převzít sběr na PC“ s potvrzením, v nouzi „Vrátit sběr na server“; bez „Nahrát data na server“ a pravidelného „Přepnout sběr“; upozornění nečinnosti jen při serveru v prohlížení |
+| F21 #1853 | rozsah beze změny; banner a připomínka při startu PC jsou po migraci běžný stav PC |
+| F24 #1856 | na kritické cestě k migraci, P1 (vlastník 2. 12.; dosud „po zaplacení“, P2) |
+
+**Role serveru do migrace** (F15 #1847 začne roli číst; bootstrap #1802 dal serveru
+`viewer`, dnešní engine ji nečte a sbírá). **Vlastník 2. 12.: A.** Před nasazením enginu
+s #1847 na server se jeho `instance.json` přepíše na `active`:
+
+| Varianta | + | − |
+|---|---|---|
+| **A `active` jako výjimka testu (doporučeno)** | server sbírá dál jako dnes; nečinnost nehrozí; kvalita dat server × PC jde měřit dál (#1803) | do migrace dva aktivní stroje; Telegram a klíče zpráv na serveru dál chybí (`.env`), pojistka #1808 musí výjimku znát |
+| B `viewer` podle bootstrapu | jeden aktivní stroj bez výjimky | po nasazení F15 server přestane sbírat: CPU ~2 % a paměť ~12 % (24. 11.) → riziko zastavení instance Oracle; test do migrace odpadá |
+| C F15 na server do migrace nenasazovat | nic se na serveru nemění | verze serveru a PC se rozjedou (#1807 chce stejnou verzi všech služeb); F16 a další nejde na serveru ověřit |
+
+Zamítnuto 1. 12. (vlastník: „B s podmínkou“):
+- A, dva rovnocenné stroje s pravidelným přepínáním (bod 2 A, bod 5): nejsložitější část
+  epiky a server v prohlížení nečinný;
+- engine serveru přes Tailscale na IB Gateway PC: server by závisel na zapnutém PC a sdílel
+  100 lines s PC. Mobil na hlavním username by shodil feed i serveru a obcházelo by to
+  pravidlo hlavního username;
+- dva souběžné sběry (bod 2 C).
 
 ## Důsledky
 - PC zůstává do první migrace (#1809) beze změny chování: výchozí role aktivní, stejné joby,
