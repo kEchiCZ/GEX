@@ -105,6 +105,7 @@ from gexlens_engine.compute.setups import (
 )
 from gexlens_engine.config import Settings, load_settings
 from gexlens_engine.gammacliff import read_expiries_at
+from gexlens_engine.instance import write_service_version
 from gexlens_engine.storage.emrespect_store import EmRespectRepository
 from gexlens_engine.storage.fa_calibration import FaAlphaRepository
 from gexlens_engine.storage.gammacliff_store import gamma_cliff_table
@@ -361,6 +362,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Jednorázová migrace adresy IBKR z PG na pozadí (start nečeká na DB); selhání
         # zopakuje první čtení nastavení nebo `/instance`
         machine_settings.start_migration()
+        # Revize API v `data/local/versions/` pro toho, kdo je čte přímo (ops #1804);
+        # `/instance` bere revizi API z vlastního prostředí (Rozhodnuto 2. 12., 1 A)
+        await asyncio.to_thread(write_service_version, settings.data_dir, "api")
         yield
 
     app = FastAPI(title="GEXLens API", lifespan=lifespan)

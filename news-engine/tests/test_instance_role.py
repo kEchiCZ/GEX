@@ -63,6 +63,22 @@ async def test_bez_souboru_bezi_aktivne_jako_dnes(
     assert fake.calls == [DEFAULT_STATE]
 
 
+async def test_pri_startu_zapise_revizi_sluzby(
+    settings: NewsSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revize pro `/instance` (#1848) se zapíše i v prohlížení, ještě před čekáním na roli."""
+    monkeypatch.setenv("GEXLENS_BUILD_SHA", "c" * 40)
+    write_role(tmp_path, "viewer")
+    monkeypatch.setattr(news_main, "_run_active", FakeActive(tmp_path, then=None))
+
+    task = asyncio.create_task(news_main.run(settings))
+    await asyncio.sleep(0.05)
+    versions = instance.read_service_versions(tmp_path)
+    task.cancel()
+
+    assert versions["news-engine"].build_sha == "c" * 40
+
+
 async def test_prohlizeni_nespusti_aktivni_beh_dokud_neni_aktivni(
     settings: NewsSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

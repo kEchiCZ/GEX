@@ -253,22 +253,31 @@ def test_neplatny_zapis_nastaveni_stroje_soubor_nezmeni(
     assert (tmp_path / "local" / "instance_settings.json").read_bytes() == before
 
 
-def test_migrace_z_pg_prenese_jen_platnou_adresu_ibkr(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_migrace_z_pg_prevede_hodnoty_jako_engine(tmp_path: Path) -> None:
+    """Migrace nezmění, kam se engine připojuje: převede a sevře hodnoty jako poll z PG."""
     stored_pg: dict[str, object] = {
-        "ibkr_host": "host.docker.internal",
-        "ibkr_port": 70000,  # engine dřív sevřel do mezí, do souboru nepatří
-        "ibkr_client_id": 3,
+        "ibkr_host": " host.docker.internal ",
+        "ibkr_port": "4001",  # text z dřívějšího UI engine převedl
+        "ibkr_client_id": 1500.0,  # engine sevřel na 999
         "theme": "dark",
     }
+    settings = Settings(_env_file=None, ibkr_host="127.0.0.1", ibkr_port=7496, ibkr_client_id=1)  # type: ignore[call-arg]
+    apply_connection_settings(settings, stored_pg)
+    engine_used = (settings.ibkr_host, settings.ibkr_port, settings.ibkr_client_id)
 
-    with caplog.at_level(logging.ERROR):
-        migrated = instance.migrate_machine_settings(tmp_path, stored_pg)
+    migrated = instance.migrate_machine_settings(tmp_path, stored_pg)
 
-    assert migrated == {"ibkr_host": "host.docker.internal", "ibkr_client_id": 3}
+    assert migrated == {
+        "ibkr_host": "host.docker.internal",
+        "ibkr_port": 4001,
+        "ibkr_client_id": 999,
+    }
     assert read_machine_settings(tmp_path) == migrated
-    assert "ibkr_port" in caplog.text
+    assert tuple(migrated[key] for key in instance.IBKR_KEYS) == engine_used
+
+
+def test_migrace_vynecha_hodnotu_kterou_engine_ignoroval(tmp_path: Path) -> None:
+    assert instance.migrate_machine_settings(tmp_path, {"ibkr_host": " ", "ibkr_port": "x"}) == {}
 
 
 def test_migrace_bez_hodnot_v_pg_zalozi_prazdny_soubor(tmp_path: Path) -> None:

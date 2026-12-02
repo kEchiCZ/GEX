@@ -37,6 +37,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn, Protocol
 
+from gexlens_engine.runtime_settings import connection_values
+
 logger = logging.getLogger(__name__)
 
 LOCAL_DIR = "local"
@@ -268,19 +270,13 @@ def migrate_machine_settings(data_dir: Path, stored: Mapping[str, object]) -> di
     """Jednorázový přenos adresy IBKR z PG do souboru stroje (#1848).
 
     Volá se jen bez souboru: jeho vznik je značka, že přenos proběhl, a od té chvíle engine
-    adresu IBKR z PG nebere. Přenesou se jen platné hodnoty `IBKR_KEYS` z `stored`. Neplatná
-    hodnota v PG (engine ji dřív sevřel do mezí) se nepřenese a zapíše se do logu; klíč pak
-    platí z `.env` jako u stroje, který ho v Settings nikdy neměl.
+    adresu IBKR z PG nebere. Hodnoty se převedou stejně, jak je engine z PG používal
+    (`runtime_settings.connection_values`: text a desetinné číslo převede, port a clientId
+    sevře do mezí, prázdný host vynechá), takže se po migraci nezmění, kam se engine připojuje.
+    Prázdné `stored` založí prázdný soubor: adresa IBKR pak platí z `.env`.
     """
     path = local_dir(data_dir) / SETTINGS_FILE
-    migrated: dict[str, object] = {}
-    for key in IBKR_KEYS:
-        if stored.get(key) is None:
-            continue
-        try:
-            migrated[key] = _machine_value(key, stored[key], path)
-        except InstanceError as exc:
-            logger.error("Nastavení %s z PG se do souboru stroje nepřeneslo: %s", key, exc)
+    migrated = _parse_machine(connection_values(stored), path, IBKR_KEYS)
     _write_json_atomic(path, migrated)
     return migrated
 

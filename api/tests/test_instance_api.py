@@ -7,6 +7,8 @@ se ověřuje HTTP vrstva a middleware jen pro čtení v roli prohlížení.
 import datetime as dt
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -468,3 +470,47 @@ def test_neplatna_revize_sluzby_v_errors(client: TestClient, settings: Settings)
     assert instance["versions"] is None
     assert "versions" in instance["errors"]
     assert instance["role"] == "active"  # ostatní pole platí dál
+
+
+def test_start_api_preneese_adresu_ibkr_a_zapise_revizi(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Migrace běží při startu API (lifespan), ne až při prvním čtení Settings."""
+    monkeypatch.setenv("GEXLENS_BUILD_SHA", "d" * 40)
+    MetaRepository(settings).setting_put("ibkr_port", 4001)
+    machine_file = settings.data_dir / "local" / "instance_settings.json"
+
+    with TestClient(create_app(settings)):
+        for _ in range(200):  # migrace jede ve vlákně na pozadí
+            if machine_file.exists():
+                break
+            time.sleep(0.01)
+
+    assert json.loads(machine_file.read_text(encoding="utf-8")) == {"ibkr_port": 4001}
+    version = json.loads(
+        (settings.data_dir / "local" / "versions" / "api.json").read_text(encoding="utf-8")
+    )
+    assert version["build_sha"] == "d" * 40
+
+
+def test_soubezne_aktivace_nedaji_stejnou_epochu(client: TestClient, settings: Settings) -> None:
+    """Zámek kolem zápisu role: každá skutečná aktivace má vlastní epochu (ADR-0063 bod 6)."""
+    set_role(settings, "viewer", epoch=1)
+
+    def toggle(role: str) -> dict[str, object]:
+        response = client.put("/instance/role", json={"role": role}, headers=AUTH)
+        assert response.status_code == 200, response.text
+        result: dict[str, object] = response.json()
+        return result
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(toggle, ["active", "viewer"] * 10))
+
+    epochs = sorted(
+        int(str(result["epoch"]))
+        for result in results
+        if result["role"] == "active" and result["changed"]
+    )
+    assert epochs == list(range(2, 2 + len(epochs)))  # bez dvojic a bez mezer
+    stored = json.loads((local(settings) / "instance.json").read_text(encoding="utf-8"))
+    assert stored["epoch"] == 1 + len(epochs)

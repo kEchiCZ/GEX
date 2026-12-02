@@ -379,6 +379,7 @@ def build_instance_router(
     router = APIRouter(tags=["instance"])
     guard = [Depends(require_token)]
     requests_lock = threading.Lock()
+    role_lock = threading.Lock()
 
     @router.get("/instance")
     def instance_state() -> dict[str, object]:
@@ -438,16 +439,22 @@ def build_instance_router(
             "errors": errors,
         }
 
+    def _write_role(body: RoleIn) -> tuple[InstanceState, bool]:
+        # Zámek: dva souběžné požadavky by sdílely dočasný soubor a mohly dát stejnou epochu
+        with role_lock:
+            return write_role(data_dir, body.role, peer_epoch=body.peer_epoch, now=now)
+
     @router.put("/instance/role", dependencies=guard)
-    def instance_role(body: RoleIn) -> dict[str, object]:
+    async def instance_role(body: RoleIn) -> dict[str, object]:
         """Změní roli stroje (`instance.json`); engine ji převezme na začátku minuty (#1847).
 
         Aktivace zvedne epochu na max(vlastní, `peer_epoch`) + 1, přechod do prohlížení epochu
         nemění, táž role nic nezapíše. Orchestraci přepnutí (synchronizace, dorovnání) dělá
-        #1808, ne tento endpoint.
+        #1808, ne tento endpoint. `async def` kvůli `on_role_change`: push do WS sahá na
+        `asyncio.Queue`, která thread-safe není (#554 L6); soubor se píše ve vlákně.
         """
         try:
-            state, changed = write_role(data_dir, body.role, peer_epoch=body.peer_epoch, now=now)
+            state, changed = await asyncio.to_thread(_write_role, body)
         except InstanceError as exc:
             raise HTTPException(
                 500, f"Stav stroje nejde přečíst, oprav ho ručně: {error_text(exc, data_dir)}"
@@ -469,8 +476,9 @@ def build_instance_router(
         with requests_lock:
             try:
                 current = read_request(data_dir, body.kind)
-            except InstanceError:
-                current = None  # poškozený soubor přepíše nový požadavek
+            except InstanceError as exc:
+                logger.error("Poškozený požadavek přepisuje nový požadavek: %s", exc)
+                current = None
             if current is not None and current.get("state") in OPEN_STATES:
                 response.status_code = 200
                 return current

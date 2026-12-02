@@ -366,8 +366,7 @@ SIGTERM funguje jako dřív.
 
 **Nastavení stroje** přebíjí `.env` i hodnoty ze Settings v PG (past #446/#992), takže obnova
 DB z druhého stroje adresu IBKR nepřepíše. Engine ho čte při startu a při každém čtení
-nastavení z PG. Klíč, který v souboru chybí, se bere z PG jako dřív. Bez souboru se nic
-nemění.
+nastavení z PG. Bez souboru se nic nemění (adresa IBKR z PG jako dřív).
 
 Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
 - **Se souborem stroje se adresa IBKR z PG nebere vůbec.** Klíč, který v souboru chybí, má
@@ -379,9 +378,19 @@ Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
   (NOTIFY jako u ostatních nastavení). `GET /settings` je ukazuje ze souboru. Neplatná hodnota
   je 422 a soubor se nezmění; `null` klíč odebere (pak platí `.env`).
 - **Jednorázová migrace:** bez souboru ho API založí při startu (a při prvním čtení Settings
-  nebo `/instance`) z platných hodnot adresy IBKR v PG. Vznik souboru je značka, že migrace
-  proběhla: PC dostane `{"ibkr_port": 4001}`, server prázdný soubor, chování se nezmění.
-  Neplatná hodnota v PG (engine ji dřív sevřel do mezí) se nepřenese a jde do logu API.
+  nebo `/instance`) z adresy IBKR v PG, převedené stejně jako ji engine z PG používal
+  (`runtime_settings.connection_values`: text a desetinné číslo převede, port a clientId sevře
+  do mezí, prázdný host vynechá). Vznik souboru je značka, že migrace proběhla: PC dostane
+  `{"ibkr_port": 4001}`, server prázdný soubor, kam se engine připojuje, se nezmění. Obnova
+  na cíl bez souboru stroje založí prázdný soubor (kap. 14), aby API při startu nepřevzalo
+  adresu z obnovené DB zdroje.
+- **Zápis ze Settings je přísnější než dřív:** port mimo 1–65535, clientId mimo 0–999, text
+  místo čísla nebo prázdný host vrátí 422 a nic se neuloží. Dřív se hodnota uložila do PG
+  a engine ji tiše sevřel do mezí (port 0 z prázdného pole jako 1), tedy připojení jinam, než
+  ukazovaly Settings.
+- **API a engine se nasazují i vracejí spolu** (pin `GEXLENS_IMAGE_TAG`, kap. 3): API s #1848
+  a engine bez #1847 by změny adresy IBKR ze Settings psalo do souboru, který engine nečte;
+  API bez #1848 s enginem #1848 by je psalo do PG, kterou engine se souborem stroje nebere.
 - **Revize služeb:** engine a news-engine při startu zapíšou `versions/<služba>.json`. Je to
   jediný zápis enginu v prohlížení a patří stroji, ne datům. `ops` začne revizi hlásit v F7a
   #1804, frontend v F10 #1807; do té doby je v `/instance` `null`.
@@ -1455,7 +1464,7 @@ Interaktivní dokumentace: `http://127.0.0.1:8010/docs` (OpenAPI; dev stack `:80
 | `PUT /instance/role` `{"role": "active"\|"viewer", "peer_epoch"?: int}` | Za tokenem: změna role; aktivace = epocha max(vlastní, `peer_epoch`) + 1, deaktivace epochu nemění, táž role `changed: false` |
 | `POST /instance/requests` `{"kind": "update_pc"\|"ibkr_login"}`, `PUT /instance/requests/{kind}` `{id, state, detail?}` | Za tokenem: požadavek z UI pro úlohu hostitele do `data/local/requests/` (201; čekající požadavek téhož druhu vrátí 200 beze změny). Úloha hostitele zapíše průběh `running` a výsledek `done`/`failed` (404 cizí `id`, 409 uzavřený požadavek) |
 | `POST /internal/status`, `POST /internal/publish` | **Ingest z enginu** — vyžaduje hlavičku `X-GEXLens-Token` (#542). Od #949 tu API vyhodnocuje **provozní alerty** `AlertEngine.observe_connection` / `observe_disk` (výpadek spojení s IBKR, obsazení disku přes limit) — ze **snímku** statusu, ne z těla requestu (engine posílá jen změněné klíče); obě hlášky jsou hranové. Výpadek spojení se při zavřeném trhu podle rozvrhu CME nehlásí a hrana se nenatahuje — trvá-li i po otevření, ohlásí ho první status po otevření (#1307, kap. 5). Do té doby byl `AlertEngine` mrtvý kód; pravidla `price_cross` / `cum_delta_jump` / `dominant_strike_change` odstraněna jako překonaná (`LevelProximityWatcher`), `POST /alerts` je přestává přijímat, CRUD `/alerts` zůstává |
-| `PUT /settings/{key}` | Zápis nastavení + `pg_notify` na kanál watchlistu (#992) — engine se probudí do sekund. Jen klíče z `WRITABLE_SETTINGS`, jinak 422. Validace podle klíče: přepínače Telegramu bool, seznamy zdrojů zpráv seznam řetězců, parametry účtu plánu QQQ kladné číslo nebo `null` (kap. 4, #1743) |
+| `PUT /settings/{key}` | Zápis nastavení + `pg_notify` na kanál watchlistu (#992) — engine se probudí do sekund. Jen klíče z `WRITABLE_SETTINGS`, jinak 422. Validace podle klíče: přepínače Telegramu bool, seznamy zdrojů zpráv seznam řetězců, parametry účtu plánu QQQ kladné číslo nebo `null` (kap. 4, #1743). **Nastavení stroje** (#1848) jde do `data/local/instance_settings.json`, ne do PG: `ibkr_host` neprázdný text, `ibkr_port` celé číslo 1–65535, `ibkr_client_id` 0–999, `ibkr_on_server` bool, `peer_url` `http(s)://…`; `null` klíč odebere, neplatná hodnota 422 a soubor beze změny (kap. 5 Role stroje) |
 | `GET /backup/postgres` | Stream `pg_dump -Fc` — vyžaduje `X-GEXLens-Token` (#542) |
 | `GET /backup/full` | Úplná záloha jedním balíčkem jako tar s přesným `Content-Length` (#1799, kap. 6 a 14): celá PG, `data/` bez `ticks/`, `logs/`, `local/`, `backup/tmp/`, `*.tmp`, konfigurace bez tajemství, manifest, `RESTORE.md`. Vyžaduje `X-GEXLens-Token`, nebo `?ticket=` z lístku níže; 409 při běžící záloze |
 | `POST /backup/full/ticket` | Jednorázový lístek pro `GET /backup/full?ticket=…` (#1801): `{ticket, filename}`, platí 5 min a jednou, jen s `X-GEXLens-Token`; neplatný, použitý nebo prošlý lístek = 401 |
@@ -2565,11 +2574,11 @@ Kroky obnovy, každý až po úspěchu předchozího:
    daty tak přesune novější partice do karantény, nesmaže je. Synchronizace (#1851) volá
    týž krok (`restore.quarantine_missing`) po `restic restore`.
 8. **Výpis:** doby kroků, chybějící tajemství cíle jen jmény (`config/secret-keys.txt`
-   proti prostředí kontejneru, tedy `.env` cíle) a připomínka, když chybí
-   `data/local/instance_settings.json`. Od #1847 bere engine adresu IBKR přednostně z něj
-   (kap. 5, Role stroje). Bez souboru platí host a port z obnovené DB zdroje (past #446/#992),
-   proto je po obnově zkontroluj v Settings. Od #1848 soubor založí API při prvním startu
-   z PG cíle a Settings zapisují do něj (kap. 5, Role stroje).
+   proti prostředí kontejneru, tedy `.env` cíle) a řádek, když cíl neměl
+   `data/local/instance_settings.json`. Obnova ho pak založí prázdný (#1848): engine bere
+   adresu IBKR přednostně z něj (kap. 5, Role stroje), a bez souboru by API při startu
+   převzalo host a port z obnovené DB zdroje (past #446/#992). Adresa IBKR cíle tak platí
+   z jeho `.env`, dokud ji někdo nenastaví v Settings (zapisují do souboru stroje).
 
 **Režim výměny DB** (`--swap-db`, jediná implementace pro synchronizaci #1851): `CREATE
 DATABASE <db>_sync_<čas>`, `pg_restore` do ní a pak v jedné transakci ukončení spojení

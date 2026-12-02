@@ -401,6 +401,18 @@ def test_shodne_soubory_se_preskoci(tmp_path: Path, fake_pg: FakePg) -> None:
     assert report.skipped == len(SOURCE_FILES)
 
 
+def test_cil_bez_souboru_stroje_dostane_prazdny(tmp_path: Path, fake_pg: FakePg) -> None:
+    """API by jinak při startu přeneslo adresu IBKR z obnovené DB zdroje (#1848)."""
+    package = _package(tmp_path, _source_data(tmp_path / "zdroj"))
+    target = tmp_path / "cil"
+
+    report = _restore(package, target)
+
+    assert report.instance_settings_created
+    assert json.loads((target / restore.INSTANCE_SETTINGS).read_text(encoding="utf-8")) == {}
+    assert "obnova založila prázdný" in restore.render_report(report)
+
+
 def test_data_local_zustane_beze_zmeny(tmp_path: Path, fake_pg: FakePg) -> None:
     package = _package(tmp_path, _source_data(tmp_path / "zdroj"))
     target = tmp_path / "cil"
@@ -414,7 +426,7 @@ def test_data_local_zustane_beze_zmeny(tmp_path: Path, fake_pg: FakePg) -> None:
 
     after = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before}
     assert after == before
-    assert not report.instance_settings_missing
+    assert not report.instance_settings_created
     assert not (target / "local/pred-obnovou").exists()
 
 
@@ -513,8 +525,11 @@ def test_adresar_meta_zivy_soubor_a_novy_soubor_jsou_upozorneni(
     assert (target / LIVE).read_bytes().endswith(b"dalsi minuta")
     assert (target / "derived/ES/2026-11-25.parquet").read_bytes() == b"po manifestu"
     assert fake_pg.restores == [("gexlens", DUMP_BYTES, True)]
-    # data/local/ zdroje se do cíle nedostane, ani když ho snímek omylem má
-    assert not (target / "local").exists()
+    # data/local/ zdroje se do cíle nedostane, ani když ho snímek omylem má; cíl bez souboru
+    # stroje dostane jen prázdný (#1848)
+    local_files = sorted(path for path in (target / "local").rglob("*") if path.is_file())
+    assert local_files == [target / restore.INSTANCE_SETTINGS]
+    assert json.loads(local_files[0].read_text(encoding="utf-8")) == {}
 
 
 def test_adresar_meta_zmeneny_stary_soubor_je_chyba(tmp_path: Path, fake_pg: FakePg) -> None:
@@ -729,7 +744,9 @@ def test_obnova_na_cistem_stroji_shodne_pocty_a_sha256(
     assert _counts(target_url) == source_counts
     assert _hashes(target) == _hashes(tmp_path / "zdroj" / "data")
     assert (instance.read_bytes(), instance.stat().st_mtime_ns) == instance_before
-    assert not (target / restore.INSTANCE_SETTINGS).exists()  # nastavení stroje zdroje ne
+    # nastavení stroje zdroje ne: cíl dostane prázdný soubor, adresa IBKR z jeho .env (#1848)
+    assert (target / restore.INSTANCE_SETTINGS).read_text(encoding="utf-8").strip() == "{}"
+    assert "obnova založila prázdný" in output
     assert not (target / "logs").exists()
     assert "Obnova hotová" in output
     assert "GEXLENS_API_TOKEN" in output
