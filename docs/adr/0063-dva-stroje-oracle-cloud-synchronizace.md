@@ -6,9 +6,9 @@
   (bod 11)). Body zapisují rozhodnutí vlastníka z 12., 13. a 19. 11. 2026 v epice #1094 (sekce
   Rozhodnuto). Plán epiky vlastník schválil 19. 11. komentářem „schvaluji“ (#1094
   issuecomment-7021302156).
-  **Dodatek 1. 12. 2026 (bod 12, server trvale aktivní po migraci, #1926) čeká na rozhodnutí
-  vlastníka v PR** (`needs-decision`); volbu „B s podmínkou“ udělal vlastník 1. 12. v #1094,
-  roli serveru do migrace (A `active`) a F24 #1856 na P1 2. 12. v chatu („2. A, 3. Ano“).
+  **Dodatek 1. 12. 2026 (bod 12, server trvale aktivní po migraci, #1926) přijat 2. 12. 2026**
+  (vlastník v chatu k PR #1928: „Ano“ k dodatku jako celku, „2. A, 3. Ano“ k roli serveru do
+  migrace a F24 #1856 na P1); volbu „B s podmínkou“ udělal vlastník 1. 12. v #1094.
 - **Datum:** 2026-11-19, dodatek 2026-12-01
 - **Mění:** SPEC kap. 8 „Bezpečnost: Vše lokální; API bind na localhost“ (bod 9). Dočasně
   R5 a R1 na serveru do zaplacení subskripce druhého username (bod 8, konec po #1856).
