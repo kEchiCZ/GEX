@@ -30,6 +30,7 @@ import datetime as dt
 import json
 import logging
 import os
+import signal
 import sys
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -551,6 +552,44 @@ def restart_process() -> NoReturn:
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable, "-m", "gexlens_engine"])
+
+
+def install_stop_signal(
+    loop: asyncio.AbstractEventLoop, stop: asyncio.Event, wake: Callable[[], None]
+) -> bool:
+    """SIGTERM (`docker stop`, nasazení) = řádné zastavení aktivního běhu (#1849).
+
+    Signál jen nastaví `stop` a probudí čekání smyčky (`wake`). Rozběhnutá minuta doběhne,
+    smyčka se zeptá na `stop` na začátku další iterace, stejně jako na roli, a zastaví se
+    týmž `stop_active` jako přechod do prohlížení (dopsání, checkpoint, odpojení). Proces pak
+    skončí `exit_process`. False = smyčka událostí signály neobsluhuje (Windows); v kontejneru
+    (Linux) obsluha je vždy.
+    """
+
+    def _on_sigterm() -> None:
+        if not stop.is_set():
+            logger.warning("SIGTERM: engine dopíše minutu, uloží checkpoint a skončí (#1849)")
+        stop.set()
+        wake()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+    except NotImplementedError:
+        return False
+    return True
+
+
+def exit_process(code: int = 0) -> NoReturn:
+    """Konec procesu po řádném zastavení (#1849) bez teardownu asyncio.
+
+    Teardown čeká na vlákna executoru (blokující LISTEN, ib_async) a uměl viset minuty (#779).
+    Všechno podstatné je v tu chvíli dopsané (`stop_active`), zápisy jsou atomické.
+    """
+    logger.warning("Engine ukončen po SIGTERM (kód %d)", code)
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 class StatusPublisher(Protocol):

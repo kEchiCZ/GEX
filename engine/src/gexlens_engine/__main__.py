@@ -97,6 +97,8 @@ from gexlens_engine.instance import (
     InstanceError,
     Role,
     RoleGate,
+    exit_process,
+    install_stop_signal,
     overlay_machine_settings,
     read_instance,
     read_machine_settings,
@@ -3474,10 +3476,24 @@ async def main() -> None:
         if shadow_tasks:
             await asyncio.gather(*shadow_tasks, return_exceptions=True)
 
+    # SIGTERM (`docker stop`, nasazení, #1849) jen nastaví událost a probudí čekání na konci
+    # iterace; zastaví se na začátku další minuty touž cestou jako přechod do prohlížení.
+    # Do této chvíle (start, discovery) platí výchozí SIGTERM: proces skončí hned, nic
+    # z denního stavu ještě nevzniklo
+    stop_requested = asyncio.Event()
+    if not install_stop_signal(
+        asyncio.get_running_loop(), stop_requested, watchlist_listener.trigger
+    ):
+        logger.warning("Smyčka událostí neobsluhuje SIGTERM (Windows): řádné zastavení chybí")
+
     while True:
-        # Role na začátku minuty (#1847): předchozí minuta je tu už celá zapsaná, takže
-        # přechod do prohlížení dopíše jen recordery, zapíše engine_stopped.json a proces
-        # se nahradí novým, který naběhne v prohlížení (nic z aktivního běhu nepřežije)
+        # Role a SIGTERM na začátku minuty (#1847, #1849): předchozí minuta je tu už celá
+        # zapsaná, takže zastavení dopíše jen recordery, zapíše engine_stopped.json a odpojí
+        # zdroje. Přechod do prohlížení pak nahradí proces novým, který naběhne v prohlížení
+        # (nic z aktivního běhu nepřežije); SIGTERM proces ukončí
+        if stop_requested.is_set():
+            await stop_active(role_gate, flush=flush_recorders, disconnect=ib.disconnect)
+            exit_process()
         if role_gate.poll().role is Role.VIEWER:
             await stop_active(role_gate, flush=flush_recorders, disconnect=ib.disconnect)
             restart_process()
@@ -3938,14 +3954,20 @@ async def main() -> None:
         # aby dávka nikdy neběžela souběžně se sweepem a nezdržela další cyklus.
         # Po plném i doplňkovém běhu je `now` poslední plná minuta; další iterace
         # startuje v okně minuty po ní (#1713), po přetaženém kole hned
-        await advance_oi_archives(
-            list(pipelines.values()),
-            asyncio.get_running_loop().time() + next_cycle_wait(dt.datetime.now(dt.UTC), now),
-        )
+        # Po SIGTERM se archiv přeskočí (#1849): dávky by běžely do konce minuty a ubraly
+        # stop_grace_period. Rozpracovaný průchod se neukládá, další start čte archiv znovu
+        # od začátku (jedno čtení navíc, commit je idempotentní)
+        if not stop_requested.is_set():
+            await advance_oi_archives(
+                list(pipelines.values()),
+                asyncio.get_running_loop().time() + next_cycle_wait(dt.datetime.now(dt.UTC), now),
+            )
 
         cycle += 1
         # Místo sleep čekání na NOTIFY (#207) — změna watchlistu probudí smyčku hned
         if await watchlist_listener.wait(next_cycle_wait(dt.datetime.now(dt.UTC), now)):
+            if stop_requested.is_set():
+                continue  # probuzení SIGTERMem: zastavení na začátku iterace
             planned_minute = None
             force_watchlist = True
             logger.info("Watchlist NOTIFY — okamžité přeplánování instrumentů")
