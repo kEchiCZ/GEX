@@ -104,7 +104,7 @@ services:
       api:
         condition: service_started
     restart: unless-stopped
-    # Řádné zastavení jako v compose.yml (#1849): minuta, recordery, checkpoint
+    # Řádné zastavení jako v compose.yml (#1849): dopsání minuty a recorderů
     stop_grace_period: 120s
 
   news-engine:

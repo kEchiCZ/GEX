@@ -1711,3 +1711,126 @@ async def test_oi_zdi_prepocita_obnova_tasty_kridla(
     walls = await engine_runtime._oi_walls(day, SPOT)
 
     assert walls is not None and walls.put == 6900.0
+
+
+# ── Akceptační kritéria F17 (#1849): navázání denního stavu z dnešních partic ──
+# Rozhodnuto 3. 12. v #1094 (1 A): checkpoint jsou partice, soubor engine_state nevzniká.
+
+ET_1507 = dt.datetime(2026, 7, 16, 19, 7, tzinfo=dt.UTC)  # čtvrtek 15:07 EDT
+
+
+def _at(minute: int) -> dt.datetime:
+    return ET_1507.replace(minute=minute)
+
+
+async def test_start_v_1510_et_navaze_cumdelta_a_net_z_minuty_1507(tmp_path: Path) -> None:
+    """#1849 AC: CumΔ v 15:11 = hodnota z 15:07 + tok 15:10–15:11; 15:08–15:09 je díra.
+
+    Proces běžel do 15:07 ET, nový naběhl v 15:10. První sweep nového procesu
+    jen založí stav (catch_up), tok minuty 15:11 se přičte k navázané úrovni.
+    """
+    first, _publisher, settings = build_runtime(tmp_path, RisingVolumeStreamer())
+    for minute in (5, 6, 7):
+        await first.run_cycle(_at(minute), SPOT, [])
+
+    second, _publisher, _settings = build_runtime(tmp_path, RisingVolumeStreamer())
+    for minute in (10, 11):
+        await second.run_cycle(_at(minute), SPOT, [])
+
+    day = TS.date().isoformat()
+    flow = pd.read_parquet(settings.derived_dir / "ES" / "flow" / f"{day}.parquet")
+    cum = {
+        ts.to_pydatetime(): value
+        for ts, value in zip(flow["ts_min"], flow["cum_delta"], strict=True)
+    }
+    assert sorted(cum) == [_at(5), _at(6), _at(7), _at(10), _at(11)]  # díra se nedokresluje
+    step = cum[_at(7)] - cum[_at(6)]
+    assert step > 0.0
+    assert cum[_at(10)] == cum[_at(7)]
+    assert cum[_at(11)] == cum[_at(7)] + step
+
+    netflow = pd.read_parquet(
+        settings.derived_dir / "ES" / "20260716" / "netflow" / f"{day}.parquet"
+    )
+    calls = netflow[netflow["right"] == "C"]
+    net = calls.groupby("ts_min")["net_volume"].apply(set).to_dict()
+    assert net[_at(7)] == {200.0}
+    assert net[_at(11)] == {300.0}
+
+    # První minuta každého procesu uprostřed dne nese catch_up → popisek „od HH:MM“ v UI
+    catchup = pd.read_parquet(
+        settings.derived_dir / "ES" / "20260716" / "catchup" / f"{day}.parquet"
+    )
+    assert [ts.to_pydatetime() for ts in catchup["ts_min"]] == [_at(5), _at(10)]
+
+
+def _runtime_for(tmp_path: Path, expiry: str) -> tuple[EngineRuntime, Settings, FuturesCvdTracker]:
+    """Runtime v5 nad expirací `expiry` se sdíleným trackerem CVD (front future registrovaný)."""
+    settings = Settings(data_dir=tmp_path / "data")
+    repository = OIEodRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 'db.sqlite'}"))
+    repository.ensure_schema()
+    specs = [replace(spec, expiry=expiry) for spec in contracts()]
+    engine_runtime = EngineRuntime(
+        settings=settings,
+        scheduler=SubscriptionScheduler(MockQuoteStreamer(), settings),
+        writer=SnapshotWriter(settings),
+        oi_repository=repository,
+        publisher=RecordingPublisher(),
+        symbol="ES",
+        expiry=expiry,
+        multiplier=50.0,
+        contracts=specs,
+        cum_delta=CumDeltaTracker(multiplier=50.0, source=SOURCE_MIDPOINT),
+    )
+    tracker = FuturesCvdTracker()
+    tracker.register("ES", FRONT)
+    engine_runtime.futures_cvd = tracker
+    return engine_runtime, settings, tracker
+
+
+@pytest.mark.parametrize(
+    ("expiry", "written", "start"),
+    [
+        # Včerejší seance (15. 7.) leží v UTC partici 15. 7., kterou seance 16. 7. čte
+        (
+            "20260716",
+            [dt.datetime(2026, 7, 15, 20, 50, tzinfo=dt.UTC)],
+            dt.datetime(2026, 7, 16, 15, 0, tzinfo=dt.UTC),
+        ),
+        # Pátek, sobota a neděle před otevřením; start v nedělním otevření 17:00 CDT
+        (
+            "20260720",
+            [
+                dt.datetime(2026, 7, 17, 20, 50, tzinfo=dt.UTC),
+                dt.datetime(2026, 7, 18, 12, 0, tzinfo=dt.UTC),
+                dt.datetime(2026, 7, 19, 21, 30, tzinfo=dt.UTC),
+            ],
+            dt.datetime(2026, 7, 19, 22, 0, tzinfo=dt.UTC),
+        ),
+    ],
+    ids=["vcerejsi_seance", "sobota_nedele_a_nedelni_otevreni"],
+)
+async def test_stav_jine_seance_se_nenavaze(
+    tmp_path: Path, expiry: str, written: list[dt.datetime], start: dt.datetime
+) -> None:
+    """#1849 AC: CumΔ, net ani CVD včerejší, sobotní a nedělní seance se nenačtou;
+    nedělní otevření 17:00 CT začíná od nuly (reset seance #1460, #1603)."""
+    engine_runtime, settings, tracker = _runtime_for(tmp_path, expiry)
+    writer = SnapshotWriter(settings)
+    for ts in written:
+        writer.write_flow(
+            "ES", ts.date(), [FlowRow(ts, 2.0, 500.0, 12.0, 4360.0, source=SOURCE_MIDPOINT)]
+        )
+        writer.write_netflow(
+            "ES", expiry, ts.date(), [NetFlowRow(ts, 7600.0, "C", 120.0, source=SOURCE_MIDPOINT)]
+        )
+    _cvd_buy(tracker, 3.0)
+
+    await engine_runtime.run_cycle(start, SPOT, [])
+
+    cum_delta = engine_runtime.cum_delta
+    assert cum_delta is not None
+    assert cum_delta.cum_delta == 0.0
+    assert cum_delta.net_volumes() == {}
+    row = _flow_at(settings, start)
+    assert (row["cum_delta"], row["futures_cvd_delta"], row["futures_cvd"]) == (0.0, 3.0, 3.0)

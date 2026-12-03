@@ -9,8 +9,9 @@ Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnov
   která přebíjí hodnoty z PG, aby ji obnova ani synchronizace DB nepřepsala (past #446/#992).
   Zapisuje ho API (`PUT /settings/{klíč}`, #1848) a při prvním startu do něj přenese hodnoty
   z PG (`migrate_machine_settings`).
-- `engine_stopped.json`: potvrzení, že engine po přechodu do prohlížení dopsal minutu
-  a recordery a odpojil se od zdrojů. Čeká na ně orchestrace přepnutí (#1808).
+- `engine_stopped.json`: potvrzení řádného zastavení: engine po přechodu do prohlížení nebo
+  po SIGTERM (`docker stop`, nasazení, #1849) dopsal minutu a recordery a odpojil se od zdrojů.
+  Čeká na ně orchestrace přepnutí (#1808), se změnou role ho páruje `role_changed_at`.
 - `gateway_state.json` (#1850) a `idle.json` (#1806) zapisují služby hostitele, API je jen
   přeposílá v `GET /instance`.
 - `versions/<služba>.json`: revize image, kterou služba zapsala při startu (#1848).
@@ -561,14 +562,15 @@ def install_stop_signal(
 
     Signál jen nastaví `stop` a probudí čekání smyčky (`wake`). Rozběhnutá minuta doběhne,
     smyčka se zeptá na `stop` na začátku další iterace, stejně jako na roli, a zastaví se
-    týmž `stop_active` jako přechod do prohlížení (dopsání, checkpoint, odpojení). Proces pak
-    skončí `exit_process`. False = smyčka událostí signály neobsluhuje (Windows); v kontejneru
-    (Linux) obsluha je vždy.
+    týmž `stop_active` jako přechod do prohlížení (dopsání recorderů, `engine_stopped.json`,
+    odpojení). Proces pak skončí `exit_process`. Denní stav se neukládá zvlášť: další start ho
+    naváže z dnešních partic (Rozhodnuto 3. 12. v #1094, dodatek ADR-0024). False = smyčka
+    událostí signály neobsluhuje (Windows); v kontejneru (Linux) obsluha je vždy.
     """
 
     def _on_sigterm() -> None:
         if not stop.is_set():
-            logger.warning("SIGTERM: engine dopíše minutu, uloží checkpoint a skončí (#1849)")
+            logger.warning("SIGTERM: engine dopíše minutu a recordery a skončí (#1849)")
         stop.set()
         wake()
 

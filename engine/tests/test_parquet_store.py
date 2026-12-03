@@ -15,10 +15,10 @@ from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.storage.parquet_store import (
     LEVELS_SCHEMA,
     SNAPSHOT_SCHEMA,
+    LevelsRow,
     NetFlowRow,
     PrintVolRow,
     SnapshotRow,
-    LevelsRow,
     SnapshotWriter,
     read_last_pipeline_strikes,
     read_netflow_latest,
@@ -624,11 +624,16 @@ def test_pasmo_seance_z_posledni_minuty_pipeline(tmp_path: Path) -> None:
     end = dt.datetime(2026, 7, 16, 21, 0, tzinfo=dt.UTC)
     band = [7500.0 + 10 * i for i in range(21)]
     grown = [7450.0 + 10 * i for i in range(26)]
-    _band_minute(writer, dt.datetime(2026, 7, 15, 20, 0, tzinfo=dt.UTC), [7000.0, 7900.0], levels=True)
+    _band_minute(
+        writer, dt.datetime(2026, 7, 15, 20, 0, tzinfo=dt.UTC), [7000.0, 7900.0], levels=True
+    )
     _band_minute(writer, dt.datetime(2026, 7, 15, 23, 0, tzinfo=dt.UTC), band, levels=True)
     _band_minute(writer, dt.datetime(2026, 7, 16, 15, 1, tzinfo=dt.UTC), grown, levels=True)
     _band_minute(
-        writer, dt.datetime(2026, 7, 16, 15, 2, tzinfo=dt.UTC), [6800.0, 7600.0, 8400.0], levels=False
+        writer,
+        dt.datetime(2026, 7, 16, 15, 2, tzinfo=dt.UTC),
+        [6800.0, 7600.0, 8400.0],
+        levels=False,
     )
     days = [dt.date(2026, 7, 15), dt.date(2026, 7, 16)]
 
@@ -651,7 +656,13 @@ def test_pasmo_seance_z_posledni_minuty_pipeline(tmp_path: Path) -> None:
     # Expirace bez levels (dosud extended) → nic
     assert (
         read_last_pipeline_strikes(
-            settings.derived_dir, settings.snapshots_dir, "ES", "20260717", days, start=start, end=end
+            settings.derived_dir,
+            settings.snapshots_dir,
+            "ES",
+            "20260717",
+            days,
+            start=start,
+            end=end,
         )
         == ()
     )
