@@ -377,7 +377,7 @@ je v záložce News a v upozornění před otevřením.
 
 Pokud se některý strike nepodařilo obnovit (výpadek dat), jeho buňky jsou **vyšedlé s nižší sytostí** — poznáš tak stará data od živých. Souhrn běží ve stavové liště (`Repair: retrying N…`).
 
-Když engine stál (spánek počítače, na kterém běží), je **první minuta po probuzení prázdný sloupec** a další minuta už nese čerstvé kotace celého řetězu (#1784). Dřív v ní byly kotace z doby před spánkem, vydávané za čerstvé (6. 11. ES v 15:11 kotace z 08:55).
+Když engine stál (spánek počítače, na kterém běží), je **první minuta po probuzení prázdný sloupec** i v čarách zdí, flipu a GEX a další minuta už nese čerstvé kotace celého řetězu (#1784). Dřív v ní byly kotace z doby před spánkem, vydávané za čerstvé (6. 11. ES v 15:11 kotace z 08:55).
 
 ---
 

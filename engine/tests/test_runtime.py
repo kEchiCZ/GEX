@@ -4,6 +4,7 @@ import datetime as dt
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pyarrow as pa
@@ -1286,6 +1287,108 @@ async def test_expired_quote_stays_in_snapshot_but_leaves_computations(tmp_path:
     assert len(levels) == 2
     fresh_gex, stale_gex = levels.sort_values("ts_min").total_gex.tolist()
     assert stale_gex != pytest.approx(fresh_gex)
+
+
+def _partial_runtime(
+    tmp_path: Path, **settings_fields: Any
+) -> tuple[EngineRuntime, PartialStreamer, RecordingPublisher, Settings]:
+    settings = Settings(data_dir=tmp_path / "data", **settings_fields)
+    specs = contracts()
+    repository = OIEodRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 'db.sqlite'}"))
+    repository.ensure_schema()
+    repository.upsert_many(
+        [OIRecord("ES", "20260716", s.strike, s.right, TS.date(), 1000.0) for s in specs]
+    )
+    streamer = PartialStreamer()
+    publisher = RecordingPublisher()
+    engine_runtime = EngineRuntime(
+        settings=settings,
+        scheduler=SubscriptionScheduler(streamer, settings),
+        writer=SnapshotWriter(settings),
+        oi_repository=repository,
+        publisher=publisher,
+        symbol="ES",
+        expiry="20260716",
+        multiplier=50.0,
+        contracts=specs,
+        cum_delta=CumDeltaTracker(multiplier=50.0, source=SOURCE_MIDPOINT),
+    )
+    return engine_runtime, streamer, publisher, settings
+
+
+#: Řady odvozené z kotací, které minuta bez kotace nesmí zapsat (#1784)
+QUOTE_DERIVED = ("levels", "levels2", "walldom", "ladder")
+
+
+def _derived_minutes(settings: Settings, series: str) -> list[dt.datetime]:
+    directory = settings.derived_dir / "ES" / "20260716" / series
+    files = sorted(directory.glob("*.parquet")) if directory.exists() else []
+    if not files:
+        return []
+    frame = pd.concat([pd.read_parquet(path) for path in files])
+    return sorted(pd.to_datetime(frame.ts_min, utc=True).dt.to_pydatetime())
+
+
+async def test_minuta_bez_kotace_neni_nulove_gex_ale_mezera(tmp_path: Path) -> None:
+    """#1784: po zamrznutí procesu je cache kotací prázdná. `levels` dřív zapsal
+    `total_gex` 0 a zdi None, takže minuta po probuzení vypadala jako změřená nula."""
+    engine_runtime, streamer, publisher, settings = _partial_runtime(tmp_path)
+    await engine_runtime.run_cycle(TS, SPOT, [])
+    assert engine_runtime.last_levels is not None
+
+    # Minuta po zamrznutí: cache pryč a sweep nic nového nepřinese
+    engine_runtime.scheduler._cache.clear()
+    streamer.dead = {7590.0, 7600.0, 7610.0}
+    gap = TS + dt.timedelta(minutes=1)
+    await engine_runtime.run_cycle(gap, SPOT, [])
+
+    for series in QUOTE_DERIVED:
+        assert _derived_minutes(settings, series) == [TS], series
+    # Spotřebitelé (setupy, mapa, verdikt) vidí chybějící levels, ne nulové GEX
+    assert engine_runtime.last_levels is None
+    assert engine_runtime.last_gex_levels is None
+    pushed = [
+        data["ts_min"]
+        for channel, data in publisher.messages
+        if channel in ("levels.ES.20260716", "ladder.ES.20260716")
+    ]
+    assert gap.isoformat() not in pushed
+    # Řady, které na kotacích nestojí, jdou dál (tok minuty i push flow)
+    flow = pd.read_parquet(settings.derived_dir / "ES" / "flow" / f"{TS.date()}.parquet")
+    assert sorted(pd.to_datetime(flow.ts_min, utc=True).dt.to_pydatetime()) == [TS, gap]
+    assert any(
+        channel == "flow.ES" and data["ts_min"] == gap.isoformat()
+        for channel, data in publisher.messages
+    )
+
+    # Kotace se vrátí → levels zase běží, mezera zůstane jen v té jedné minutě
+    streamer.dead = set()
+    after = TS + dt.timedelta(minutes=2)
+    await engine_runtime.run_cycle(after, SPOT, [])
+    assert _derived_minutes(settings, "levels") == [TS, after]
+    assert engine_runtime.last_levels is not None
+
+
+async def test_same_prosle_kotace_jsou_taky_mezera(tmp_path: Path) -> None:
+    """Snapshot zapíše řádky se stářím (#306), levels z prázdného vstupu ne (#1784)."""
+    engine_runtime, streamer, _publisher, settings = _partial_runtime(
+        tmp_path, quote_max_age_s=60.0
+    )
+    await engine_runtime.run_cycle(TS, SPOT, [])
+    streamer.dead = {7590.0, 7600.0, 7610.0}
+    for spec in engine_runtime.contracts:
+        cached = engine_runtime.scheduler.quote(spec)
+        assert cached is not None
+        cached.updated_at -= 3600.0
+
+    await engine_runtime.run_cycle(TS + dt.timedelta(minutes=1), SPOT, [])
+
+    day_dir = settings.snapshots_dir / "ES" / "20260716"
+    frame = pd.concat([pd.read_parquet(path) for path in day_dir.rglob("*.parquet")])
+    assert frame.ts_min.nunique() == 2  # řádky se stářím zůstávají
+    for series in QUOTE_DERIVED:
+        assert _derived_minutes(settings, series) == [TS], series
+    assert engine_runtime.last_levels is None
 
 
 def _tasty_chain(specs: list[OptionContractSpec]) -> dict[OptionContractSpec, CachedQuote]:
