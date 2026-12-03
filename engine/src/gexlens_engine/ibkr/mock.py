@@ -11,6 +11,8 @@ from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from ib_async import Contract, RealTimeBar, RealTimeBarList, Ticker
+
 from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.ibkr.scheduler import PartialQuote, QuoteSnapshot
 from gexlens_engine.ibkr.underlying import Bar
@@ -50,6 +52,15 @@ class MockIB:
         self.sec_def_requests: list[tuple[str, str, str, int]] = []
         self.heartbeat_hang = False
         self._connected = False
+        # Trvalé subskripce podkladu (#1919) jako v ib_async: ticker na kontrakt drží
+        # wrapper i po `cancelMktData`, živé streamy barů jsou podle reqId a výpadek
+        # socketu obojí zapomene (`Wrapper.reset`)
+        self._next_req_id = 1
+        self._tickers: dict[int, Ticker] = {}
+        self._live_bars: dict[int, RealTimeBarList] = {}
+        self.bar_requests = 0
+        self.cancelled_bars: list[int] = []
+        self.cancelled_mkt_data = 0
 
     # Jména metod záměrně kopírují camelCase API ib_async
     async def connectAsync(
@@ -68,6 +79,7 @@ class MockIB:
     def disconnect(self) -> None:
         self.disconnect_calls += 1
         self._connected = False
+        self._reset_subscriptions()
 
     def isConnected(self) -> bool:
         return self._connected
@@ -97,6 +109,59 @@ class MockIB:
     def drop_connection(self) -> None:
         """Simulace výpadku TWS (kill) — spojení zmizí bez rozloučení."""
         self._connected = False
+        self._reset_subscriptions()
+
+    def reqMktData(
+        self,
+        contract: Contract,
+        genericTickList: str = "",
+        snapshot: bool = False,
+        regulatorySnapshot: bool = False,
+    ) -> Ticker:
+        ticker = self._tickers.get(contract.conId)
+        if ticker is None:
+            ticker = Ticker(contract=contract)
+            self._tickers[contract.conId] = ticker
+        return ticker
+
+    def cancelMktData(self, contract: Contract) -> bool:
+        self.cancelled_mkt_data += 1
+        return True
+
+    def reqRealTimeBars(
+        self, contract: Contract, barSize: int, whatToShow: str, useRTH: bool
+    ) -> RealTimeBarList:
+        self.bar_requests += 1
+        # ib_async má `RealTimeBarList.__init__(self, *args)` bez anotací
+        bars = RealTimeBarList()  # type: ignore[no-untyped-call]
+        bars.reqId = self._next_req_id
+        bars.contract = contract
+        self._next_req_id += 1
+        self._live_bars[bars.reqId] = bars
+        return bars
+
+    def cancelRealTimeBars(self, bars: RealTimeBarList) -> None:
+        self.cancelled_bars.append(bars.reqId)
+        self._live_bars.pop(bars.reqId, None)
+
+    def realtimeBars(self) -> list[RealTimeBarList]:
+        return list(self._live_bars.values())
+
+    def emit_realtime_bar(self, bar: RealTimeBar) -> None:
+        """Server pošle 5s bar každému živému streamu (`Wrapper.realtimeBar`)."""
+        for bars in list(self._live_bars.values()):
+            bars.append(bar)
+            bars.updateEvent.emit(bars, True)
+
+    def emit_tick(self, contract: Contract) -> None:
+        """Tick spotu kontraktu (`Ticker.updateEvent`)."""
+        ticker = self._tickers.get(contract.conId)
+        if ticker is not None:
+            ticker.updateEvent.emit(ticker)
+
+    def _reset_subscriptions(self) -> None:
+        self._tickers = {}
+        self._live_bars = {}
 
 
 class MockQuoteStreamer:

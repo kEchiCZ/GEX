@@ -90,6 +90,7 @@ from gexlens_engine.ibkr.underlying import (
     IncompleteMinute,
     RealTimeBarAggregator,
     UnderlyingBackfiller,
+    UnderlyingSubscriptions,
     contract_mismatch,
 )
 from gexlens_engine.instance import (
@@ -102,6 +103,7 @@ from gexlens_engine.instance import (
     restart_process,
     run_viewer,
     stop_active,
+    write_service_version,
 )
 from gexlens_engine.instruments import (
     InstrumentPipeline,
@@ -1065,7 +1067,6 @@ async def create_pipeline(
         )
 
     stopped = False
-    rt_bars: RealTimeBarList | None = None
     loop = asyncio.get_running_loop()
     # Živý spot (#128): throttlovaný publish spot.{symbol} z ticker.updateEvent (~5 Hz)
     spot_streamer = SpotStreamer(publisher, symbol)
@@ -1175,6 +1176,11 @@ async def create_pipeline(
             except Exception:
                 logger.exception("Spot fallback selhal — příští cyklus jede dál")
 
+    # Trvalé subskripce podkladu (spot ticker, 5s bary) mají jednoho vlastníka (#1919):
+    # start, reconnect, vynucená obnova i hlídač stall jdou přes něj, takže starý
+    # stream se vždy zruší dřív, než vznikne nový
+    underlying_subs = UnderlyingSubscriptions(ib, front, on_bar=on_bar_update, on_tick=on_spot_tick)
+
     def subscribe_underlying() -> Ticker:
         """Trvalé subskripce podkladu — při startu a po každém reconnectu.
 
@@ -1182,15 +1188,9 @@ async def create_pipeline(
         sám dalším cyklem, ale spot ticker a realtime bary jsou trvalé a bez
         obnovy by po prvním výpadku zamrzly (spot) a přestaly chodit (bary).
         """
-        nonlocal rt_bars
         # Headlines se NEodebírají tady: na futures je IBKR odmítá (#334),
         # jede se přes broad tape providerů v `main()`.
-        ticker = ib.reqMktData(front, "", False, False)
-        ticker.updateEvent += on_spot_tick
-        bars_list = ib.reqRealTimeBars(front, 5, "TRADES", False)
-        bars_list.updateEvent += on_bar_update
-        rt_bars = bars_list
-        return ticker
+        return underlying_subs.subscribe()
 
     async def restart_bars() -> None:
         """Obnova mrtvého reqRealTimeBars streamu po stall (#1082).
@@ -1200,16 +1200,11 @@ async def create_pipeline(
         neběží. Spot ticker se nechává být (tiky chodí, jinak by detektor
         stall nehlásil); obnovuje se jen stream barů.
         """
-        nonlocal rt_bars
         if stopped:
             return
         if not ib.isConnected():
             return  # bez socketu není co obnovovat — nasadí `resubscribe` po reconnectu
-        if rt_bars is not None:
-            ib.cancelRealTimeBars(rt_bars)
-        bars_list = ib.reqRealTimeBars(front, 5, "TRADES", False)
-        bars_list.updateEvent += on_bar_update
-        rt_bars = bars_list
+        underlying_subs.restart_bars()
         logger.info("Obnoven reqRealTimeBars stream %s po stall", symbol)
 
     if ib_connected:
@@ -1503,9 +1498,7 @@ async def create_pipeline(
         if fallback_task is not None:
             fallback_task.cancel()
         spot_streamer.stop()
-        ib.cancelMktData(front)
-        if rt_bars is not None:
-            ib.cancelRealTimeBars(rt_bars)
+        underlying_subs.stop()
 
     def spot_reading() -> SpotReading:
         """Spot cyklu se stářím (#1600): IBKR → 5s bar → tasty, jinak chybí."""
@@ -1799,6 +1792,9 @@ async def main() -> None:
     # V prohlížení se nezaloží nic z aktivního běhu (IBKR, tasty, PG, joby); smyčka jen
     # publikuje /status, a jakmile je role aktivní, pokračuje start níž, tedy start jako
     # dnes včetně degradovaného startu z cache discovery bez IBKR (#1153)
+    # Revize image pro `/instance` (#1848) v obou rolích: na stroji v prohlížení ji potřebuje
+    # aktualizace PC (#1807) i synchronizace (#1851)
+    write_service_version(settings.data_dir, "engine")
     try:
         instance_state = read_instance(settings.data_dir)
         machine_settings = read_machine_settings(settings.data_dir)

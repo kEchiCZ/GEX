@@ -1,11 +1,14 @@
 """Bary podkladu z tisků tasty — záložní bar minuty za výpadku IBKR (#1772)."""
 
 import datetime as dt
+from dataclasses import replace
 
 from gexlens_engine.compute.futures_bars import (
+    VOLUME_RATIO_MIN_PAIRS,
     BarAgreement,
     FuturesBarAggregator,
     FuturesMinuteBar,
+    HourlyAgreement,
 )
 from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.storage.parquet_store import BAR_SOURCE_TASTY_TRADES, bar_source_rank
@@ -169,7 +172,7 @@ def test_straz_kontraktu_a_hodinova_shoda() -> None:
     deviation = agreement.contract_deviation(ES)
     assert deviation is not None and deviation < 0.001
     summary = agreement.hourly_summary()
-    assert summary is not None and "přesná shoda OHLC 1/6" in summary
+    assert summary is not None and "přesná shoda OHLC 1/6" in summary.text
     assert agreement.hourly_summary() is None  # vynulováno
 
     # Jiný kontrakt (roll Z6 × H7 ~1 %) — stráž ho pozná
@@ -180,6 +183,39 @@ def test_straz_kontraktu_a_hodinova_shoda() -> None:
     assert deviation is not None and deviation > 0.003
     # Páry jiného streameru neplatí
     assert rolled.contract_deviation("/ESH27:XCME") is None
+
+
+def _hour(volume_ibkr: float, volume_tasty: float, minutes: int) -> HourlyAgreement:
+    agreement = BarAgreement()
+    for minute in range(minutes):
+        measured, tasty = _pair(7270.0, 7270.0, minute)
+        agreement.add(
+            replace(measured, volume=volume_ibkr),
+            FuturesMinuteBar(bar=replace(tasty.bar, volume=volume_tasty), streamer=ES),
+        )
+    summary = agreement.hourly_summary()
+    assert summary is not None
+    return summary
+
+
+def test_hodinova_shoda_hlida_pomer_objemu() -> None:
+    """30. 11.: zdvojený stream IBKR dal medián 0,500 16 hodin a nikdo se to nedozvěděl (#1919)."""
+    doubled = _hour(volume_ibkr=20.0, volume_tasty=10.0, minutes=60)
+    assert doubled.volume_median == 0.5
+    assert doubled.volume_mismatch
+    assert "objem tasty/IBKR medián 0.500" in doubled.text
+
+    assert not _hour(volume_ibkr=10.0, volume_tasty=10.0, minutes=60).volume_mismatch
+    # Hranice pásma platí jako shoda
+    assert not _hour(volume_ibkr=10.0, volume_tasty=8.0, minutes=60).volume_mismatch
+    assert not _hour(volume_ibkr=8.0, volume_tasty=10.0, minutes=60).volume_mismatch
+    assert _hour(volume_ibkr=10.0, volume_tasty=13.0, minutes=60).volume_mismatch
+    # Málo minut (hodina po startu nebo reconnectu) = bez výroku
+    few = _hour(volume_ibkr=20.0, volume_tasty=10.0, minutes=VOLUME_RATIO_MIN_PAIRS - 1)
+    assert not few.volume_mismatch
+    # IBKR bez objemu = poměr nejde spočítat
+    silent = _hour(volume_ibkr=0.0, volume_tasty=10.0, minutes=60)
+    assert silent.volume_median is None and not silent.volume_mismatch
 
 
 def test_poradi_puvodu_baru() -> None:

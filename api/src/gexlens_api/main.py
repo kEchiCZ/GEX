@@ -11,7 +11,7 @@ import datetime as dt
 import logging
 import math
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import asdict, replace
 from typing import Annotated, Any, Literal
 
@@ -56,6 +56,13 @@ from gexlens_api.heatmap import (
     normalization_denominator,
     to_arrow_bytes,
 )
+from gexlens_api.instance_routes import (
+    MachineSettingsStore,
+    RoleCache,
+    ViewerReadOnlyMiddleware,
+    build_instance_router,
+    role_fields,
+)
 from gexlens_api.live import LiveHub, TooManyChannels, TooManySubscribers, parse_channels
 from gexlens_api.meta_repo import MetaRepository
 from gexlens_api.news_explain import ExplainOptions
@@ -98,6 +105,7 @@ from gexlens_engine.compute.setups import (
 )
 from gexlens_engine.config import Settings, load_settings
 from gexlens_engine.gammacliff import read_expiries_at
+from gexlens_engine.instance import write_service_version
 from gexlens_engine.storage.emrespect_store import EmRespectRepository
 from gexlens_engine.storage.fa_calibration import FaAlphaRepository
 from gexlens_engine.storage.gammacliff_store import gamma_cliff_table
@@ -342,10 +350,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tendency_repository_ref.append(repo)
         return tendency_repository_ref[0]
 
-    app = FastAPI(title="GEXLens API")
+    # Stav stroje (#1848, ADR-0063 bod 3): role z `data/local/instance.json`, nastavení stroje
+    # z `data/local/instance_settings.json`. Bez souborů je role aktivní a API jako dřív
+    role_cache = RoleCache(settings.data_dir)
+    machine_settings = MachineSettingsStore(
+        settings.data_dir, meta_repository.settings_all, meta_repository.notify_engine
+    )
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Jednorázová migrace adresy IBKR z PG na pozadí (start nečeká na DB); selhání
+        # zopakuje první čtení nastavení nebo `/instance`
+        machine_settings.start_migration()
+        # Revize API v `data/local/versions/` pro toho, kdo je čte přímo (ops #1804);
+        # `/instance` bere revizi API z vlastního prostředí (Rozhodnuto 2. 12., 1 A)
+        await asyncio.to_thread(write_service_version, settings.data_dir, "api")
+        yield
+
+    app = FastAPI(title="GEXLens API", lifespan=lifespan)
     api_token = load_api_token()
     allowed_origins = load_allowed_origins()
     require_token = build_token_guard(api_token)
+    # Jen pro čtení v roli prohlížení (#1848). Přidává se před CORS, takže CORS je vnější
+    # vrstva a 409 nese jeho hlavičky jako každá jiná odpověď
+    app.add_middleware(
+        ViewerReadOnlyMiddleware, cache=role_cache, peer_url=machine_settings.peer_url
+    )
     # V produkci je frontend same-origin (nginx proxuje /api, #542) a CORS se
     # neuplatní. Regex zůstává kvůli Vite dev serveru na jiném portu; vzdálené
     # origins se přidávají výhradně přes GEXLENS_ALLOWED_ORIGINS.
@@ -369,7 +399,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     threading.Thread(
         target=repository.warm_daily_partials, name="candles-warmup", daemon=True
     ).start()
-    app.include_router(build_router(meta_repository))
+    app.include_router(build_router(meta_repository, machine_settings))
     app.include_router(build_briefing_router(meta_repository))
 
     # Scénář dne (#1173): tabulka sdílená s enginem (vyhodnocení), snímky na disku.
@@ -490,10 +520,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         return app_push.status()
 
+    def status_snapshot() -> dict[str, object]:
+        """Snímek enginu s rolí a epochou stroje ze souboru (#1848): platí i bez enginu."""
+        return {**status_store.snapshot(), **role_fields(role_cache)}
+
+    def publish_status() -> None:
+        live_hub.publish("status", status_snapshot())
+
     @app.get("/status")
     def status() -> dict[str, object]:
         """Agregovaný stav pipeline (SPEC 3.7): greeks progress, repair, lines, disk."""
-        return status_store.snapshot()
+        return status_snapshot()
+
+    app.include_router(
+        build_instance_router(
+            settings.data_dir,
+            role_cache,
+            machine_settings,
+            require_token=require_token,
+            status_snapshot=status_store.snapshot,
+            on_role_change=publish_status,
+        )
+    )
 
     @app.get("/calendar/expiry")
     def calendar_expiry(date: dt.date | None = None) -> dict[str, object]:
@@ -509,7 +557,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # threadu a `LiveHub.publish` sahá na asyncio.Queue, která thread-safe není.
     @app.post("/internal/status", dependencies=[Depends(require_token)])
     async def internal_status(fields: dict[str, object]) -> dict[str, str]:
-        status_store.update(**fields)
+        # Engine v prohlížení posílá celý svůj stav (#1847); sloučený by v /status nechal
+        # čísla posledního aktivního běhu (greeks, tasty, lines…) do restartu API (#1848)
+        if fields.get("role") == "viewer":
+            status_store.replace(**fields)
+        else:
+            status_store.update(**fields)
         snapshot = status_store.snapshot()
         # Provozní alerty (#949 varianta B): status z enginu je jediné místo,
         # kde se o výpadku spojení a o došlém disku dozvíme. AlertEngine se
@@ -520,7 +573,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         alert_engine.observe_disk(
             snapshot.get("disk_usage_bytes"), snapshot.get("disk_limit_bytes")
         )
-        live_hub.publish("status", snapshot)
+        role = await asyncio.to_thread(role_fields, role_cache)
+        live_hub.publish("status", {**snapshot, **role})
         return {"status": "ok"}
 
     @app.post("/internal/publish", dependencies=[Depends(require_token)])

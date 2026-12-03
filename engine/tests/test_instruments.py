@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, insert
 
 from gexlens_engine.compute.cumdelta import SOURCE_AGGRESSOR, SOURCE_MIDPOINT, CumDeltaTracker
 from gexlens_engine.compute.facalibration import FA_MIN_DAYS, AlphaCalibrationPoint
-from gexlens_engine.compute.futures_bars import FuturesMinuteBar
+from gexlens_engine.compute.futures_bars import FuturesMinuteBar, HourlyAgreement
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.spot import SpotReading
 from gexlens_engine.config import Settings
@@ -1260,6 +1260,60 @@ async def test_zamrzly_spot_pri_otevrenem_trhu_je_vypadek_baru(
     ]
     assert len(stalled) == 1
     assert "stojí i spot" in str(stalled[0]["message"])
+
+
+DOUBLED_HOUR = HourlyAgreement(text="medián 0.500", ratios=60, volume_median=0.5)
+MATCHED_HOUR = HourlyAgreement(text="medián 1.000", ratios=60, volume_median=1.0)
+
+
+@pytest.mark.parametrize(
+    ("now", "alert"),
+    [
+        # Souhrn v 22:00 UTC patří k hodině 21:00–21:59 před denní pauzou (otevřeno)
+        (dt.datetime(2026, 12, 1, 22, 0, tzinfo=dt.UTC), True),
+        (dt.datetime(2026, 12, 1, 15, 0, tzinfo=dt.UTC), True),
+        # Denní pauza: hodina 22:00–22:59 UTC
+        (dt.datetime(2026, 12, 1, 23, 0, tzinfo=dt.UTC), False),
+        # Víkend
+        (dt.datetime(2026, 12, 5, 15, 0, tzinfo=dt.UTC), False),
+        # Nedělní otevření 23:00 UTC: hodina před ním zavřená, první hodina seance už ne
+        (dt.datetime(2026, 12, 6, 23, 0, tzinfo=dt.UTC), False),
+        (dt.datetime(2026, 12, 7, 0, 0, tzinfo=dt.UTC), True),
+    ],
+)
+async def test_objem_baru_mimo_pasmo_upozorni_jen_za_otevreneho_trhu(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+    now: dt.datetime,
+    alert: bool,
+) -> None:
+    """#1919: zavřený trh = jen log (AGENTS.md); rozhoduje poslední minuta souhrnu."""
+    settings, writer, repository, publisher = env
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+
+    await pipeline._watch_bar_volume(now, DOUBLED_HOUR)
+
+    kinds = [data["kind"] for channel, data in publisher.messages if channel == "alerts"]
+    assert kinds == (["bar_volume_mismatch"] if alert else [])
+
+
+async def test_objem_baru_upozorni_na_hrane(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+) -> None:
+    """Zdvojení 16 hodin v kuse = jedno upozornění; po shodě se hlídač znovu nabije."""
+    settings, writer, repository, publisher = env
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    hour = dt.datetime(2026, 12, 1, 15, 0, tzinfo=dt.UTC)
+
+    def alerts() -> list[dict[str, object]]:
+        return [data for channel, data in publisher.messages if channel == "alerts"]
+
+    await pipeline._watch_bar_volume(hour, DOUBLED_HOUR)
+    await pipeline._watch_bar_volume(hour + dt.timedelta(hours=1), DOUBLED_HOUR)
+    assert len(alerts()) == 1
+    assert "medián tasty/IBKR 0,50" in str(alerts()[0]["message"])
+    await pipeline._watch_bar_volume(hour + dt.timedelta(hours=2), MATCHED_HOUR)
+    await pipeline._watch_bar_volume(hour + dt.timedelta(hours=3), DOUBLED_HOUR)
+    assert len(alerts()) == 2
 
 
 async def test_level_proximity_alert_z_pipeline(

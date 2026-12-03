@@ -506,5 +506,7 @@ def test_main_end_to_end_on_synthetic_data(
     assert "kniha MES 2 : 7" in out and "K3v + w× K1" in out
     assert "(ze vzorce" in out
 
+    # Období celé v budoucnosti: skript bere skutečné „teď“, pevné datum za koncem
+    # syntetických dat by se dnem běhu stalo dokončeným dnem kalendáře
     with pytest.raises(SystemExit, match="žádný dokončený obchodní den"):
-        _run_main(mod, monkeypatch, "--calendar", "cal.csv", "--from", "2026-12-02")
+        _run_main(mod, monkeypatch, "--calendar", "cal.csv", "--from", "2099-01-01")

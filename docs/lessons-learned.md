@@ -418,6 +418,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-11-30 — dva obnovovací mechanismy bez společného vlastníka streamu zdvojily objem ES na 16 hodin (#1919).**
+  Po návratu IB Gateway (05:08 UTC) obnovil hlídač stall `restart_bars` stream `reqRealTimeBars` a 9 s nato
+  `resubscribe` po reconnectu založil druhý, aniž by první zrušil. Oba krmily `on_bar_update`, každý 5s bar
+  šel do minuty dvakrát. Stejně by zdvojila i vynucená obnova bez reconnectu (`resubscribe_now`, #517) a
+  k tomu handler spotu (ib_async na týž kontrakt vrací týž `Ticker`). Hodinový log `Shoda barů` hlásil
+  medián objemu 0,500 šestnáct hodin, ale práh neměl, takže to odhalilo až porovnání server × PC.
+  → Subskripce, kterou obnovuje víc cest, má jednoho vlastníka, a ten při každé obnově nejdřív uvolní
+  předchozí (`UnderlyingSubscriptions`). Metrika, která chybu měří, potřebuje i práh a upozornění.
 - **2026-11-29 — po spánku notebooku vypadaly kotace z doby před ním čerstvé (#1784).**
   Stáří kotace (`stale_age`) bylo `time.monotonic()` minus čas příjmu. Ve VM WSL2 stojí přes spánek
   hostitele celá VM a Linux `CLOCK_MONOTONIC` uspání nepočítá. Po probuzení si nástěnné hodiny čas

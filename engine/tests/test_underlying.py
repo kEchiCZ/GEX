@@ -5,8 +5,10 @@ import datetime as dt
 import time
 from collections.abc import Sequence
 
+from ib_async import Contract, RealTimeBar, RealTimeBarList, Ticker
+
 from gexlens_engine.config import Settings
-from gexlens_engine.ibkr.mock import MockHistoricalClient
+from gexlens_engine.ibkr.mock import MockHistoricalClient, MockIB
 from gexlens_engine.ibkr.pacing import PacingGuard
 from gexlens_engine.ibkr.underlying import (
     BACKFILL_CONTRACT_TOLERANCE,
@@ -15,6 +17,7 @@ from gexlens_engine.ibkr.underlying import (
     IncompleteMinute,
     RealTimeBarAggregator,
     UnderlyingBackfiller,
+    UnderlyingSubscriptions,
     contract_mismatch,
 )
 
@@ -346,3 +349,98 @@ async def test_backfill_razi_puvod_ibkr_hist() -> None:
         ).source
         is None
     )
+
+
+# ── Trvalé subskripce podkladu: jeden stream barů a jeden handler spotu (#1919) ──
+
+ES_FRONT = Contract(conId=1, symbol="ES", secType="FUT", exchange="CME")
+MINUTE_0530 = dt.datetime(2026, 11, 30, 5, 30, tzinfo=dt.UTC)
+
+
+class _Pipeline:
+    """Handlery pipeline nad mockem: 5s bary do 1min agregace, ticky spotu do seznamu."""
+
+    def __init__(self, ib: MockIB) -> None:
+        self.minutes: list[Bar] = []
+        self.incomplete: list[IncompleteMinute] = []
+        self.ticks: list[Ticker] = []
+        self.aggregator = RealTimeBarAggregator(self.minutes.append, self.incomplete.append)
+        self.subs = UnderlyingSubscriptions(
+            ib, ES_FRONT, on_bar=self.on_bar, on_tick=self.ticks.append
+        )
+
+    def on_bar(self, bars: RealTimeBarList, has_new: bool) -> None:
+        latest = bars[-1]
+        self.aggregator.add_5s_bar(
+            Bar(
+                ts=latest.time,
+                open=latest.open_,
+                high=latest.high,
+                low=latest.low,
+                close=latest.close,
+                volume=float(latest.volume),
+            )
+        )
+
+
+def _server_minute(ib: MockIB, start: dt.datetime, volume: float = 5.0) -> None:
+    """Server pošle 12 5s barů minuty a první bar další (ten minutu uzavře)."""
+    for second in range(0, 65, 5):
+        at = start + dt.timedelta(seconds=second)
+        ib.emit_realtime_bar(
+            RealTimeBar(time=at, open_=6800.0, high=6801.0, low=6799.0, close=6800.5, volume=volume)
+        )
+
+
+async def test_stall_reconnect_resubscribe_da_jeden_stream() -> None:
+    """30. 11. 05:08 UTC: hlídač stall obnovil stream po návratu IB Gateway a `resubscribe`
+    po reconnectu založil druhý — objem minuty ES dvojnásobný 16 hodin."""
+    ib = MockIB()
+    await ib.connectAsync("127.0.0.1", 4001, clientId=1, timeout=1)
+    pipeline = _Pipeline(ib)
+    pipeline.subs.subscribe()  # start pipeline
+
+    ib.drop_connection()  # IB Gateway pryč (~6,8 h)
+    await ib.connectAsync("127.0.0.1", 4001, clientId=1, timeout=1)  # API connection ready
+    pipeline.subs.restart_bars()  # hlídač stall vidí spojení a stream obnoví
+    pipeline.subs.subscribe()  # `resubscribe` po reconnectu
+
+    assert len(ib.realtimeBars()) == 1
+    _server_minute(ib, MINUTE_0530)
+    assert [bar.volume for bar in pipeline.minutes] == [60.0]  # 12 × 5, ne 120
+    # Stream z doby před výpadkem IBKR zahodil se spojením: na novém se neruší,
+    # zrušil se jen stream hlídače stall
+    assert ib.cancelled_bars == [2]
+
+
+async def test_vynucena_obnova_bez_reconnectu_nezdvoji_stream_ani_spot() -> None:
+    """`resubscribe_now` (#517) volá týž řetěz bez reconnectu: ib_async vrací týž Ticker."""
+    ib = MockIB()
+    await ib.connectAsync("127.0.0.1", 4001, clientId=1, timeout=1)
+    pipeline = _Pipeline(ib)
+    first = pipeline.subs.subscribe()
+    second = pipeline.subs.subscribe()
+
+    assert second is first
+    ib.emit_tick(ES_FRONT)
+    assert len(pipeline.ticks) == 1
+    assert len(ib.realtimeBars()) == 1
+    assert ib.cancelled_bars == [1]
+    _server_minute(ib, MINUTE_0530)
+    assert [bar.volume for bar in pipeline.minutes] == [60.0]
+
+
+async def test_stop_zrusi_stream_i_spot() -> None:
+    """Roll v settle zastaví pipeline: žádný stream ani handler nesmí přežít."""
+    ib = MockIB()
+    await ib.connectAsync("127.0.0.1", 4001, clientId=1, timeout=1)
+    pipeline = _Pipeline(ib)
+    pipeline.subs.subscribe()
+    pipeline.subs.restart_bars()
+    pipeline.subs.stop()
+
+    assert ib.realtimeBars() == []
+    assert ib.cancelled_mkt_data == 1
+    ib.emit_tick(ES_FRONT)
+    _server_minute(ib, MINUTE_0530)
+    assert pipeline.ticks == [] and pipeline.minutes == []
