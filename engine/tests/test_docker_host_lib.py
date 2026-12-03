@@ -4,7 +4,8 @@ Pester v repu není (viz test_push_telegram), proto pytest volá pwsh nad čist�
 funkcemi: rozhodnutí hlídače Dockeru, brána trhu `Get-GlobexClock` a
 `Test-MarketClosed` (víkend, denní pauza, nedělní otevření, svátky CME —
 AGENTS.md: hlídač při zavřeném trhu jen loguje), zámek údržby a porovnání
-počtů řádků PG před a po aktualizaci Docker Desktopu.
+počtů řádků PG před a po aktualizaci Docker Desktopu, role stroje pro úlohy
+hostitele (#1857: walk-forward, záloha PG a hlídač Dockeru).
 Bez pwsh (lokální Linux bez PowerShellu) se přeskočí; runner CI ho má.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -236,3 +238,156 @@ def test_deploy_zalohuje_bezici_engine_ne_latest() -> None:
     script = (REPO / "scripts" / "deploy-engine-offhours.ps1").read_text(encoding="utf-8")
     assert "docker tag (Get-RunningImage 'gex-engine-1')" in script
     assert 'docker tag $script:Images.engine "gex-python:$BackupTag"' not in script
+
+
+TASKS = ("walkforward", "backup-postgres", "docker-watchdog")
+
+
+@pytest.mark.parametrize(
+    ("task", "role", "expected"),
+    [
+        # aktivní (i bez instance.json, kdy parser vrátí active) = jako dřív
+        ("walkforward", "'active'", "run"),
+        ("backup-postgres", "'active'", "run"),
+        ("docker-watchdog", "'active'", "run"),
+        # prohlížení: report i dump patří aktivnímu stroji, hlídač jen Docker
+        ("walkforward", "'viewer'", "skip"),
+        ("backup-postgres", "'viewer'", "skip"),
+        ("docker-watchdog", "'viewer'", "docker-only"),
+        # roli nejde přečíst: upozornit a jet jako aktivní (Rozhodnuto 3. 12., 2 A)
+        ("walkforward", "$null", "run-alert"),
+        ("backup-postgres", "$null", "run-alert"),
+        ("docker-watchdog", "$null", "run-alert"),
+    ],
+)
+def test_rozhodnuti_podle_role(task: str, role: str, expected: str) -> None:
+    assert _pwsh(f"Resolve-RoleAction '{task}' {role}") == expected
+
+
+def _role_actions(data_dir: Path, python: str = sys.executable) -> Any:
+    """Role z `data_dir` přes `python -m gexlens_engine.instance role` a rozhodnutí úloh."""
+    tasks = "; ".join(f"'{task}' = (Resolve-RoleAction '{task}' $r.Role)" for task in TASKS)
+    return _pwsh(
+        f"$r = Get-MachineRole -DataDir '{data_dir}' -Python '{python}'\n"
+        f"@{{ role = $r.Role; error = $r.Error; {tasks} }}"
+    )
+
+
+def _instance(tmp_path: Path, content: str) -> Path:
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "instance.json").write_text(content, encoding="utf-8")
+    return tmp_path
+
+
+def test_role_bez_souboru_je_aktivni(tmp_path: Path) -> None:
+    # Bez data/local/instance.json platí role aktivní a úlohy běží jako dřív (#1857)
+    assert _role_actions(tmp_path) == {
+        "role": "active",
+        "error": None,
+        "walkforward": "run",
+        "backup-postgres": "run",
+        "docker-watchdog": "run",
+    }
+
+
+def test_role_aktivni_ze_souboru(tmp_path: Path) -> None:
+    data_dir = _instance(tmp_path, '{"role": "active", "epoch": 1}')
+    assert _role_actions(data_dir) == {
+        "role": "active",
+        "error": None,
+        "walkforward": "run",
+        "backup-postgres": "run",
+        "docker-watchdog": "run",
+    }
+
+
+def test_role_prohlizeni_ze_souboru(tmp_path: Path) -> None:
+    data_dir = _instance(tmp_path, '{"role": "viewer", "epoch": 2}')
+    assert _role_actions(data_dir) == {
+        "role": "viewer",
+        "error": None,
+        "walkforward": "skip",
+        "backup-postgres": "skip",
+        "docker-watchdog": "docker-only",
+    }
+
+
+def test_poskozena_role_se_ohlasi_a_nehada(tmp_path: Path) -> None:
+    # Parser (#1847) vrátí kód 2 a důvod; role se z poškozeného souboru neodvozuje
+    data_dir = _instance(tmp_path, '{"role": "prohlizeni"}')
+    result = _role_actions(data_dir)
+    assert result["role"] is None
+    assert "instance.json" in result["error"]
+    assert "`role` má být active nebo viewer" in result["error"]
+    assert "kód 2" in result["error"]
+    assert {result[task] for task in TASKS} == {"run-alert"}
+
+
+def test_role_bez_pythonu_se_ohlasi(tmp_path: Path) -> None:
+    # Python z .venv repa chybí (server před `uv sync`) nebo nejde spustit
+    missing = _pwsh(f"Get-MachineRole -DataDir '{tmp_path}' -Python ''")
+    assert missing["Role"] is None
+    assert "uv sync --all-packages" in missing["Error"]
+    broken = _role_actions(tmp_path, python=str(tmp_path / "neni-python.exe"))
+    assert broken["role"] is None
+    assert broken["error"].startswith("roli stroje nejde přečíst")
+    assert {broken[task] for task in TASKS} == {"run-alert"}
+
+
+def _watchdog_message(kind: str, role_action: str, role_error: str = "") -> str:
+    result: str = _pwsh(
+        f"Format-WatchdogMessage '{kind}' '{role_action}' -Since '2026-12-03T14:00:00' "
+        f"-Status 'stopped' -Summary 'kontejnery 5/5' -RoleError '{role_error}'"
+    )
+    return result
+
+
+def test_hlidac_aktivni_texty_beze_zmeny() -> None:
+    # Aktivní stroj dostává tytéž zprávy jako před #1857
+    assert _watchdog_message("hung", "run") == (
+        "Docker daemon neodpovídá od 2026-12-03T14:00:00, Docker Desktop přitom hlásí running"
+        " — sběr dat může stát. Hlídač restartuje jen zastavený Docker; zkontroluj Docker Desktop."
+    )
+    assert _watchdog_message("failed", "run") == (
+        "Docker nenaběhl ani po restartu hlídačem (výpadek od 2026-12-03T14:00:00)"
+        " — sběr dat stojí. Další pokus za 5 min; zkontroluj Docker Desktop."
+    )
+    assert _watchdog_message("restarted", "run") == (
+        "Hlídač restartoval Docker Desktop (výpadek od 2026-12-03T14:00:00, stav byl 'stopped'):"
+        " kontejnery 5/5."
+    )
+
+
+@pytest.mark.parametrize("kind", ["hung", "failed", "restarted"])
+def test_hlidac_v_prohlizeni_nehlasi_sber_dat(kind: str) -> None:
+    # Stroj v prohlížení nesbírá: upozornění jen o Dockeru (#1857, ADR-0063 bod 2)
+    message = _watchdog_message(kind, "docker-only")
+    assert "sběr dat" not in message
+    assert "IBKR" not in message
+    assert message.endswith("Stroj je v prohlížení, sběr na něm neběží.")
+
+
+def test_hlidac_chyba_role_v_upozorneni() -> None:
+    message = _watchdog_message("failed", "run-alert", "roli stroje nejde přečíst (kód 2): x")
+    assert "sběr dat stojí" in message
+    assert message.endswith(
+        "Pozor: roli stroje nejde přečíst (kód 2): x — hlídám jako aktivní stroj."
+    )
+
+
+def test_ulohy_hostitele_ctou_roli() -> None:
+    # Všechny tři úlohy se ptají téže rozhodovací funkce (#1857), žádná kopie parseru
+    for name, task in (
+        ("walkforward-nightly.ps1", "walkforward"),
+        ("backup-postgres-nightly.ps1", "backup-postgres"),
+        ("docker-watchdog.ps1", "docker-watchdog"),
+    ):
+        script = (REPO / "scripts" / name).read_text(encoding="utf-8")
+        assert f"Resolve-RoleAction '{task}'" in script, name
+        assert "Get-MachineRole" in script, name
+    # Druhá kopie parseru v PowerShellu nevzniká: instance.json čte jen Python (#1847)
+    for path in [*(REPO / "scripts").glob("*.ps1"), *LIB.glob("*.ps1")]:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        code = [line for line in lines if not line.lstrip().startswith("#")]
+        assert not [line for line in code if "instance.json" in line], path.name

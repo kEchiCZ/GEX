@@ -17,19 +17,25 @@
 # compute/marketclock.is_market_closed (Test-MarketClosed, zná svátky CME) —
 # při zavřeném trhu jen log (AGENTS.md: zavřený trh = žádná upozornění).
 # Jedno upozornění na incident; stav incidentu v %LOCALAPPDATA%\GEXLens.
+# Role stroje (#1857, ADR-0063 bod 2) se čte jen při výpadku (a v -DryRun pro výpis):
+# v prohlížení hlídač dělá jen Docker (restart, upozornění Noční údržba), spojení enginu
+# s IBKR nekontroluje a „sběr dat stojí“ nehlásí — sběr na stroji neběží. Roli nejde
+# přečíst → hlídá jako aktivní a chyba jde do upozornění (Rozhodnuto 3. 12., 2 A).
 #
 # Záměrné zastavení Docker Desktopu: nejdřív
 #   Disable-ScheduledTask -TaskName 'GEXLens docker-watchdog'
 # jinak ho hlídač do 5 min znovu spustí.
 #
 #   pwsh -File scripts/docker-watchdog.ps1           jeden průchod (to dělá úloha)
-#   pwsh -File scripts/docker-watchdog.ps1 -DryRun   jen rozhodnutí, nic nerestartuje
+#   pwsh -File scripts/docker-watchdog.ps1 -DryRun   jen rozhodnutí a role, nic nerestartuje
 [CmdletBinding()]
 param(
     [switch]$DryRun,
     # Jak dlouho čekat na daemon a na spojení enginu po restartu
     [int]$ReadyMinutes = 5,
-    [int]$EngineMinutes = 5
+    [int]$EngineMinutes = 5,
+    # Datový adresář s local/instance.json (role stroje); jiný jen pro ověření role nanečisto
+    [string]$DataDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'data')
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
@@ -43,6 +49,19 @@ function Read-Incident {
 }
 function Save-Incident($incident) { $incident | ConvertTo-Json | Set-Content -Path $statePath -Encoding utf8 }
 
+# Role stroje → co hlídač při výpadku dělá (Resolve-RoleAction) a popis do logu
+function Get-WatchdogRole {
+    $role = Get-MachineRole -DataDir $DataDir
+    $action = Resolve-RoleAction 'docker-watchdog' $role.Role
+    if ($action -eq 'run-alert') { Write-Warning "$($role.Error) — hlídám jako aktivní stroj." }
+    $scope = switch ($action) {
+        'run' { 'role active: při výpadku restart Dockeru a kontrola spojení enginu s IBKR' }
+        'docker-only' { 'role viewer: při výpadku jen Docker (restart, upozornění Noční údržba), bez kontroly IBKR' }
+        'run-alert' { 'role neznámá: hlídám jako aktivní stroj, s kontrolou IBKR' }
+    }
+    [pscustomobject]@{ Action = $action; Error = $role.Error; Scope = $scope }
+}
+
 $infoOk = Test-DockerReady
 $incident = Read-Incident
 if ($infoOk) {
@@ -55,7 +74,7 @@ if ($infoOk) {
             }
             Remove-Item $statePath -Force
         }
-    } elseif ($DryRun) { Write-Step 'DryRun: Docker odpovídá — nic.' }
+    } elseif ($DryRun) { Write-Step "DryRun: Docker odpovídá — nic; $((Get-WatchdogRole).Scope)." }
     exit 0
 }
 
@@ -70,7 +89,8 @@ $action = Resolve-WatchdogAction -InfoOk $false -Status $status -Busy $busy -Inc
 $clock = Get-GlobexClock
 $closed = Test-MarketClosed
 $market = if ($closed) { 'trh zavřený' } else { 'trh otevřený' }
-Write-Step "Docker neodpovídá: stav Docker Desktopu '$status', incident od $($incident.since) ($([math]::Round($minutes)) min), $market (CT $($clock.Label)) → $action"
+$role = Get-WatchdogRole
+Write-Step "Docker neodpovídá: stav Docker Desktopu '$status', incident od $($incident.since) ($([math]::Round($minutes)) min), $market (CT $($clock.Label)), $($role.Scope) → $action"
 if ($DryRun) { exit 0 }
 if ($action -eq 'skip-busy') { Write-Step "Běží $($busy -join ', ') — bez zásahu."; exit 0 }
 
@@ -87,7 +107,7 @@ function Send-IncidentAlert([string]$Message, [switch]$Always) {
 switch ($action) {
     'wait' { Save-Incident $incident; exit 0 }
     'hung' {
-        Send-IncidentAlert "Docker daemon neodpovídá od $($incident.since), Docker Desktop přitom hlásí running — sběr dat může stát. Hlídač restartuje jen zastavený Docker; zkontroluj Docker Desktop."
+        Send-IncidentAlert (Format-WatchdogMessage 'hung' $role.Action -Since $incident.since -RoleError $role.Error)
         Save-Incident $incident
         exit 1
     }
@@ -103,7 +123,7 @@ if ($result.ExitCode -ne 0) {
     [void](Invoke-Docker @('desktop', 'start', '--timeout', '300') 330)
 }
 if (-not (Wait-DockerReady $ReadyMinutes)) {
-    Send-IncidentAlert "Docker nenaběhl ani po restartu hlídačem (výpadek od $($incident.since)) — sběr dat stojí. Další pokus za 5 min; zkontroluj Docker Desktop."
+    Send-IncidentAlert (Format-WatchdogMessage 'failed' $role.Action -Since $incident.since -RoleError $role.Error)
     Save-Incident $incident
     exit 1
 }
@@ -113,10 +133,16 @@ Start-Sleep -Seconds 20
 $services = @(Get-GexServices)
 $running = @(Get-GexRunning)
 $stopped = @($services | Where-Object { $_ -notin $running })
-$engine = Wait-EngineConnected $EngineMinutes
-$engineText = if ($engine) { "engine $($engine.Engine), IBKR $($engine.Connection)" } else { 'API /status neodpovídá' }
-$summary = "kontejnery $($running.Count)/$($services.Count)" + $(if ($stopped.Count) { " (neběží $($stopped -join ', '))" } else { '' }) + ", $engineText"
+$summary = "kontejnery $($running.Count)/$($services.Count)" + $(if ($stopped.Count) { " (neběží $($stopped -join ', '))" } else { '' })
+# Spojení enginu s IBKR jen na aktivním stroji: v prohlížení engine nesbírá a /status
+# nese connection null, čekání by skončilo planým „nepřipojeno“ (#1857)
+$checkEngine = $role.Action -ne 'docker-only'
+$engine = $null
+if ($checkEngine) {
+    $engine = Wait-EngineConnected $EngineMinutes
+    $summary += ', ' + $(if ($engine) { "engine $($engine.Engine), IBKR $($engine.Connection)" } else { 'API /status neodpovídá' })
+}
 Write-Step "Docker po restartu běží: $summary."
-Send-IncidentAlert "Hlídač restartoval Docker Desktop (výpadek od $($incident.since), stav byl '$status'): $summary." -Always
+Send-IncidentAlert (Format-WatchdogMessage 'restarted' $role.Action -Since $incident.since -Status $status -Summary $summary -RoleError $role.Error) -Always
 Remove-Item $statePath -Force -ErrorAction SilentlyContinue
-if ($stopped.Count -gt 0 -or -not $engine -or $engine.Connection -ne 'connected') { exit 1 }
+if ($stopped.Count -gt 0 -or ($checkEngine -and (-not $engine -or $engine.Connection -ne 'connected'))) { exit 1 }

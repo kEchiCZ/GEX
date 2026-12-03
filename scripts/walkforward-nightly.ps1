@@ -11,6 +11,8 @@
 # enginu. V týdnech posunu letního času (USA letní, Evropa ne) je 23:30 = 17:30 CT,
 # Globex otevřený — po–čt se běh přeskočí, v pátek už je víkendová zavírka.
 # Vědomý ruční běh za otevřeného trhu: -Force.
+# Jen na aktivním stroji (#1857, ADR-0063 bod 2): v prohlížení by report v data/reports/
+# přepsala synchronizace. Roli -Force nepřebíjí.
 # Připojení k DB: GEXLENS_HOST_DATABASE_URL, jinak se složí z GEXLENS_PG_PASSWORD
 # (prostředí nebo .env) a portu 55432; hodnotu nikdy nevypisuje.
 [CmdletBinding()]
@@ -30,12 +32,21 @@ Set-Location $repo
 
 . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
 . (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
+. (Join-Path $PSScriptRoot 'lib\OpsAlert.ps1')
 
 # Brána trhu (#1568): zdroj pravdy compute/marketclock.is_market_closed (svátky CME),
 # bez .venv náhradou Get-GlobexClock. Tichý konec s hláškou jako u PG níže.
 if (-not $Force -and -not (Test-MarketClosed)) {
     Write-Step "Trh je otevřený (CT $((Get-GlobexClock).Label)) — walk-forward se přeskakuje (-Force jen vědomě)."
     exit 0
+}
+
+# Role stroje (#1857): v prohlížení tichý konec; roli nejde přečíst → upozornění a běh
+# jako na aktivním stroji (Rozhodnuto 3. 12., 2 A)
+$role = Get-MachineRole
+switch (Resolve-RoleAction 'walkforward' $role.Role) {
+    'skip' { Write-Step 'Stroj je v prohlížení — walk-forward se přeskakuje (běží jen na aktivním stroji, #1857).'; exit 0 }
+    'run-alert' { Send-OpsAlert "Walk-forward: $($role.Error); běží jako na aktivním stroji." -Topic 'maintenance' }
 }
 
 # Běží aplikace? Bez PG kontejneru není z čeho číst (Max Pain, baseline ze store)

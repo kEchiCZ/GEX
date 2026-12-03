@@ -12,7 +12,10 @@ Requires=docker.service
 Type=oneshot
 User=gex
 WorkingDirectory=/srv/gexlens
-# Skript sám ověří běžící gex-postgres-1 a zavřený trh (#1568), jinak tiše skončí (exit 0)
+# Skript sám ověří zavřený trh (#1568), roli stroje (jen aktivní, #1857) a běžící
+# gex-postgres-1, jinak tiše skončí (exit 0). Trh a roli čte Python z .venv repa:
+# před zapnutím timeru `uv sync --all-packages` v /srv/gexlens (bez .venv role chybí,
+# skript upozorní a běží jako na aktivním stroji).
 ExecStart=/usr/bin/pwsh -NoProfile -File /srv/gexlens/scripts/walkforward-nightly.ps1
 StandardOutput=append:/srv/gexlens/data/reports/walkforward-nightly.log
 StandardError=append:/srv/gexlens/data/reports/walkforward-nightly.log
