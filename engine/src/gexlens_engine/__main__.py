@@ -98,14 +98,12 @@ from gexlens_engine.instance import (
     InstanceError,
     Role,
     RoleGate,
-    exit_process,
     install_stop_signal,
     overlay_machine_settings,
     read_instance,
     read_machine_settings,
-    restart_process,
     run_viewer,
-    stop_active,
+    stop_point,
     write_service_version,
 )
 from gexlens_engine.instruments import (
@@ -3554,8 +3552,9 @@ async def main() -> None:
 
     # SIGTERM (`docker stop`, nasazení, #1849) jen nastaví událost a probudí čekání na konci
     # iterace; zastaví se na začátku další minuty touž cestou jako přechod do prohlížení.
-    # Do této chvíle (start, discovery) platí výchozí SIGTERM: proces skončí hned, nic
-    # z denního stavu ještě nevzniklo
+    # Do této chvíle (start, discovery) a v prohlížení platí výchozí SIGTERM: proces skončí
+    # hned. Funguje jen díky `init: true` v compose, jinak by Python jako PID 1 výchozí
+    # SIGTERM ignoroval a čekal na SIGKILL
     stop_requested = asyncio.Event()
     if not install_stop_signal(
         asyncio.get_running_loop(), stop_requested, watchlist_listener.trigger
@@ -3563,16 +3562,9 @@ async def main() -> None:
         logger.warning("Smyčka událostí neobsluhuje SIGTERM (Windows): řádné zastavení chybí")
 
     while True:
-        # Role a SIGTERM na začátku minuty (#1847, #1849): předchozí minuta je tu už celá
-        # zapsaná, takže zastavení dopíše jen recordery, zapíše engine_stopped.json a odpojí
-        # zdroje. Přechod do prohlížení pak nahradí proces novým, který naběhne v prohlížení
-        # (nic z aktivního běhu nepřežije); SIGTERM proces ukončí
-        if stop_requested.is_set():
-            await stop_active(role_gate, flush=flush_recorders, disconnect=ib.disconnect)
-            exit_process()
-        if role_gate.poll().role is Role.VIEWER:
-            await stop_active(role_gate, flush=flush_recorders, disconnect=ib.disconnect)
-            restart_process()
+        # SIGTERM a role na začátku minuty (#1847, #1849): předchozí minuta je tu už celá
+        # zapsaná; při zastavení se proces ukončí nebo nahradí novým v prohlížení
+        await stop_point(role_gate, stop_requested, flush=flush_recorders, disconnect=ib.disconnect)
         # Štítek z okna minuty podle nástěnných hodin (#1713), ne floor(start):
         # start klouzal o přetažení kol a přetečení hranice ztratilo minutu
         now = cycle_minute(dt.datetime.now(dt.UTC), planned_minute)

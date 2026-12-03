@@ -16,6 +16,13 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-03 — Python jako PID 1 v kontejneru SIGTERM ignoroval, `docker stop` ho vždy zabil SIGKILLem (#1849).**
+  - **Symptom:** při návrhu `stop_grace_period: 120s` jsem tvrdil, že engine bez obsluhy SIGTERM skončí hned (výchozí akce). Nezávislý ověřovatel to vyvrátil: s delší lhůtou by `docker stop` před minutovou smyčkou, v prohlížení i po návratu pinem čekal 120 s.
+  - **Příčina:** `docker/entrypoint.sh` končí `exec … python`, takže Python je PID 1 jmenného prostoru. Kernel procesu PID 1 nedoručí signál s výchozí akcí, dokud si na něj proces neinstaluje obsluhu (kromě SIGKILL a SIGSTOP). `/proc/1/status` enginu 3. 12.: `SigCgt` bez bitu SIGTERM. Engine tak při každém nasazení skončil až po 10 s SIGKILLem, uprostřed čehokoli.
+  - **Co to odhalilo:** `docker exec gex-engine-1 grep -E 'SigCgt|SigIgn' /proc/1/status` a `docker inspect -f '{{.HostConfig.Init}}'`.
+  - **Vzorec:** chování signálu se ověřuje v kontejneru, ne podle chování Pythonu mimo něj. news-engine obsluhu má, engine ne, a stejný image se choval různě.
+  - **Prevence:** engine běží s `init: true` (tini jako PID 1 předá SIGTERM), test `test_stop_grace_period_pokryje_minutu_a_dopsani` hlídá `init` i lhůtu v `compose.yml`.
+
 - **2026-12-03 — deploy skript by při pádu vrátil starší engine: záloha z lokálního `latest` (#1939).**
   - **Symptom:** před nasazením F16 #1848 běžel engine na `sha-feee11a` (ruční nasazení s pinem 1. 12.). Lokální `ghcr.io/kechicz/gex-python:latest` ale ukazoval na `c0b7c32`, tedy na poslední stažení bez pinu.
   - **Příčina:** `deploy-engine-offhours.ps1` dělal zálohu pro automatický návrat z `latest`. Kdyby nový engine nenaběhl, skript by bez dohledu vrátil engine bez oprav z 1. 12. a v noci by se sbírala čísla starou verzí.

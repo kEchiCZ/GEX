@@ -112,7 +112,10 @@ services:
     restart: unless-stopped
     # Řádné zastavení (#1849): na SIGTERM z `docker stop` a deploye engine dopíše rozběhnutou
     # minutu (cyklus ES + NQ až ~55 s) a recordery (strop 30 s) a skončí; další start naváže
-    # denní stav z těchto partic. Výchozích 10 s by ho zabil SIGKILL uprostřed minuty
+    # denní stav z těchto partic. Výchozích 10 s by ho zabil SIGKILL uprostřed minuty.
+    # init: Python jako PID 1 by SIGTERM bez vlastní obsluhy ignoroval (kernel) a před
+    # minutovou smyčkou i v prohlížení by čekal 120 s na SIGKILL; tini signál předá dál
+    init: true
     stop_grace_period: 120s
     # Strop CPU (11. 9. 2026): notebook i5-10300H běží při špičkách přes 90 °C;
     # v klidu bere služba jednotky %, limit tlumí jen nárazy (sweepy, noční joby).

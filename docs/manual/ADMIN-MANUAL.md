@@ -132,7 +132,9 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
 - **Zastavení enginu** při `up -d` (nasazení, návrat, změna compose) trvá od #1849 déle: na SIGTERM
   engine dopíše rozběhnutou minutu a recordery a teprve pak skončí, compose na něj čeká nejvýš
   `stop_grace_period` 120 s (kap. 5, Řádné zastavení). V pauze Globexu je cyklus krátký;
-  uprostřed seance zastavení trvá až ~90 s. Image bez #1849 skončí na SIGTERM hned jako dřív.
+  uprostřed seance zastavení trvá až ~90 s. Image bez obsluhy SIGTERM (návrat pinem pod #1849)
+  skončí hned, protože kontejner enginu běží s `init: true`. Do #1849 byl Python PID 1, SIGTERM
+  ignoroval a Docker ho po 10 s zabil SIGKILL.
 - **Ověření po nasazení nebo návratu** (ne HTTP 200):
   `docker inspect --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.State.StartedAt}}' gex-engine-1 gex-api-1 gex-news-engine-1 gex-frontend-1`
   — revize musí odpovídat zamýšlenému commitu a čas startu nasazení.
@@ -211,7 +213,7 @@ Zdroj: proměnné prostředí `GEXLENS_*` a `.env` (viz `.env.example`). Validuj
 | `GEXLENS_OI_ARCHIVE_EXPIRIES` | 5 | Ranní OI archiv pokrývá N nejbližších expirací (základ ΔOI vs. včera) |
 | `GEXLENS_SWEEP_NEXT_EXPIRY` | true | Sekundární sweep následující expirace (positioning příští seance) |
 | `GEXLENS_NEXT_EXPIRY_SWEEP_EVERY` | 3 | Kadence sekundárního sweepu (každá k-tá minuta) |
-| `GEXLENS_STRIKE_RANGE_POINTS` | 200 | Výchozí denní obálka spot ± X (ADR-0002); od mechaniky v6 začne aktivní řetěz po rollu v settle v obálce rozšířené o striky sekundáru (ADR-0057 doplněk 20. 10.) |
+| `GEXLENS_STRIKE_RANGE_POINTS` | 200 | Výchozí denní obálka spot ± X (ADR-0002); pipeline založená uprostřed seance obálku naváže z partic seance (#1849, kap. 5 Řádné zastavení a navázání); od mechaniky v6 začne aktivní řetěz po rollu v settle v obálce rozšířené o striky sekundáru (ADR-0057 doplněk 20. 10.) |
 | `GEXLENS_STRIKE_RANGE_EXPAND_THRESHOLD` | 0.25 | Rozšíření při přiblížení k okraji |
 | `GEXLENS_STRIKE_RANGE_MAX_POINTS` | 800 | Strop šířky obálky (≥ 2× base) |
 | `GEXLENS_BATCH_SIZE` | 80 | Dávka rotačních subskripcí |
@@ -483,10 +485,12 @@ zastavení aktivního běhu:
 
 `compose.yml` (i `compose.dev.yml`) dává enginu `stop_grace_period: 120s`: cyklus ES + NQ trvá
 až ~55 s a dopsání recorderů má strop 30 s. Výchozích 10 s by engine zabilo SIGKILL uprostřed
-minuty. Před vstupem do minutové smyčky (start, discovery) platí výchozí SIGTERM a proces
-skončí hned, protože denní stav ještě nevznikl. Na Windows mimo kontejner smyčka signály
-neobsluhuje (log WARNING při startu). Změna `stop_grace_period` znamená, že první nasazení
-s #1849 kontejner enginu znovu vytvoří, což `up -d --no-deps engine` dělá i tak.
+minuty. Kontejner má `init: true`: PID 1 je tini a SIGTERM předá Pythonu. Bez něj by Python
+jako PID 1 signál bez vlastní obsluhy ignoroval (kernel) a do #1849 končil až SIGKILLem po
+10 s. Před vstupem do minutové smyčky (start, discovery) a v roli prohlížení platí výchozí
+SIGTERM a proces skončí hned, protože denní stav ještě nevznikl nebo se nezapisuje. Na Windows
+mimo kontejner smyčka signály neobsluhuje (log WARNING při startu). Změna compose znamená, že
+první nasazení s #1849 kontejner enginu znovu vytvoří, což `up -d --no-deps engine` dělá i tak.
 
 **Navázání denního stavu.** Samostatný soubor se stavem dne nevzniká (Rozhodnuto 3. 12.
 v #1094, 1 A): checkpoint jsou dnešní partice a PG. Pipeline založená uprostřed seance
@@ -501,8 +505,8 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
   širší než `GEXLENS_STRIKE_RANGE_MAX_POINTS` (WARNING) a při chybě čtení (ERROR s tracebackem)
   zůstává spot ± `GEXLENS_STRIKE_RANGE_POINTS`. Roll v settle s předáním sekundáru (#1460)
   se nemění. Změna šíře obálky v Nastavení (`strike_range_points`, pipeline se překlopí)
-  obálku nenaváže: nová šíře platí hned kolem spotu jako dřív. Dřív restart uprostřed seance postavil obálku znovu kolem spotu a levels skočily
-  bez tržní příčiny (3. 12. ES total_gex 0DTE +61 → −340, put wall 7250 → 7175).
+  obálku nenaváže: nová šíře platí hned kolem spotu jako dřív. Dřív restart uprostřed seance
+  postavil obálku znovu kolem spotu a levels skočily bez tržní příčiny (3. 12. ES total_gex 0DTE +61 → −340, put wall 7250 → 7175).
 
 Díra zůstává dírou: minuty mezi poslední zapsanou a první novou se nedokreslují a první
 minuta po startu nese `catch_up` (popisek „od HH:MM“ v UI). Nenavazuje se deduplikace hranových

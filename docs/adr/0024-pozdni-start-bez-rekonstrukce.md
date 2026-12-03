@@ -150,7 +150,10 @@ nastaví příznak a probudí čekání smyčky, rozběhnutá minuta doběhne a 
 ho zastaví týž `stop_active` jako přechod do prohlížení (dopsání recorderů se stropem 30 s,
 odpojení, `engine_stopped.json`). Dávky OI archivu se po signálu nespouštějí. `compose.yml`
 dává enginu `stop_grace_period: 120s` (cyklus ES + NQ až ~55 s + 30 s dopsání); výchozích
-10 s by ho zabilo uprostřed minuty. Partice, ze kterých další start navazuje, jsou tak úplné.
+10 s by ho zabilo uprostřed minuty. Kontejner enginu má `init: true`: Python jako PID 1 by
+SIGTERM bez vlastní obsluhy ignoroval (kernel), takže před minutovou smyčkou a v prohlížení by
+na SIGKILL čekal celou lhůtu; tini signál předá a proces tam skončí hned. Partice, ze kterých
+další start navazuje, jsou tak úplné.
 
 **Inventura denního stavu v paměti** (založení pipeline uprostřed seance):
 

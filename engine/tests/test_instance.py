@@ -31,6 +31,7 @@ from gexlens_engine.instance import (
     read_machine_settings,
     run_viewer,
     stop_active,
+    stop_point,
     watch_role,
     write_engine_stopped,
 )
@@ -438,57 +439,113 @@ async def test_prechod_uprostred_minuty_dopise_minutu_a_dal_nezapisuje(tmp_path:
     assert stopped.flushed is True
 
 
-async def test_sigterm_uprostred_minuty_dopise_minutu_a_skonci(tmp_path: Path) -> None:
+class _ProcessEnd(Exception):
+    """Místo konce nebo výměny procesu v testu: `exit_process` / `restart_process`."""
+
+
+def _patch_process_end(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
+    def ended(kind: str) -> object:
+        def end(*_args: object) -> None:
+            calls.append(kind)
+            raise _ProcessEnd(kind)
+
+        return end
+
+    monkeypatch.setattr(instance, "exit_process", ended("exit"))
+    monkeypatch.setattr(instance, "restart_process", ended("restart"))
+
+
+async def test_sigterm_uprostred_minuty_dopise_minutu_a_skonci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """SIGTERM (`docker stop`, nasazení) během minuty 2, smyčka jako v `main()` (#1849).
 
-    Obsluha jen nastaví příznak a probudí čekání. Minuta 2 se dopíše, na začátku
-    další iterace týž `stop_active` jako přechod do prohlížení dopíše recordery,
-    odpojí IBKR a zapíše engine_stopped.json s minutou 2; minuta 3 nevznikne.
+    Obsluha jen nastaví příznak a probudí čekání. Minuta 2 se dopíše, na začátku další
+    iterace `stop_point` týmž `stop_active` jako přechod do prohlížení dopíše recordery,
+    odpojí IBKR, zapíše engine_stopped.json s minutou 2 a ukončí proces; minuta 3 nevznikne.
     """
     gate = RoleGate(tmp_path, read_instance(tmp_path))
     stop = asyncio.Event()
     written: list[dt.datetime] = []
     calls: list[str] = []
+    _patch_process_end(monkeypatch, calls)
 
     async def flush() -> None:
         calls.append("flush")
 
     minutes = [T0 + dt.timedelta(minutes=k) for k in range(3)]
-    for minute in minutes:
-        if stop.is_set():
-            await stop_active(
-                gate,
-                flush=flush,
-                disconnect=lambda: calls.append("disconnect"),
-                now=lambda: minutes[1] + dt.timedelta(seconds=50),
-            )
-            break
-        if minute == minutes[1]:
-            stop.set()  # SIGTERM uprostřed zápisu minuty 2
-        written.append(minute)
-        gate.record_cycle([("ES", object()), ("NQ", object())], minute)
+    with (
+        caplog.at_level(logging.WARNING, logger=instance.logger.name),
+        pytest.raises(_ProcessEnd),
+    ):
+        for minute in minutes:
+            await stop_point(gate, stop, flush=flush, disconnect=lambda: calls.append("disconnect"))
+            if minute == minutes[1]:
+                stop.set()  # SIGTERM uprostřed zápisu minuty 2
+            written.append(minute)
+            gate.record_cycle([("ES", object()), ("NQ", object())], minute)
 
     assert written == minutes[:2]
-    assert calls == ["flush", "disconnect"]
+    assert calls == ["flush", "disconnect", "exit"]
     stopped = read_engine_stopped(tmp_path)
     assert stopped is not None
     assert stopped.last_written_minute == {"ES": minutes[1], "NQ": minutes[1]}
     assert stopped.flushed is True
+    assert "Engine zastaven po SIGTERM" in caplog.text
     assert gate.poll().role is Role.ACTIVE  # SIGTERM roli nemění
 
 
-def test_stop_grace_period_pokryje_minutu_a_dopsani() -> None:
-    """compose.yml: SIGKILL nesmí přijít před dopsáním minuty a recorderů (#1849).
+async def test_stop_point_bez_pozadavku_nic_nedela_a_prohlizeni_nahradi_proces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bez SIGTERM a změny role minuta běží; role prohlížení → zastavení a nový proces."""
+    gate = RoleGate(tmp_path, read_instance(tmp_path))
+    calls: list[str] = []
+    _patch_process_end(monkeypatch, calls)
+
+    async def flush() -> None:
+        calls.append("flush")
+
+    await stop_point(gate, asyncio.Event(), flush=flush, disconnect=lambda: None)
+    assert calls == []
+
+    write_role(tmp_path, "viewer", epoch=1)
+    with pytest.raises(_ProcessEnd):
+        await stop_point(gate, asyncio.Event(), flush=flush, disconnect=lambda: None)
+    assert calls == ["flush", "restart"]
+
+
+def test_exit_process_skonci_bez_teardownu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Konec po SIGTERM jde přes os._exit (bez teardownu asyncio, #779) s kódem 0."""
+    codes: list[int] = []
+
+    def fake_exit(code: int) -> None:
+        codes.append(code)
+        raise _ProcessEnd("exit")
+
+    monkeypatch.setattr(os, "_exit", fake_exit)
+    monkeypatch.setattr(logging, "shutdown", lambda: None)
+    with pytest.raises(_ProcessEnd):
+        instance.exit_process()
+    assert codes == [0]
+
+
+@pytest.mark.parametrize("name", ["compose.yml", "compose.dev.yml"])
+def test_stop_grace_period_pokryje_minutu_a_dopsani(name: str) -> None:
+    """compose: SIGKILL nesmí přijít před dopsáním minuty a recorderů (#1849).
 
     Cyklus ES + NQ trvá až ~55 s (sweep NQ končí +40–55 s), dopsání recorderů má
     strop STOP_FLUSH_TIMEOUT_S. Výchozích 10 s Dockeru by engine zabilo uprostřed minuty.
+    `init: true`: Python jako PID 1 by SIGTERM bez obsluhy ignoroval a před smyčkou
+    i v prohlížení by čekal celou lhůtu na SIGKILL.
     """
-    compose = Path(__file__).resolve().parents[2] / "compose.yml"
+    compose = Path(__file__).resolve().parents[2] / name
     text = compose.read_text(encoding="utf-8")
     engine = text.split("\n  engine:\n", 1)[1].split("\n  news-engine:", 1)[0]
     match = re.search(r"^    stop_grace_period: (\d+)s$", engine, re.MULTILINE)
     assert match is not None
     assert int(match.group(1)) >= 60 + STOP_FLUSH_TIMEOUT_S
+    assert re.search(r"^    init: true$", engine, re.MULTILINE)
 
 
 @pytest.mark.skipif(

@@ -500,8 +500,9 @@ async def stop_active(
     disconnect: Callable[[], object],
     now: Callable[[], dt.datetime] = _utcnow,
     flush_timeout_s: float = STOP_FLUSH_TIMEOUT_S,
+    reason: str = "pro roli prohlížení",
 ) -> EngineStopped:
-    """Přechod aktivní → prohlížení (#1847).
+    """Řádné zastavení aktivního běhu: přechod do prohlížení (#1847) nebo SIGTERM (#1849).
 
     Rozběhnutá minuta je v tu chvíli už dopsaná: brána se ptá na začátku minuty, tedy až po
     zápisu předchozí. Tady se dopíšou recordery s vlastní periodou (tisky tasty, stín CumΔ),
@@ -532,7 +533,8 @@ async def stop_active(
     )
     path = write_engine_stopped(gate.data_dir, stopped)
     logger.warning(
-        "Engine zastaven pro roli prohlížení (epocha %d), potvrzení %s; poslední minuty: %s",
+        "Engine zastaven %s (epocha %d), potvrzení %s; poslední minuty: %s",
+        reason,
         stopped.epoch,
         path,
         {symbol: _iso(minute) for symbol, minute in sorted(stopped.last_written_minute.items())},
@@ -553,6 +555,28 @@ def restart_process() -> NoReturn:
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable, "-m", "gexlens_engine"])
+
+
+async def stop_point(
+    gate: RoleGate,
+    stop: asyncio.Event,
+    *,
+    flush: Callable[[], Awaitable[None]],
+    disconnect: Callable[[], object],
+) -> None:
+    """Začátek minuty aktivního běhu: řádné zastavení, je-li o ně požádáno (#1847, #1849).
+
+    Předchozí minuta je tu celá zapsaná, takže `stop_active` dopíše jen recordery, odpojí zdroje
+    a zapíše `engine_stopped.json`. SIGTERM (`stop`) pak proces ukončí (`exit_process`),
+    přechod do prohlížení ho nahradí novým, který naběhne v prohlížení (`restart_process`, nic
+    z aktivního běhu nepřežije). Jinak se vrátí a minuta běží.
+    """
+    if stop.is_set():
+        await stop_active(gate, flush=flush, disconnect=disconnect, reason="po SIGTERM")
+        exit_process()
+    if gate.poll().role is Role.VIEWER:
+        await stop_active(gate, flush=flush, disconnect=disconnect)
+        restart_process()
 
 
 def install_stop_signal(

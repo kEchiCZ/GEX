@@ -146,8 +146,8 @@ Stroj; požadavek do 1 min provede úloha hostitele PC, protože kontejnery nema
 > Bod 12 (dodatek 1. 12.) zužuje přepnutí na nouzové převzetí sběru PC a návrat na server.
 
 1. **Předsynchronizace** za běhu zdroje (bez mezery v datech);
-2. zdroj do prohlížení: dopíše minutu, uloží checkpoint denního stavu (dodatek ADR-0024),
-   na serveru se zastaví Gateway;
+2. zdroj do prohlížení: dopíše minutu a recordery (dodatek ADR-0024 2026-12-03: samostatný
+   checkpoint nevzniká, denní stav nesou dnešní partice a PG), na serveru se zastaví Gateway;
 3. **dorovnání** posledních minut a DB (malý rozdíl po předsynchronizaci);
 4. cíl aktivní: naváže denní stav (#1849), naběhne přes tasty a na IBKR přejde po přihlášení;
 5. ověření (`/instance`, první minuta zapsaná na cíli).
