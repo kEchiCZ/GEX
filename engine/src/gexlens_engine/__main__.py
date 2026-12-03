@@ -1032,6 +1032,7 @@ async def create_pipeline(
     tasty_bar: Callable[[str, dt.datetime], FuturesMinuteBar | None] | None = None,
     discovery_cache: DiscoveryCache | None = None,
     handover: EngineRuntime | None = None,
+    restore_band: bool = True,
     on_scenario_created: Callable[[CreatedScenario], object] | None = None,
     on_minute_levels: Callable[[LevelsRow], object] | None = None,
     option_plan_collector: OptionPlanCollector | None = None,
@@ -1047,6 +1048,9 @@ async def create_pipeline(
     `handover` = sekundární runtime pipeline zastavené v rollu v settle (#1460,
     varianta C, jen pod tisky): je-li jeho expirace novou aktivní, převezme
     aktivní runtime jeho tracker (`EngineRuntime.take_over`).
+
+    `restore_band` False = obálka kolem spotu bez navázání z partic seance (#1849): pipeline
+    překlopená změnou `strike_range_points` ze Settings má dostat novou šíři hned.
     """
     # Provider (#613): svazek datových zdrojů; default = IBKR (jediný zapojený
     # do výpočtů, dokud shadow fáze M7 neskončí)
@@ -1360,7 +1364,7 @@ async def create_pipeline(
         # Pásmo řetězu D+1 přes roll jen roste (#1460, varianta C): strany, které
         # sekundár měřil, dostávají tisky dál až do řezu dne
         band = band_covering(info.strikes, band, [spec.strike for spec in handover.contracts])
-    else:
+    elif restore_band:
         # Start uprostřed seance (#1849, #1940): obálka z poslední minuty téže seance
         band = await session_band(settings, symbol, info, band, started)
     contracts = build_contracts(underlying, info, band)
@@ -1390,9 +1394,9 @@ async def create_pipeline(
     if settings.sweep_next_expiry and len(infos) > 1:
         next_info = infos[1]
         # Pásmo se dál roztahuje v run_cycle (#442) — bez toho zamrzlo na startu
-        next_band = await session_band(
-            settings, symbol, next_info, discovery.initial_band(next_info, spot), started
-        )
+        next_band = discovery.initial_band(next_info, spot)
+        if restore_band:
+            next_band = await session_band(settings, symbol, next_info, next_band, started)
         next_contracts = build_contracts(underlying, next_info, next_band)
         next_runtime = EngineRuntime(
             settings=settings,
@@ -1931,6 +1935,9 @@ async def main() -> None:
     # subskripci tisků i trasy řetězu D+1 (`pending_handovers`); platí jen do
     # konce plánu další iterace
     roll_handovers: dict[str, EngineRuntime] = {}
+    # Symboly překlopené změnou šíře obálky ze Settings (#1849): nová pipeline postaví
+    # obálku kolem spotu s novou šíří, ne navázanou z partic seance. Do úspěšného založení
+    fresh_band_symbols: set[str] = set()
     # Dlouhý výpadek spojení hlásí zvoneček (#770) — registrace PŘED start(),
     # ať dozor platí od první vteřiny (i pro „TWS po startu stroje neběží")
     _watch_connection_stall(
@@ -3603,7 +3610,10 @@ async def main() -> None:
                 logger.error("Nastavení stroje nejde přečíst, platí poslední přečtené: %s", exc)
             stored = overlay_machine_settings(stored, machine_settings)
             subscription_alerts["enabled"] = stored.get("subscription_alert_enabled") is not False
+            range_points = settings.strike_range_points
             restart_pipelines = apply_runtime_settings(settings, stored)
+            if settings.strike_range_points != range_points:
+                fresh_band_symbols |= set(pipelines)
             # Nová verze prahů šablon (#794 fáze 2): API po zápisu pošle NOTIFY
             # na týž kanál, takže se přepne do sekund; jinak v k-tém cyklu
             if setup_params_repository is not None:
@@ -3724,6 +3734,7 @@ async def main() -> None:
                     futures_cvd=futures_cvd,
                     discovery_cache=discovery_cache,
                     handover=roll_handovers.get(symbol),
+                    restore_band=symbol not in fresh_band_symbols,
                     # Plán opce QQQ vzniká jen ze scénáře NQ (ADR-0062 bod 2)
                     on_scenario_created=(
                         option_plan_maker.on_scenario if symbol == PLAN_CHAIN_REFERENCE else None
@@ -3737,6 +3748,7 @@ async def main() -> None:
                 )
                 # Předání drží subskripci a trasy D+1 až do založení (#1460)
                 roll_handovers.pop(symbol, None)
+                fresh_band_symbols.discard(symbol)
                 setup_cooldown.succeeded(symbol)
                 # Trasy tisků nového řetězu hned (#1460): po rollu drží trasy
                 # vypršelý řetěz a nový sekundár D+2 do jejich obnovy neměří.
