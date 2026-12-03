@@ -206,3 +206,33 @@ def test_zaloha_pg_hlasi_az_starou_zalohu() -> None:
         "stale = (Test-PgBackupStale ([datetime]'2026-10-21T23:51:00') 36 $now) }"
     )
     assert result == {"none": True, "fresh": False, "stale": True}
+
+
+def test_zaloha_pro_navrat_je_z_bezici_image() -> None:
+    # #1939: 3. 12. běžel engine feee11a, lokální `latest` ukazoval na c0b7c32 — záloha
+    # z `latest` by při pádu vrátila starší engine. ID se bere z kontejneru (docker inspect).
+    result = _pwsh(
+        "function docker { $global:LASTEXITCODE = 0\n"
+        "  if ($args[0] -eq 'inspect' -and $args[-1] -eq 'gex-engine-1') { 'sha256:bezici' } }\n"
+        "@{ image = (Get-RunningImage 'gex-engine-1') }"
+    )
+    assert result == {"image": "sha256:bezici"}
+
+
+def test_zaloha_bez_kontejneru_enginu_skonci_chybou() -> None:
+    result = _pwsh(
+        "function docker { $global:LASTEXITCODE = 1 }\n"
+        "$r = try { Get-RunningImage 'gex-engine-1' | Out-Null; @{ error = $null } }\n"
+        "catch { @{ error = $_.Exception.Message } }\n"
+        # jinak by pwsh skončil kódem 1 z falešného dockeru
+        "$global:LASTEXITCODE = 0\n"
+        "$r"
+    )
+    assert "gex-engine-1 neexistuje" in result["error"]
+
+
+def test_deploy_zalohuje_bezici_engine_ne_latest() -> None:
+    # Kontrola proti návratu chyby #1939: záloha jde přes Get-RunningImage, ne z tagu
+    script = (REPO / "scripts" / "deploy-engine-offhours.ps1").read_text(encoding="utf-8")
+    assert "docker tag (Get-RunningImage 'gex-engine-1')" in script
+    assert 'docker tag $script:Images.engine "gex-python:$BackupTag"' not in script

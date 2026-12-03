@@ -93,6 +93,8 @@ skriptů serveru `scripts/server/*.sh` a `scripts/restore.sh`, lokálně `uvx --
   s netriviální příčinou přidat záznam; opakující se poučení povýšit na pravidlo sem nebo na kontrolu.
 - Na produkčním Docker daemonu se **nebuildí mimo pauzu Globexu** (viz Prostředí a porty) — build shazuje
   daemon; přes den jen mergovat. Po každém deployi ověřit čerstvost image/kontejneru, ne HTTP 200.
+  Co běží a na co se vrací, ber z kontejneru (`docker inspect`), nikdy z lokálního tagu: `latest`
+  po nasazení s pinem ukazuje na jinou revizi (#1939).
 
 ## Principy návrhu a vývoje
 **Od prvních principů (first-principles):**

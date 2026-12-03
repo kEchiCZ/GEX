@@ -23,6 +23,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\OpsAlert.ps1')
+# Get-RunningImage (#1939); vlastní Write-Step níže knihovní přepíše
+. (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 
@@ -116,7 +118,8 @@ $clock = Get-GlobexClock
 if (-not $clock.Closed -and -not $Force) {
     throw "Trh je otevřený (CT $($clock.Label)) — restart by udělal díru ve sběru. Použij -Force jen vědomě."
 }
-Write-Step "Trh zavřený (CT $($clock.Label)) — pokračuju."
+if ($clock.Closed) { Write-Step "Trh zavřený (CT $($clock.Label)) — pokračuju." }
+else { Write-Step "Trh OTEVŘENÝ (CT $($clock.Label)), -Force — pokračuju; restart udělá mezeru ve sběru." }
 
 # ── 2) Kód z main ─────────────────────────────────────────────────────
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
@@ -131,9 +134,14 @@ $imageHead = (git log -1 --format=%H -- engine api news-engine pyproject.toml uv
 Write-Step "main na $($head.Substring(0, 7)); image se čeká z revize $($imageHead.Substring(0, 7))"
 
 # ── 3) Záloha běžícího image + stažení nového z GHCR (#1139) ──────────
-# Rollback tag na lokálním jménu `gex-python:pre-*` (docker-cleanup.ps1 nechá 3)
-docker tag $script:Images.engine "gex-python:$BackupTag"
-Write-Step "Záloha image: gex-python:$BackupTag"
+# Rollback tag na lokálním jménu `gex-python:pre-*` (docker-cleanup.ps1 nechá 3).
+# Záloha z image BĚŽÍCÍHO enginu, ne z lokálního `latest` (#1939): po nasazení
+# s pinem ukazuje `latest` na jinou revizi a návrat by vrátil starší engine.
+docker tag (Get-RunningImage 'gex-engine-1') "gex-python:$BackupTag"
+if ($LASTEXITCODE -ne 0) { throw "Záloha běžícího image enginu selhala — nic se nerestartovalo." }
+$backupRev = Get-ImageRevision "gex-python:$BackupTag"
+$backupLabel = if ($backupRev) { $backupRev.Substring(0, [Math]::Min(7, $backupRev.Length)) } else { 'neznámá' }
+Write-Step "Záloha image: gex-python:$BackupTag = běžící engine, revize $backupLabel"
 if (-not (Update-ServiceImage 'engine' $imageHead)) { throw 'Image enginu pro HEAD main není k dispozici — nic se nerestartovalo. (Nouzově: -Build.)' }
 
 # ── 3a) Log dosavadního běhu, než ho recreate smaže (#1056) ───────────
@@ -183,7 +191,7 @@ if ($healthy) {
 }
 
 # ── 6) Rollback ───────────────────────────────────────────────────────
-Write-Warning "Engine není zdravý (status $state, restartů $restarts, pád v logu: $crashed) — vracím $BackupTag."
+Write-Warning "Engine není zdravý (status $state, restartů $restarts, pád v logu: $crashed) — vracím $BackupTag (revize $backupLabel)."
 # Log padlé verze je přesně to, co se bude zítra ladit — uložit, než ho
 # force-recreate zahodí (#1056); selhání uložení tady rollback NEzastaví
 try { Save-EngineLog -Suffix '-crashed' } catch { Write-Warning "Log padlé verze se nepodařilo uložit: $_" }
@@ -195,5 +203,5 @@ Write-Step "Po rollbacku: $after"
 # Deploy běží i bez dohledu (23:xx) — upozornit mimo Docker (#1279). Rollback
 # restartuje jen engine (--no-deps), API běží: nastavení Telegramu (#1284) si
 # Send-OpsAlert načte samo; když API neodpoví, pošle se (fail-open)
-Send-OpsAlert "Deploy enginu selhal, vrácena verze $BackupTag (stav po rollbacku: $after). Zkontroluj docker logs gex-engine-1." -Topic 'maintenance'
+Send-OpsAlert "Deploy enginu selhal, vrácena verze $BackupTag, revize $backupLabel (stav po rollbacku: $after). Zkontroluj docker logs gex-engine-1." -Topic 'maintenance'
 throw 'Nasazení enginu selhalo, vrácena předchozí verze. Zkontroluj docker logs gex-engine-1.'
