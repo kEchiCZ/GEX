@@ -103,6 +103,7 @@ from gexlens_engine.instance import (
     restart_process,
     run_viewer,
     stop_active,
+    write_service_version,
 )
 from gexlens_engine.instruments import (
     InstrumentPipeline,
@@ -1791,6 +1792,9 @@ async def main() -> None:
     # V prohlížení se nezaloží nic z aktivního běhu (IBKR, tasty, PG, joby); smyčka jen
     # publikuje /status, a jakmile je role aktivní, pokračuje start níž, tedy start jako
     # dnes včetně degradovaného startu z cache discovery bez IBKR (#1153)
+    # Revize image pro `/instance` (#1848) v obou rolích: na stroji v prohlížení ji potřebuje
+    # aktualizace PC (#1807) i synchronizace (#1851)
+    write_service_version(settings.data_dir, "engine")
     try:
         instance_state = read_instance(settings.data_dir)
         machine_settings = read_machine_settings(settings.data_dir)

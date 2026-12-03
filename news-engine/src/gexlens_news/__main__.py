@@ -26,6 +26,7 @@ from gexlens_engine.instance import (
     read_instance,
     run_viewer,
     watch_role,
+    write_service_version,
 )
 from gexlens_engine.memwatch import MemoryWatch
 from gexlens_engine.storage.sentiment import ensure_sentiment_schema, seed_news_sources
@@ -237,6 +238,8 @@ async def run(settings: NewsSettings) -> None:
         # odchytí `main`; proces se tam ukončí korektně
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, shutdown.set)
+    # Revize image pro `/instance` (#1848) v obou rolích, i v prohlížení
+    write_service_version(settings.data_dir, "news-engine")
     # Neplatný soubor role při startu shodí proces viditelně, role se nehádá
     state = read_instance(settings.data_dir)
     while not shutdown.is_set():

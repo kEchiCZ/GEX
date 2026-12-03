@@ -22,6 +22,13 @@ class StatusStore:
             self._status["engine"] = self._status.get("engine", "online")
             self._updated_at = time.time()
 
+    def replace(self, **fields: object) -> None:
+        """Nahradí celý snímek (#1848): engine v prohlížení posílá jen svá pole a čísla
+        posledního aktivního běhu (greeks, tasty, lines…) by sloučením zůstala v `/status`."""
+        with self._lock:
+            self._status = {"engine": "online", **fields}
+            self._updated_at = time.time()
+
     def snapshot(self) -> dict[str, object]:
         with self._lock:
             return {**self._status, "updated_at": self._updated_at}

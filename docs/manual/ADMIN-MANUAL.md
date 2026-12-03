@@ -192,7 +192,7 @@ Zdroj: proměnné prostředí `GEXLENS_*` a `.env` (viz `.env.example`). Validuj
 
 | Proměnná | Default | Význam |
 |---|---|---|
-| `GEXLENS_IBKR_HOST` | 127.0.0.1 | V compose přepsáno na `host.docker.internal` |
+| `GEXLENS_IBKR_HOST` | 127.0.0.1 | V compose přepsáno na `host.docker.internal`. Adresu IBKR (host, port, clientId) přebíjí soubor stroje `data/local/instance_settings.json`, do kterého zapisují Settings; `.env` platí jen pro klíč, který v souboru chybí (kap. 5 Role stroje, #1848) |
 | `GEXLENS_IBKR_PORT` | 7496 | 7496 live / 7497 paper (TWS); 4001/4002 (Gateway) |
 | `GEXLENS_IBKR_CLIENT_ID` | 1 | |
 | `GEXLENS_MARKET_DATA_TYPE` | 1 | 1=live; delayed engine odmítá |
@@ -302,7 +302,7 @@ Bary podkladu (#221): **Backfill 1min barů** při startu pipeline (aktuální d
 
 Odolnost: **reconnect nesmí umlknout** (#770): `_supervise()` je odolná smyčka nad `_try_connect()` — výjimka v iteraci (padlý odběratel stavu, selhaná resubskripce) se zaloguje a jede se dál, selhaná resubskripce jde rovnou na reconnect; **watchdog běží záměrně mimo supervisora** a křísí mrtvou smyčku (čítač `ConnectionManager.supervisor_restarts` — nenulová hodnota je nález, do logu jde jako vzkříšení supervisora), po `RECONNECT_STALL_ALERT_S` hlásí `connection_stall` (18. 8. byl engine 8 h offline bez jediného řádku). ConnectionManager watchdog (heartbeat 30/15 s + exponenciální reconnect + plná resubskripce — **vč. spot tickeru a realtime barů podkladu** přes `on_resubscribe`), spot fallback last → marketPrice → close (start i o víkendu), discovery s timeoutem a retry (sec-def farm výpadky), výjimka v cyklu nikdy neshodí smyčku, pacing guard historical requestů (≤60/10 min, dedup, priorita).
 
-### Role stroje: aktivní a prohlížení (#1847, ADR-0063 body 2, 3 a 12)
+### Role stroje: aktivní a prohlížení (#1847, #1848, ADR-0063 body 2, 3 a 12)
 
 Každý stroj (PC, server) má roli **aktivní** (sbírá a zapisuje) nebo **prohlížení** (jen
 čtení). Stav i nastavení stroje leží v `data/local/`. Ten adresář patří stroji: úplná záloha
@@ -310,9 +310,12 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 
 | Soubor | Obsah | Zapisuje | Čte |
 |---|---|---|---|
-| `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API (F16 #1848) | engine, news-engine, CLI |
-| `instance_settings.json` | adresa IBKR: `ibkr_host`, `ibkr_port`, `ibkr_client_id` (další klíče F16) | API (F16), do té doby ručně | engine |
+| `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API `PUT /instance/role` | engine, news-engine, API, CLI |
+| `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa druhého stroje `http(s)://…`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení | orchestrace přepnutí (#1808), `/status` v prohlížení |
+| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine a news-engine při startu procesu (v obou rolích) | `GET /instance` |
+| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807, #1850), `GET /instance` |
+| `gateway_state.json`, `idle.json` | stav Gateway serveru (#1850), stav nečinnosti (#1806); tvar určí ty fáze | služby hostitele | `GET /instance` (přeposílá beze změny) |
 
 **Bez `instance.json` je role aktivní** a PC se chová přesně jako před #1847. Engine
 i news-engine čtou roli **na začátku každé minuty**.
@@ -323,7 +326,7 @@ trhu nebo bez dat ta minuta nemusí mít řádek v partici.
 
 **Engine v prohlížení:**
 - nepřipojuje IBKR ani tasty, nespouští sweep ani joby;
-- nic nezapisuje do `data/` ani PG, neposílá upozornění ani Telegram;
+- nic nezapisuje do `data/` ani PG (kromě revize služby `data/local/versions/engine.json` při startu procesu, #1848), neposílá upozornění ani Telegram;
 - každou minutu publikuje `/status` s poli `engine: viewer`, `connection: null`,
   `last_tick_ts: null`, `role`, `epoch`, `last_written_minute` a `stopped_at`
   (poslední dvě z `engine_stopped.json`).
@@ -331,9 +334,10 @@ trhu nebo bez dat ta minuta nemusí mít řádek v partici.
 `connection` je schválně `null`: API bere každý text kromě `connected` jako výpadek IBKR
 a při otevřeném trhu by poslalo upozornění i na Telegram (`AlertEngine.observe_connection`).
 
-UI do F21 (#1853) ukazuje takový engine jako offline („Stale“). API slučuje pole statusu
-(`StatusStore.update`), takže ostatní čísla posledního aktivního běhu tam zůstanou do restartu
-API; řeší F16 (#1848).
+UI do F21 (#1853) ukazuje takový engine jako offline („Stale“). Status s `role: viewer` API
+**nahradí celým snímkem** (`StatusStore.replace`, #1848), takže čísla posledního aktivního běhu
+(greeks, tasty, lines…) z `/status` zmizí. Aktivní engine posílá jen změněná pole a ta se
+slučují jako dřív.
 
 **Přechod aktivní → prohlížení** se projeví na začátku další minuty (≤ 60 s):
 1. rozběhnutá minuta je v tu chvíli dopsaná, partice se zapisují hned (kap. 6);
@@ -362,8 +366,34 @@ SIGTERM funguje jako dřív.
 
 **Nastavení stroje** přebíjí `.env` i hodnoty ze Settings v PG (past #446/#992), takže obnova
 DB z druhého stroje adresu IBKR nepřepíše. Engine ho čte při startu a při každém čtení
-nastavení z PG. Klíč, který v souboru chybí, se bere z PG jako dřív. Bez souboru se nic
-nemění. Zápis z UI a migrace hodnot z PG přijdou s F16 (#1848).
+nastavení z PG. Bez souboru se nic nemění (adresa IBKR z PG jako dřív).
+
+Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
+- **Se souborem stroje se adresa IBKR z PG nebere vůbec.** Klíč, který v souboru chybí, má
+  hodnotu z `.env` (u enginu v compose `GEXLENS_IBKR_HOST: host.docker.internal`), ne z DB.
+  Obnova DB z druhého stroje by jinak doplnila cizí hodnotu: PC má v PG `ibkr_port 4001`,
+  server nic, takže při migraci PC → server by engine serveru šel na port TWS PC.
+- **Settings UI zapisuje** `ibkr_host`, `ibkr_port`, `ibkr_client_id`, `ibkr_on_server`
+  a `peer_url` stávajícím `PUT /settings/{klíč}` do souboru, ne do PG, a probudí engine
+  (NOTIFY jako u ostatních nastavení). `GET /settings` je ukazuje ze souboru. Neplatná hodnota
+  je 422 a soubor se nezmění; `null` klíč odebere (pak platí `.env`).
+- **Jednorázová migrace:** bez souboru ho API založí při startu (a při prvním čtení Settings
+  nebo `/instance`) z adresy IBKR v PG, převedené stejně jako ji engine z PG používal
+  (`runtime_settings.connection_values`: text a desetinné číslo převede, port a clientId sevře
+  do mezí, prázdný host vynechá). Vznik souboru je značka, že migrace proběhla: PC dostane
+  `{"ibkr_port": 4001}`, server prázdný soubor, kam se engine připojuje, se nezmění. Obnova
+  na cíl bez souboru stroje založí prázdný soubor (kap. 14), aby API při startu nepřevzalo
+  adresu z obnovené DB zdroje.
+- **Zápis ze Settings je přísnější než dřív:** port mimo 1–65535, clientId mimo 0–999, text
+  místo čísla nebo prázdný host vrátí 422 a nic se neuloží. Dřív se hodnota uložila do PG
+  a engine ji tiše sevřel do mezí (port 0 z prázdného pole jako 1), tedy připojení jinam, než
+  ukazovaly Settings.
+- **API a engine se nasazují i vracejí spolu** (pin `GEXLENS_IMAGE_TAG`, kap. 3): API s #1848
+  a engine bez #1847 by změny adresy IBKR ze Settings psalo do souboru, který engine nečte;
+  API bez #1848 s enginem #1848 by je psalo do PG, kterou engine se souborem stroje nebere.
+- **Revize služeb:** engine a news-engine při startu zapíšou `versions/<služba>.json`. Je to
+  jediný zápis enginu v prohlížení a patří stroji, ne datům. `ops` začne revizi hlásit v F7a
+  #1804, frontend v F10 #1807; do té doby je v `/instance` `null`.
 
 **Dotaz na roli** pro úlohy hostitele (#1857):
 
@@ -375,13 +405,41 @@ python -m gexlens_engine.instance role --data-dir data               # mimo kont
 Exit 0 s rolí na výstupu, exit 2 s chybou na stderr. Výchozí adresář je `GEXLENS_DATA_DIR`,
 jinak `./data`.
 
-**Změna role do F16:** jen na výzvu vlastníka. Zapisuje se celý soubor najednou (dočasný
-soubor a `mv`) jako vlastník souborů `data/` (uid 10001), a epocha se při aktivaci zvedá.
-Endpoint, který to udělá sám, přidá F16 (#1848).
+**Změna role** jen na výzvu vlastníka; orchestraci přepnutí přidá #1808:
+
+```
+curl -X PUT http://127.0.0.1:8010/instance/role -H "X-GEXLens-Token: $GEXLENS_API_TOKEN" \
+     -H "Content-Type: application/json" -d '{"role": "active", "peer_epoch": 0}'
+```
+
+- aktivace (z prohlížení) nastaví epochu na max(vlastní, `peer_epoch`) + 1, tedy nad poslední
+  známou epochu druhého stroje (ADR-0063 bod 6);
+- přechod do prohlížení epochu nemění, táž role nic nezapíše (`"changed": false`);
+- bez tokenu 401; poškozený `instance.json` je 500 s textem chyby a opravuje se ručně;
+- engine roli převezme na začátku další minuty, API hned (`/status` a WS `status`).
+
+Když API neběží, zapisuje se soubor celý najednou (dočasný soubor a `mv`) jako vlastník souborů
+`data/` (uid 10001) a epocha se při aktivaci zvedá. API ruční změnu uvidí do 5 s.
+
+**API v prohlížení je jen pro čtení** (ADR-0063 bod 2, #1848). Zápisové metody (`POST`, `PUT`,
+`PATCH`, `DELETE`) vrátí **409** `{"detail": "Tento stroj je v režimu prohlížení — zapisuj na
+aktivním stroji", "role": "viewer", "active_url": <peer_url nebo null>}`. Projdou jen:
+- `/instance*` (stav stroje, požadavky z UI), `/sync*`, `/switch*` (#1851, #1808), `/backup*`;
+- `POST /internal/status` (engine v prohlížení publikuje stav);
+- nastavení stroje `PUT /settings/{klíč}` s klíčem z tabulky výše.
+
+Ostatní `/internal/*` v prohlížení vrací 409 (engine v prohlížení stejně nepíše), stejně jako
+`POST /news/{id}/explain` (volá Gemini a zapisuje cache). Čtení a WebSocket se nemění.
+Inventura všech zápisových endpointů s rozhodnutím je v `api/tests/test_instance_api.py`
+(`WRITE_ENDPOINTS`): nový endpoint bez zařazení test shodí. Poškozený `instance.json` při
+startu API odmítne nevyjmuté zápisy s 503; za běhu platí poslední přečtená role jako v enginu.
 
 **Server:** bootstrap mu založil roli prohlížení (kap. 14). Engine před #1847 roli nečetl
-a server sbírá jako test (ADR-0063 bod 12). **Před nasazením enginu s #1847 na server**
-nastav roli podle rozhodnutí v PR #1928 (doporučeno `active` jako výjimka testu). Jinak
+a server sbírá jako test (ADR-0063 bod 12). **Do migrace má server roli `active`** jako
+výjimku testu (vlastník 2. 12., Rozhodnuto 2. 12. v #1094, varianta A dodatku ADR-0063
+bod 12). **Před nasazením enginu s #1847 na server** se jeho `instance.json` po dotazu
+vlastníka přepíše na `active` s epochou o 1 vyšší: s API z #1848 přes `PUT /instance/role`
+(viz výše), jinak celý soubor najednou přes dočasný soubor a `mv` jako uid 10001. Jinak
 engine na serveru po nasazení přestane sbírat a hrozí nečinnost instance Oracle.
 
 ### Provozní upozornění při zavřeném trhu (#1307)
@@ -1402,9 +1460,12 @@ Interaktivní dokumentace: `http://127.0.0.1:8010/docs` (OpenAPI; dev stack `:80
 | `GET /flow/{sym}?date` | CumΔ + OptVol + Vol řady (OptVol = přírůstky proti průběžnému maximu kontraktu, `volume_increments`, #1602); s `from`/`to` (#483) i okenní souhrn `window`. Minuta bez tisků (`cum_delta` NULL, ADR-0057 bod 3) dá v okně (from, to] `window.cum_delta: null` — rozdíl přes mezeru je neúplný; hranice okna v mezeře bere poslední měřenou úroveň (#1588). `window.opt_vol` nepočítá catch-up minuty (#518, ADR-0024, #1631), shodně s panelem Opt Vol, a s hranicí v mezeře objemu sčítá jen měřenou část (`opt_vol_from_ts`/`opt_vol_to_ts`, rozhodnutí B 27. 10.). Pravidlo panelu pro minutu po mezeře v objemu kontraktu ani pro časovou díru `/flow` zatím nezná (nález #1785). |
 | `GET /replay/{sym}/{expiry}/{date}` | Kompletní denní balík (levels/flow/bars JSON + snapshoty base64 Arrow + `oi_prev` pro ΔOI vs. včera) |
 | `GET /replay/{sym}/{expiry}/{date}?resolution=daily` | Daily pohled (#1206): snapshoty jen poslední minuty, řady zredukované na poslední stav a pole `daily` (denní OptVol / Δ Flow / Evo OI / CumΔ + OHLC, stejné vzorce jako UI kromě minuty po mezeře v objemu, viz níž) — stovky kB místo 20–40 MB. `daily.cum_delta` = poslední **měřená** úroveň seance (`null`, když seance nic neměřila), `daily.cum_delta_gap_minutes` = počet minut bez tisků (NULL, ADR-0057 bod 3; pod v5 0), `daily.futures_cvd` = tok CVD podkladu za seanci (součet `futures_cvd_delta` = úroveň z konce obchodování; restart enginu uprostřed seance ani v pauze ho neposune, `null` = den bez CVD; balík v3, #1633) — dřív NULL na konci seance shodil balík na HTTP 500 uložené v cache až do restartu (#1588). **OptVol / Δ Flow** (`daily_totals`, #1602) = přírůstky denního kumulativního volume proti **průběžnému maximu** kontraktu v seanci (`volume_increments`): IBKR kumulativ kmitá (862 ↔ 863) i propadá (pauza Globexu, výjimečně přes noc) a přírůstek proti poslední hodnotě započítal návrat znovu; NULL (tasty fallback) ani chybějící strike nejsou 0 a první výskyt kontraktu jen založí stav. Počítá se při čtení ze snímků, takže oprava platí i zpětně (ES 15. 10. Opt Vol C+P 501 501 → 349 944, 7. 10. 1 623 419 → 305 961). Catch-up minuta (#518), minuta po mezeře v objemu (strike bez objemu v předchozí minutě osy: NULL z tasty fallbacku, díra ve sběru; rozhodnutí B 21. 10., #1632) i minuty po časové díře do první změny objemu strike (minuta se snímkem, které nepředchází snímek minuty − 1, kromě catch-up; #1774, A+) se do Daily počítají (objem výpadku), minutový panel (`ensureDerived`) je kreslí jako 0 a přírůstek jen posune maximum; minuta, ve které objem nenese žádný strike strany, je v panelu mezera (`null`, „—“, #1635) a koš TF s ní taky — Daily tak za den s mezerou nese víc než součet panelu. Engine počítá totéž pravidlo pod mechanikou v6 (`CumDeltaTracker.add_volume`, `setups._flows`, `tendency._flows`, replay; kap. 5 krok 4, ADR-0057 doplněk 22. 10.), minutu po mezeře tam jako 0. **Verze v URL:** frontend volá `?resolution=daily&v=N` (`DAILY_BUNDLE_VERSION` v `frontend/src/replay/loader.ts` a v `api/src/gexlens_api/main.py`, shodu hlídá pytest) — uzavřený den jde s `Cache-Control: immutable` na rok a prohlížeč ho drží podle URL, takže **každá změna obsahu Daily balíku** (součty, `cum_delta`, řady) **verzi zvedá**. API odpoví `immutable` a uloží do `_DAILY_BUNDLE_CACHE` jen dotaz se svou verzí; jiná nebo chybějící verze (otevřený starý frontend, návrat jen jedné služby) dostane `no-cache`. API bez této stráže (před #1602) ji neumí: při nasazení jde **API před frontendem** (pořadí deploy skriptu i `depends_on`) a návrat API pod #1602 jen spolu s frontendem, jinak si prohlížeč staré součty uloží pod novou URL na rok |
-| CRUD `/watchlist`, `/alerts`, `/annotations?symbol&date`, `/settings` | PostgreSQL persistence |
+| CRUD `/watchlist`, `/alerts`, `/annotations?symbol&date`, `/settings` | PostgreSQL persistence; nastavení stroje (`ibkr_host`, `ibkr_port`, `ibkr_client_id`, `ibkr_on_server`, `peer_url`) jde do `data/local/instance_settings.json` (#1848, kap. 5 Role stroje); `GET /settings` je ukazuje ze souboru, při jeho chybě nese `machine_error` |
+| `GET /instance` | Stav stroje (#1848, kap. 5 Role stroje), bez tokenu: `role`, `epoch`, `changed_at`, `role_file` (false = bez `instance.json`, výchozí aktivní), `versions` {`engine`, `api`, `news-engine`, `frontend`, `ops`: {`build_sha`, `started_at`} nebo `null` = služba revizi nehlásí}, `engine` a `last_written_minute` (ze statusu enginu), `peer_url`, `gateway_state`, `idle` (beze změny ze souborů služeb hostitele), `last_request` (nejnovější požadavek) a `errors` (soubor → text chyby; ostatní pole platí dál) |
+| `PUT /instance/role` `{"role": "active"\|"viewer", "peer_epoch"?: int}` | Za tokenem: změna role; aktivace = epocha max(vlastní, `peer_epoch`) + 1, deaktivace epochu nemění, táž role `changed: false` |
+| `POST /instance/requests` `{"kind": "update_pc"\|"ibkr_login"}`, `PUT /instance/requests/{kind}` `{id, state, detail?}` | Za tokenem: požadavek z UI pro úlohu hostitele do `data/local/requests/` (201; čekající požadavek téhož druhu vrátí 200 beze změny). Úloha hostitele zapíše průběh `running` a výsledek `done`/`failed` (404 cizí `id`, 409 uzavřený požadavek) |
 | `POST /internal/status`, `POST /internal/publish` | **Ingest z enginu** — vyžaduje hlavičku `X-GEXLens-Token` (#542). Od #949 tu API vyhodnocuje **provozní alerty** `AlertEngine.observe_connection` / `observe_disk` (výpadek spojení s IBKR, obsazení disku přes limit) — ze **snímku** statusu, ne z těla requestu (engine posílá jen změněné klíče); obě hlášky jsou hranové. Výpadek spojení se při zavřeném trhu podle rozvrhu CME nehlásí a hrana se nenatahuje — trvá-li i po otevření, ohlásí ho první status po otevření (#1307, kap. 5). Do té doby byl `AlertEngine` mrtvý kód; pravidla `price_cross` / `cum_delta_jump` / `dominant_strike_change` odstraněna jako překonaná (`LevelProximityWatcher`), `POST /alerts` je přestává přijímat, CRUD `/alerts` zůstává |
-| `PUT /settings/{key}` | Zápis nastavení + `pg_notify` na kanál watchlistu (#992) — engine se probudí do sekund. Jen klíče z `WRITABLE_SETTINGS`, jinak 422. Validace podle klíče: přepínače Telegramu bool, seznamy zdrojů zpráv seznam řetězců, parametry účtu plánu QQQ kladné číslo nebo `null` (kap. 4, #1743) |
+| `PUT /settings/{key}` | Zápis nastavení + `pg_notify` na kanál watchlistu (#992) — engine se probudí do sekund. Jen klíče z `WRITABLE_SETTINGS`, jinak 422. Validace podle klíče: přepínače Telegramu bool, seznamy zdrojů zpráv seznam řetězců, parametry účtu plánu QQQ kladné číslo nebo `null` (kap. 4, #1743). **Nastavení stroje** (#1848) jde do `data/local/instance_settings.json`, ne do PG: `ibkr_host` neprázdný text, `ibkr_port` celé číslo 1–65535, `ibkr_client_id` 0–999, `ibkr_on_server` bool, `peer_url` `http(s)://…`; `null` klíč odebere, neplatná hodnota 422 a soubor beze změny (kap. 5 Role stroje) |
 | `GET /backup/postgres` | Stream `pg_dump -Fc` — vyžaduje `X-GEXLens-Token` (#542) |
 | `GET /backup/full` | Úplná záloha jedním balíčkem jako tar s přesným `Content-Length` (#1799, kap. 6 a 14): celá PG, `data/` bez `ticks/`, `logs/`, `local/`, `backup/tmp/`, `*.tmp`, konfigurace bez tajemství, manifest, `RESTORE.md`. Vyžaduje `X-GEXLens-Token`, nebo `?ticket=` z lístku níže; 409 při běžící záloze |
 | `POST /backup/full/ticket` | Jednorázový lístek pro `GET /backup/full?ticket=…` (#1801): `{ticket, filename}`, platí 5 min a jednou, jen s `X-GEXLens-Token`; neplatný, použitý nebo prošlý lístek = 401 |
@@ -2514,10 +2575,11 @@ Kroky obnovy, každý až po úspěchu předchozího:
    daty tak přesune novější partice do karantény, nesmaže je. Synchronizace (#1851) volá
    týž krok (`restore.quarantine_missing`) po `restic restore`.
 8. **Výpis:** doby kroků, chybějící tajemství cíle jen jmény (`config/secret-keys.txt`
-   proti prostředí kontejneru, tedy `.env` cíle) a připomínka, když chybí
-   `data/local/instance_settings.json`. Od #1847 bere engine adresu IBKR přednostně z něj
-   (kap. 5, Role stroje). Bez souboru platí host a port z obnovené DB zdroje (past #446/#992),
-   proto je po obnově zkontroluj v Settings. Zápis souboru z UI přijde s F16 (#1848).
+   proti prostředí kontejneru, tedy `.env` cíle) a řádek, když cíl neměl
+   `data/local/instance_settings.json`. Obnova ho pak založí prázdný (#1848): engine bere
+   adresu IBKR přednostně z něj (kap. 5, Role stroje), a bez souboru by API při startu
+   převzalo host a port z obnovené DB zdroje (past #446/#992). Adresa IBKR cíle tak platí
+   z jeho `.env`, dokud ji někdo nenastaví v Settings (zapisují do souboru stroje).
 
 **Režim výměny DB** (`--swap-db`, jediná implementace pro synchronizaci #1851): `CREATE
 DATABASE <db>_sync_<čas>`, `pg_restore` do ní a pak v jedné transakci ukončení spojení

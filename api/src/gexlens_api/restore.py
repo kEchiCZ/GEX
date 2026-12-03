@@ -24,7 +24,9 @@ Kroky jdou po sobě a každý začne až po úspěchu předchozího:
    Shodné soubory se přeskočí a `data/local/` (stav a nastavení stroje,
    #1847/#1848) se nikdy nepřepisuje. Soubor cíle, který zdroj nemá, se nemaže,
    ale přesune do `data/quarantine/sync-<den>/` (Rozhodnuto 19. 11. v #1800);
-5. **výpis**: chybějící tajemství jen jmény, připomínka nastavení IBKR.
+5. **soubor stroje**: cíl bez `data/local/instance_settings.json` ho dostane prázdný,
+   aby API při startu nepřevzalo adresu IBKR z obnovené DB zdroje (#1848);
+6. **výpis**: chybějící tajemství jen jmény, řádek o založeném souboru stroje.
 """
 
 from __future__ import annotations
@@ -54,7 +56,6 @@ from sqlalchemy.pool import NullPool
 
 from gexlens_api.backup import connection_args, dump_env
 from gexlens_api.full_backup import (
-    BUILD_SHA_ENV,
     CHUNK_BYTES,
     DATA_PREFIX,
     DUMP_NAME,
@@ -73,6 +74,7 @@ from gexlens_api.full_backup import (
     ensure_outside_backup,
     scan_data,
 )
+from gexlens_engine.instance import BUILD_SHA_ENV, migrate_machine_settings
 
 logger = logging.getLogger(__name__)
 
@@ -655,7 +657,8 @@ class Report:
     quarantined: list[str] = field(default_factory=list)  # relativně k data/
     quarantine_dir: str = ""
     missing_secrets: list[str] = field(default_factory=list)
-    instance_settings_missing: bool = False
+    #: Cíl neměl soubor stroje a obnova založila prázdný (#1848)
+    instance_settings_created: bool = False
     seconds: dict[str, float] = field(default_factory=dict)
 
 
@@ -902,7 +905,12 @@ def run_restore(
         shutil.rmtree(work_dir, ignore_errors=True)
 
     report.missing_secrets = missing_secrets(verification.texts.get(SECRET_KEYS_NAME, b""), environ)
-    report.instance_settings_missing = not (data_dir / INSTANCE_SETTINGS).is_file()
+    # Bez souboru stroje by API při startu přeneslo do souboru adresu IBKR z PG, tedy už
+    # z obnovené DB zdroje (past #446/#992). Prázdný soubor je značka hotové migrace:
+    # adresa IBKR cíle platí z jeho `.env`, dokud ji někdo nenastaví v Settings (#1848)
+    if not (data_dir / INSTANCE_SETTINGS).is_file():
+        migrate_machine_settings(data_dir, {})
+        report.instance_settings_created = True
     return report
 
 
@@ -946,10 +954,11 @@ def render_report(report: Report) -> str:
         lines.append(
             "Tajemství k doplnění do .env ze správce hesel: " + ", ".join(report.missing_secrets)
         )
-    if report.instance_settings_missing:
+    if report.instance_settings_created:
         lines.append(
-            f"Chybí data/{INSTANCE_SETTINGS}: host a port IBKR se teď berou z obnovené DB "
-            "zdroje (past #446/#992, #1847/#1848) — zkontroluj je v Settings."
+            f"Cíl neměl data/{INSTANCE_SETTINGS}, obnova založila prázdný: adresa IBKR stroje "
+            "platí z jeho .env, ne z obnovené DB zdroje (past #446/#992, #1848) — případně "
+            "ji uprav v Settings."
         )
     return "\n".join(lines)
 
