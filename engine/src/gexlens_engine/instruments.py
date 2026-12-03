@@ -24,7 +24,12 @@ from sqlalchemy.engine import Engine
 from gexlens_engine.briefing_verdicts import BriefingVerdictCollector
 from gexlens_engine.compute.cumdelta import CumDeltaTracker
 from gexlens_engine.compute.facalibration import FA_MIN_DAYS
-from gexlens_engine.compute.futures_bars import BarAgreement, FuturesMinuteBar
+from gexlens_engine.compute.futures_bars import (
+    VOLUME_RATIO_BAND,
+    BarAgreement,
+    FuturesMinuteBar,
+    HourlyAgreement,
+)
 from gexlens_engine.compute.gexforward import ForwardContract, forward_field
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.settle import (
@@ -506,6 +511,8 @@ class InstrumentPipeline:
     _tasty_live: int = field(default=0, repr=False)
     # Stráž kontraktu bar z tasty zahodila — varování jen na hraně
     _tasty_rejected: bool = field(default=False, repr=False)
+    # Objem barů IBKR × tasty mimo pásmo (#1919) — upozornění jen na hraně
+    _volume_mismatch: bool = field(default=False, repr=False)
     # Vol koncentrace (#208): už ohlášené strany (expirace, strike, right) —
     # jeden alert per leader; pipeline se denně překlápí, reset je přirozený
     _vol_alerted: set[tuple[str, float, str]] = field(default_factory=set, repr=False)
@@ -1587,6 +1594,8 @@ class InstrumentPipeline:
         incomplete = list(self.incomplete_minutes)
         self.incomplete_minutes.clear()
         forming = self.forming_bar()
+        # Hodinová shoda IBKR × tasty se uzavře před párem minuty M−1 (ten patří do nové hodiny)
+        hourly = self._bar_agreement.hourly_summary() if now.minute == 0 else None
         # Bar minuty se rozhodne jednou a stejný dostanou všichni konzumenti níž
         # (#1772): IBKR, za jeho výpadku bar z tisků tasty
         bars, from_tasty = self._minute_bars(now, ibkr_bars)
@@ -1595,6 +1604,8 @@ class InstrumentPipeline:
         # Hlídá se stream IBKR: bar z tasty jeho výpadek nezakrývá
         await self._collect_news_ticks(now)
         await self._watch_bars(now, spot, ibkr_bars, forming, from_tasty=from_tasty)
+        if hourly is not None:
+            await self._watch_bar_volume(now, hourly)
         metrics = await self.runtime.run_cycle(now, spot, bars, forming, gaps=gaps)
         await self._watch_greeks(now, metrics)
         await self._watch_repair(now, metrics)
@@ -1890,10 +1901,6 @@ class InstrumentPipeline:
         except Exception:
             logger.exception("Bar %s z tisků tasty selhal — minuta jen z IBKR", self.symbol)
             tasty = None
-        if now.minute == 0:
-            summary = self._bar_agreement.hourly_summary()
-            if summary is not None:
-                logger.info("Shoda barů %s IBKR × tasty za hodinu: %s", self.symbol, summary)
         measured = next((bar for bar in ibkr_bars if bar.ts == minute), None)
         if measured is not None:
             if tasty is not None:
@@ -1917,6 +1924,58 @@ class InstrumentPipeline:
         self._tasty_minutes.append(minute)
         self._tasty_live += 1
         return sorted([*ibkr_bars, tasty.bar], key=lambda bar: bar.ts), True
+
+    async def _watch_bar_volume(self, now: dt.datetime, hourly: HourlyAgreement) -> None:
+        """Hodinová shoda barů do logu a upozornění na rozdílný objem IBKR × tasty (#1919).
+
+        30. 11. hlásil log 16 hodin medián 0,500 (zdvojený stream IBKR) a nikdo se to
+        nedozvěděl. Upozornění jde jen na hraně a jen za hodinu otevřeného trhu: o tom
+        rozhoduje její poslední minuta (`now` − 1 min), protože souhrn v 22:00 UTC patří
+        k hodině před denní pauzou. Zavřený trh = jen log (AGENTS.md).
+        """
+        logger.info("Shoda barů %s IBKR × tasty za hodinu: %s", self.symbol, hourly.text)
+        if not hourly.volume_mismatch:
+            if self._volume_mismatch:
+                logger.info("Objem barů %s IBKR × tasty se zase shoduje", self.symbol)
+            self._volume_mismatch = False
+            return
+        low, high = VOLUME_RATIO_BAND
+        if is_market_closed(now - dt.timedelta(minutes=1)):
+            logger.info(
+                "Objem barů %s tasty/IBKR mimo %g–%g za zavřeného trhu — jen log: %s",
+                self.symbol,
+                low,
+                high,
+                hourly.text,
+            )
+            return
+        logger.warning(
+            "Objem barů %s IBKR × tasty se liší: medián tasty/IBKR %.3f mimo %g–%g "
+            "(%d minut) — zdvojený stream IBKR (#1919) nebo chybějící tisky",
+            self.symbol,
+            hourly.volume_median,
+            low,
+            high,
+            hourly.ratios,
+        )
+        if self._volume_mismatch:
+            return
+        self._volume_mismatch = True
+        median = f"{hourly.volume_median:.2f}".replace(".", ",")
+        await self.publisher.publish(
+            "alerts",
+            {
+                "kind": "bar_volume_mismatch",
+                "symbol": self.symbol,
+                "message": (
+                    f"Objem svíček {self.symbol} z IBKR nesedí s tisky tastytrade: medián "
+                    f"tasty/IBKR {median} za poslední hodinu "
+                    f"(shoda je 1,0). Panel Vol a objem seance můžou být zkreslené. "
+                    "Zdvojený stream IBKR zruší restart enginu."
+                ),
+                "ts": now.timestamp(),
+            },
+        )
 
     def _incomplete_gaps(self, incomplete: Sequence[IncompleteMinute]) -> list[dt.datetime]:
         """Neúplné bary IBKR (#1876): bar z tasty, jinak mezera.

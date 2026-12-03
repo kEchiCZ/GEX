@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from ib_async import Contract, RealTimeBarList, Ticker
+
 from gexlens_engine.config import Settings
 from gexlens_engine.ibkr.pacing import PacingGuard
 from gexlens_engine.storage.parquet_store import BAR_SOURCE_HISTORICAL, BarLike
@@ -200,6 +202,95 @@ class BarsStallDetector:
             return "still_stalled"
         self._stalled = True
         return "stalled"
+
+
+class StreamClientLike(Protocol):
+    """Část ib_async.IB, kterou drží trvalé subskripce podkladu (`UnderlyingSubscriptions`)."""
+
+    def reqMktData(
+        self,
+        contract: Contract,
+        genericTickList: str = "",
+        snapshot: bool = False,
+        regulatorySnapshot: bool = False,
+    ) -> Ticker: ...
+
+    def cancelMktData(self, contract: Contract) -> bool | None: ...
+
+    def reqRealTimeBars(
+        self, contract: Contract, barSize: int, whatToShow: str, useRTH: bool
+    ) -> RealTimeBarList: ...
+
+    def cancelRealTimeBars(self, bars: RealTimeBarList) -> None: ...
+
+    def realtimeBars(self) -> Sequence[object]: ...
+
+
+class UnderlyingSubscriptions:
+    """Jediný vlastník trvalých subskripcí podkladu: spot ticker a stream 5s barů (#1919).
+
+    Obnovují je čtyři cesty: start pipeline, `resubscribe` po reconnectu, vynucená obnova
+    bez reconnectu (`ConnectionManager.resubscribe_now`, #517) a hlídač stall
+    (`restart_bars`, #1082). Každá obnova nejdřív uvolní předchozí stream a handler, takže
+    pipeline má vždy nejvýš jeden stream barů a jeden handler spotu. Dřív to dělal jen
+    hlídač stall: 30. 11. 05:08 UTC obnovil stream po návratu IB Gateway a 9 s nato
+    `resubscribe` založil druhý, takže každý 5s bar ES se do minuty započetl dvakrát
+    (objem ES na PC dvojnásobný do rollu ve 21:00 UTC).
+    """
+
+    def __init__(
+        self,
+        ib: StreamClientLike,
+        contract: Contract,
+        *,
+        on_bar: Callable[[RealTimeBarList, bool], None],
+        on_tick: Callable[[Ticker], None],
+    ) -> None:
+        self._ib = ib
+        self._contract = contract
+        self._on_bar = on_bar
+        self._on_tick = on_tick
+        self._bars: RealTimeBarList | None = None
+        self._ticker: Ticker | None = None
+
+    def subscribe(self) -> Ticker:
+        """Spot ticker a stream barů — při startu, po reconnectu i při vynucené obnově."""
+        ticker = self._ib.reqMktData(self._contract, "", False, False)
+        # Bez reconnectu vrací ib_async na týž kontrakt týž Ticker: handler by se
+        # přidal podruhé a každý tick spotu by se zpracoval dvakrát
+        if self._ticker is not None:
+            self._ticker.updateEvent -= self._on_tick
+        ticker.updateEvent += self._on_tick
+        self._ticker = ticker
+        self.restart_bars()
+        return ticker
+
+    def restart_bars(self) -> None:
+        """Nový stream barů místo předchozího (obnova po stall nebo součást `subscribe`)."""
+        self._release_bars()
+        bars = self._ib.reqRealTimeBars(self._contract, 5, "TRADES", False)
+        bars.updateEvent += self._on_bar
+        self._bars = bars
+
+    def stop(self) -> None:
+        """Zastavení pipeline: zruší spot i stream barů a odpojí handlery."""
+        if self._ticker is not None:
+            self._ticker.updateEvent -= self._on_tick
+            self._ticker = None
+        self._ib.cancelMktData(self._contract)
+        self._release_bars()
+
+    def _release_bars(self) -> None:
+        previous = self._bars
+        if previous is None:
+            return
+        self._bars = None
+        previous.updateEvent -= self._on_bar
+        # Na serveru se ruší jen stream živý na tomto spojení. Po výpadku socketu ho
+        # ib_async zapomněl (`Wrapper.reset`) a IBKR ho zahodil se spojením; zrušení
+        # cizího reqId na novém spojení by jen vyrobilo chybu TWS
+        if any(live is previous for live in self._ib.realtimeBars()):
+            self._ib.cancelRealTimeBars(previous)
 
 
 #: Relativní odchylka doplněných barů od měřených, nad kterou jde o jiný

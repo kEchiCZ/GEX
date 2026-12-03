@@ -233,15 +233,15 @@ class BarAgreement:
         measured = {ts: close for ts, close, _ in self._pairs}
         return contract_mismatch(measured, [bar for _, _, bar in self._pairs])
 
-    def hourly_summary(self) -> str | None:
-        """Text shody za uplynulé období a vynulování; None = žádný pár."""
+    def hourly_summary(self) -> "HourlyAgreement | None":
+        """Shoda za uplynulé období a vynulování; None = žádný pár."""
         if self._count == 0:
             return None
         ratios = sorted(self._volume_ratios)
+        median = ratios[len(ratios) // 2] if ratios else None
         ratio = (
-            f"objem tasty/IBKR medián {ratios[len(ratios) // 2]:.3f} "
-            f"({ratios[0]:.3f}–{ratios[-1]:.3f})"
-            if ratios
+            f"objem tasty/IBKR medián {median:.3f} ({ratios[0]:.3f}–{ratios[-1]:.3f})"
+            if median is not None
             else "objem IBKR 0"
         )
         diff = ", ".join(f"{name} {value:g}" for name, value in self._max_diff.items())
@@ -249,11 +249,40 @@ class BarAgreement:
             f"párů {self._count}, přesná shoda OHLC {self._exact}/{self._count}, "
             f"max odchylka v bodech: {diff}; {ratio}"
         )
+        summary = HourlyAgreement(text=text, ratios=len(ratios), volume_median=median)
         self._count = 0
         self._exact = 0
         self._max_diff = {}
         self._volume_ratios = []
-        return text
+        return summary
+
+
+#: Pásmo mediánu objemu tasty/IBKR za hodinu, ve kterém se zdroje shodují (#1919).
+#: Oba zdroje jsou tisky téže burzy: 23. 11. ±0,2 % (#1772), 1. 12. medián 1,000 v každé
+#: hodině. Zdvojený stream IBKR dal 30. 11. 0,500 (rozsah 0,423–0,524) 16 hodin v kuse
+VOLUME_RATIO_BAND = (0.8, 1.25)
+#: Minimum minut s poměrem objemu pro výrok. Hodina po startu nebo reconnectu má jen
+#: pár minut a jediná neúplná minuta (27. 11. jedna s 0,5) by medián přehodila
+VOLUME_RATIO_MIN_PAIRS = 10
+
+
+@dataclass(frozen=True)
+class HourlyAgreement:
+    """Hodinová shoda barů IBKR × tasty: text do logu a medián poměru objemu."""
+
+    text: str
+    #: Počet minut s poměrem objemu (IBKR s objemem > 0)
+    ratios: int
+    #: Medián objemu tasty/IBKR; None = IBKR bez objemu
+    volume_median: float | None
+
+    @property
+    def volume_mismatch(self) -> bool:
+        """Medián objemu mimo `VOLUME_RATIO_BAND` při dost minutách (#1919)."""
+        if self.volume_median is None or self.ratios < VOLUME_RATIO_MIN_PAIRS:
+            return False
+        low, high = VOLUME_RATIO_BAND
+        return not low <= self.volume_median <= high
 
 
 def _flag(value: object) -> bool:
