@@ -87,37 +87,53 @@ def should_poll_settings(cycle: int, force: bool, poll_cycles: int, connected: b
     return force or not connected or cycle % poll_cycles == 0
 
 
-def apply_connection_settings(settings: Settings, values: dict[str, object]) -> bool:
-    """Promítne host/port/clientId; `True` = je potřeba se přepojit.
+def connection_values(values: Mapping[str, object]) -> dict[str, object]:
+    """Host/port/clientId tak, jak je engine použije; nepoužitelné hodnoty vynechá.
 
     Host je řetězec, takže se validuje zvlášť — prázdná hodnota by engine
-    poslala připojovat se „nikam".
+    poslala připojovat se „nikam". Port a clientId se převedou a sevřou do mezí
+    (`coerce_setting`). Táž funkce převádí hodnoty z PG do souboru stroje
+    (`instance.migrate_machine_settings`, #1848), takže migrace nezmění, kam
+    se engine připojuje.
     """
-    changed = False
+    result: dict[str, object] = {}
     host = values.get("ibkr_host")
-    if isinstance(host, str) and host.strip() and host.strip() != settings.ibkr_host:
-        logger.info("Runtime změna ibkr_host: %s → %s", settings.ibkr_host, host.strip())
-        settings.ibkr_host = host.strip()
-        changed = True
+    if isinstance(host, str) and host.strip():
+        result["ibkr_host"] = host.strip()
     for spec in CONNECTION_SETTINGS:
         raw = values.get(spec.key)
         if raw is None:
             continue
-        new_value = coerce_setting(raw, spec, settings)
-        if new_value is None or new_value == getattr(settings, spec.key):
+        low, high = spec.minimum, spec.maximum
+        assert not callable(low) and not callable(high), spec.key  # meze spojení jsou pevné
+        new_value = _coerce(raw, low, high, integer=spec.integer)
+        if new_value is not None:
+            result[spec.key] = new_value
+    return result
+
+
+def apply_connection_settings(settings: Settings, values: Mapping[str, object]) -> bool:
+    """Promítne host/port/clientId; `True` = je potřeba se přepojit."""
+    changed = False
+    for key, new_value in connection_values(values).items():
+        current = getattr(settings, key)
+        if new_value == current:
             continue
-        logger.info("Runtime změna %s: %s → %s", spec.key, getattr(settings, spec.key), new_value)
-        setattr(settings, spec.key, new_value)
+        logger.info("Runtime změna %s: %s → %s", key, current, new_value)
+        setattr(settings, key, new_value)
         changed = True
     return changed
 
 
 def coerce_setting(value: object, spec: RuntimeSetting, settings: Settings) -> float | int | None:
-    """Hodnota z UI převedená a sevřená do mezí; `None` = nepoužitelná.
+    """Hodnota z UI převedená a sevřená do mezí; `None` = nepoužitelná."""
+    low, high = spec.bounds(settings)
+    return _coerce(value, low, high, integer=spec.integer)
 
-    Bool se odmítá schválně: v Pythonu je podtypem int, takže `True` by jinak
-    prošlo jako 1 a tiše přepsalo číselné nastavení.
-    """
+
+def _coerce(value: object, low: float, high: float, *, integer: bool) -> float | int | None:
+    """Bool se odmítá schválně: v Pythonu je podtypem int, takže `True` by jinak
+    prošlo jako 1 a tiše přepsalo číselné nastavení."""
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
     try:
@@ -126,9 +142,8 @@ def coerce_setting(value: object, spec: RuntimeSetting, settings: Settings) -> f
         return None
     if number != number:  # NaN
         return None
-    low, high = spec.bounds(settings)
     clamped = min(max(number, low), high)
-    return int(round(clamped)) if spec.integer else clamped
+    return int(round(clamped)) if integer else clamped
 
 
 def apply_runtime_settings(settings: Settings, values: dict[str, object]) -> bool:

@@ -1,4 +1,8 @@
-"""CRUD routy /watchlist, /alerts, /annotations, /settings (SPEC kap. 6, issue #21)."""
+"""CRUD routy /watchlist, /alerts, /annotations, /settings (SPEC kap. 6, issue #21).
+
+Nastavení stroje (`MACHINE_KEYS`: adresa IBKR, „IBKR na serveru“, adresa druhého stroje) jde
+týmž `PUT /settings/{klíč}` do `data/local/instance_settings.json`, ne do PG (#1848).
+"""
 
 import datetime as dt
 import enum
@@ -9,9 +13,11 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from gexlens_api.alerts import AlertKind
+from gexlens_api.instance_routes import MachineSettingsStore
 from gexlens_api.meta_repo import DuplicateEntryError, MetaRepository, NotFoundError
 from gexlens_api.push_telegram import PUSH_SETTING_KEYS
 from gexlens_engine.compute.option_plan import ACCOUNT_KEYS, account_value
+from gexlens_engine.instance import MACHINE_KEYS, InstanceError, overlay_machine_settings
 from gexlens_engine.runtime_settings import CONNECTION_SETTINGS, RUNTIME_SETTINGS
 from gexlens_engine.storage.meta import (
     FAILURE_MODES,
@@ -55,8 +61,16 @@ NEWS_LIST_SETTINGS = frozenset(["news_bluesky_authors", "news_reddit_subreddits"
 # = nenastaveno. Validuje je táž funkce, kterou je čte engine (`account_value`). Hodnota
 # do logu ani do chybové hlášky nejde, velikost účtu je soukromá (repo je veřejné).
 OPTION_PLAN_SETTINGS = frozenset(ACCOUNT_KEYS)
+# Nastavení stroje (#1848): soubor `data/local/instance_settings.json`, obnova ani
+# synchronizace DB ho nezmění (past #446/#992). Adresa IBKR je zároveň v ENGINE_SETTINGS.
+MACHINE_SETTINGS = frozenset(MACHINE_KEYS)
 WRITABLE_SETTINGS = (
-    ENGINE_SETTINGS | UI_SETTINGS | NEWS_LIST_SETTINGS | PUSH_SETTING_KEYS | OPTION_PLAN_SETTINGS
+    ENGINE_SETTINGS
+    | UI_SETTINGS
+    | NEWS_LIST_SETTINGS
+    | PUSH_SETTING_KEYS
+    | OPTION_PLAN_SETTINGS
+    | MACHINE_SETTINGS
 )
 
 # Ruční přepojení datových zdrojů (#950). Klíče NEJSOU ve WRITABLE_SETTINGS —
@@ -124,7 +138,10 @@ class SettingIn(BaseModel):
     value: Any
 
 
-def build_router(repository: MetaRepository) -> APIRouter:
+def build_router(
+    repository: MetaRepository, machine: MachineSettingsStore | None = None
+) -> APIRouter:
+    """`machine` = nastavení stroje (#1848); `None` jen v testech routeru bez `data/`."""
     router = APIRouter()
 
     @router.get("/watchlist")
@@ -467,7 +484,19 @@ def build_router(repository: MetaRepository) -> APIRouter:
 
     @router.get("/settings")
     def settings_all() -> dict[str, Any]:
-        return {"settings": repository.settings_all()}
+        stored = repository.settings_all()
+        if machine is None:
+            return {"settings": stored}
+        machine.ensure_migrated()
+        try:
+            own = machine.read()
+        except InstanceError as exc:
+            # Adresa IBKR z PG neplatí ani tak (soubor existuje); chyba jde do Settings
+            return {
+                "settings": overlay_machine_settings(stored, {}),
+                "machine_error": machine.error_text(exc),
+            }
+        return {"settings": overlay_machine_settings(stored, own)}
 
     @router.put("/settings/{key}")
     def setting_put(key: str, setting: SettingIn) -> dict[str, Any]:
@@ -489,6 +518,12 @@ def build_router(repository: MetaRepository) -> APIRouter:
                 raise HTTPException(
                     422, f"Klíč {key!r} vyžaduje seznam neprázdných řetězců (max 200 × 300 znaků)"
                 )
+        if key in MACHINE_SETTINGS and machine is not None:
+            try:
+                saved = machine.write(key, setting.value)
+            except InstanceError as exc:
+                raise HTTPException(422, f"Klíč {key!r}: {machine.error_text(exc)}") from exc
+            return {"key": key, "value": saved.get(key)}
         value = setting.value
         if key in OPTION_PLAN_SETTINGS:
             try:
