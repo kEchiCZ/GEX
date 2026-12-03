@@ -427,6 +427,9 @@ chyb**, hlavně diagnostických a provozních.
   → Stáří měřené monotónními hodinami je jen stáří běhu procesu. Kde proces může zamrznout (spánek
   hostitele, pauza VM), se rozchod nástěnných a monotónních hodin hlídá a data z doby před ním se
   zahodí. Totéž platí pro klienta: časovače prohlížeče ve spánku stojí, socket může viset.
+  Dodatek 2. 12.: zahozená cache nestačila, protože `levels` se psal vždy a z prázdného vstupu vyšlo
+  `total_gex` 0 bez zdí. → Výpočet z nulového počtu platných vstupů není měření; každá odvozená řada
+  se ptá, jestli měla aspoň jeden vstup, jinak minuta zůstává mezerou.
 - **2026-11-25 — bar IBKR první minuty po reconnectu nesl jen půl minuty a přebil úplný bar z tasty (#1876).**
   `RealTimeBarAggregator` skládal minutu z 5s barů, které právě přišly, a úplnost nesledoval. Po
   Error 1100 začal stream v :30 a bar ES 24. 11. 05:27 UTC měl objem 17 místo ~60. Protože přišel

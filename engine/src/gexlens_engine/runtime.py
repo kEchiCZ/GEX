@@ -684,6 +684,23 @@ class EngineRuntime:
             await self.publisher.publish(f"snapshot.{self.symbol}.{self.expiry}", snapshot_message)
 
         # 2) GEX + levels
+        # Minuta bez jediné použitelné kotace (#1784): prázdná cache po zamrznutí
+        # procesu (spánek hostitele) nebo samé prošlé kotace. GEX, zdi a žebřík by
+        # z prázdného vstupu vyšly jako změřená nula (total_gex 0, zdi None), proto
+        # minuta zůstane mezerou jako ztracená (#1774) a spotřebitelé (setupy, mapa,
+        # verdikt) vidí chybějící levels, ne nulové GEX. Řady z tisků a z archivu OI
+        # (flow, netflow, oiwalls, bary) na kotacích nestojí a píšou se dál.
+        quoted = bool(gex_inputs)
+        if not quoted:
+            logger.warning(
+                "%s %s %s: žádná použitelná kotace (%d řádků snapshotu, %d prošlých) — "
+                "levels, zdi, žebřík ani FA se nepíšou, minuta je mezerou (#1784)",
+                self.symbol,
+                self.expiry,
+                ts_min.isoformat(),
+                len(rows),
+                expired,
+            )
         gex = self.gex_engine.compute(gex_inputs, spot=spot, multiplier=self.multiplier)
         levels = compute_levels(gex.net_by_strike(), spot=spot)
         levels_row = LevelsRow(
@@ -694,9 +711,10 @@ class EngineRuntime:
             centroid=levels.centroid,
             total_gex=levels.total_gex,
         )
-        await asyncio.to_thread(
-            self.writer.write_levels, self.symbol, self.expiry, day, [levels_row]
-        )
+        if quoted:
+            await asyncio.to_thread(
+                self.writer.write_levels, self.symbol, self.expiry, day, [levels_row]
+            )
         # Striky bez OI (#465) — vlastní řada; v běžný den nevznikne vůbec
         if oi_missing:
             await asyncio.to_thread(
@@ -763,26 +781,27 @@ class EngineRuntime:
                     "ts": dt.datetime.now(dt.UTC).timestamp(),
                 },
             )
-        # Sekundární zdi (ADR-0008) — vlastní řada, ať se nemění LEVELS_SCHEMA
-        levels2_row = Levels2Row(
-            ts_min=ts_min,
-            call_wall_2=levels.call_wall_2,
-            put_wall_2=levels.put_wall_2,
-        )
-        await asyncio.to_thread(
-            self.writer.write_levels2, self.symbol, self.expiry, day, [levels2_row]
-        )
-        # Dominance zdí (ADR-0010, #223) — vlastní řada, stejný důvod
-        walldom_row = WallDomRow(
-            ts_min=ts_min,
-            call_wall_dom=levels.call_wall_dom,
-            put_wall_dom=levels.put_wall_dom,
-            call_wall_2_dom=levels.call_wall_2_dom,
-            put_wall_2_dom=levels.put_wall_2_dom,
-        )
-        await asyncio.to_thread(
-            self.writer.write_walldom, self.symbol, self.expiry, day, [walldom_row]
-        )
+        if quoted:
+            # Sekundární zdi (ADR-0008) — vlastní řada, ať se nemění LEVELS_SCHEMA
+            levels2_row = Levels2Row(
+                ts_min=ts_min,
+                call_wall_2=levels.call_wall_2,
+                put_wall_2=levels.put_wall_2,
+            )
+            await asyncio.to_thread(
+                self.writer.write_levels2, self.symbol, self.expiry, day, [levels2_row]
+            )
+            # Dominance zdí (ADR-0010, #223) — vlastní řada, stejný důvod
+            walldom_row = WallDomRow(
+                ts_min=ts_min,
+                call_wall_dom=levels.call_wall_dom,
+                put_wall_dom=levels.put_wall_dom,
+                call_wall_2_dom=levels.call_wall_2_dom,
+                put_wall_2_dom=levels.put_wall_2_dom,
+            )
+            await asyncio.to_thread(
+                self.writer.write_walldom, self.symbol, self.expiry, day, [walldom_row]
+            )
         # OI zdi (#851): jiná veličina než gamma zdi výš — maximum otevřeného
         # zájmu, ne maximum NetGEX. Počítá se z denního archivu, který díky
         # #828 pokrývá i křídla mimo IBKR obálku, kde gamma profil nesahá.
@@ -805,12 +824,12 @@ class EngineRuntime:
                 ],
             )
 
-        self.last_levels = levels_row
-        self.last_gex_levels = levels
+        self.last_levels = levels_row if quoted else None
+        self.last_gex_levels = levels if quoted else None
 
         # Cenové alerty na úrovně (#675) — jen primární řetěz (sekundární má
         # tytéž zdi o expiraci dál, duplicitní zvonek by jen otravoval)
-        if not self.secondary and self.settings.level_alert_near_steps > 0:
+        if quoted and not self.secondary and self.settings.level_alert_near_steps > 0:
             if self._level_watcher is None:
                 step = chain_strike_step([contract.strike for contract in self.contracts])
                 self._level_watcher = LevelProximityWatcher(
@@ -834,32 +853,33 @@ class EngineRuntime:
 
         # GEX žebřík (#244): top-N významných striků per strana — vlastní řada
         # (proměnný počet příček) + aditivní WS kanál
-        ladder = compute_ladder(
-            gex.net_by_strike(),
-            spot=spot,
-            top_n=self.settings.ladder_top_n,
-            min_share=self.settings.ladder_min_share,
-        )
-        ladder_row = LadderRow(
-            ts_min=ts_min,
-            call_strikes=[entry.strike for entry in ladder if entry.side == "call"],
-            call_shares=[entry.share for entry in ladder if entry.side == "call"],
-            put_strikes=[entry.strike for entry in ladder if entry.side == "put"],
-            put_shares=[entry.share for entry in ladder if entry.side == "put"],
-        )
-        await asyncio.to_thread(
-            self.writer.write_ladder, self.symbol, self.expiry, day, [ladder_row]
-        )
-        await self.publisher.publish(
-            f"ladder.{self.symbol}.{self.expiry}",
-            {
-                "ts_min": ts_min.isoformat(),
-                "call_strikes": ladder_row.call_strikes,
-                "call_shares": ladder_row.call_shares,
-                "put_strikes": ladder_row.put_strikes,
-                "put_shares": ladder_row.put_shares,
-            },
-        )
+        if quoted:
+            ladder = compute_ladder(
+                gex.net_by_strike(),
+                spot=spot,
+                top_n=self.settings.ladder_top_n,
+                min_share=self.settings.ladder_min_share,
+            )
+            ladder_row = LadderRow(
+                ts_min=ts_min,
+                call_strikes=[entry.strike for entry in ladder if entry.side == "call"],
+                call_shares=[entry.share for entry in ladder if entry.side == "call"],
+                put_strikes=[entry.strike for entry in ladder if entry.side == "put"],
+                put_shares=[entry.share for entry in ladder if entry.side == "put"],
+            )
+            await asyncio.to_thread(
+                self.writer.write_ladder, self.symbol, self.expiry, day, [ladder_row]
+            )
+            await self.publisher.publish(
+                f"ladder.{self.symbol}.{self.expiry}",
+                {
+                    "ts_min": ts_min.isoformat(),
+                    "call_strikes": ladder_row.call_strikes,
+                    "call_shares": ladder_row.call_shares,
+                    "put_strikes": ladder_row.put_strikes,
+                    "put_shares": ladder_row.put_shares,
+                },
+            )
 
         # Flow-adjusted vrstva (ADR-0011, #222/#232): OI odhad = ranní OI +
         # α·čistý objem (buy − sell v kontraktech z midpoint testu barů, v5);
@@ -961,7 +981,7 @@ class EngineRuntime:
         # bez stáří → mezera. Mezera trade větve odhad nezastaví, V tisky
         # nenese. Pod v5 brána není (midpoint mezeru nezná, beze změny).
         fa_measured = volume_fed or not tracker.prints
-        if not self.secondary and alpha > 0.0 and fa_measured:
+        if not self.secondary and alpha > 0.0 and fa_measured and quoted:
             fa_flow = tracker.session_volume if tracker.prints else tracker.net_volume
             fa_oi = {
                 spec: oi_estimate(inp.oi, fa_flow(spec), alpha)
@@ -1204,9 +1224,10 @@ class EngineRuntime:
             # potvrdí tok a při mezeře vrátí net částečné minuty (vstup
             # kalibrace α); bez ní by tisky mezery v netu zůstaly
             tracker.close_minute(ts_min)
-            await self.publisher.publish(
-                f"levels.{self.symbol}.{self.expiry}", _levels_message(ts_min, levels)
-            )
+            if quoted:
+                await self.publisher.publish(
+                    f"levels.{self.symbol}.{self.expiry}", _levels_message(ts_min, levels)
+                )
             logger.info(
                 "Cyklus %s %s (sekundární): %d snapshotů, greeks %d/%d",
                 self.symbol,
@@ -1260,9 +1281,10 @@ class EngineRuntime:
                 repair_count=metrics.stale_count,
                 last_tick_ts=ts_min.isoformat(),
             )
-        await self.publisher.publish(
-            f"levels.{self.symbol}.{self.expiry}", _levels_message(ts_min, levels)
-        )
+        if quoted:
+            await self.publisher.publish(
+                f"levels.{self.symbol}.{self.expiry}", _levels_message(ts_min, levels)
+            )
         await self.publisher.publish(
             f"flow.{self.symbol}",
             {
