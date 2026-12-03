@@ -129,6 +129,12 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
   `_ENGINE_`, `_API_`, `_FRONTEND_TAG`) skončí chybou, než cokoli restartuje — jinak by compose
   spustil pinovanou revizi a skript by čekal na `latest` marně. `start-prod.ps1 -Build` (nouzový
   lokální build) při pinu postaví HEAD pod pinovaný tag — před ním pin zruš.
+- **Zastavení enginu** při `up -d` (nasazení, návrat, změna compose) trvá od #1849 déle: na SIGTERM
+  engine dopíše rozběhnutou minutu a recordery a teprve pak skončí, compose na něj čeká nejvýš
+  `stop_grace_period` 120 s (kap. 5, Řádné zastavení). V pauze Globexu je cyklus krátký;
+  uprostřed seance zastavení trvá až ~90 s. Image bez obsluhy SIGTERM (návrat pinem pod #1849)
+  skončí hned, protože kontejner enginu běží s `init: true`. Do #1849 byl Python PID 1, SIGTERM
+  ignoroval a Docker ho po 10 s zabil SIGKILL.
 - **Ověření po nasazení nebo návratu** (ne HTTP 200):
   `docker inspect --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.State.StartedAt}}' gex-engine-1 gex-api-1 gex-news-engine-1 gex-frontend-1`
   — revize musí odpovídat zamýšlenému commitu a čas startu nasazení.
@@ -207,7 +213,7 @@ Zdroj: proměnné prostředí `GEXLENS_*` a `.env` (viz `.env.example`). Validuj
 | `GEXLENS_OI_ARCHIVE_EXPIRIES` | 5 | Ranní OI archiv pokrývá N nejbližších expirací (základ ΔOI vs. včera) |
 | `GEXLENS_SWEEP_NEXT_EXPIRY` | true | Sekundární sweep následující expirace (positioning příští seance) |
 | `GEXLENS_NEXT_EXPIRY_SWEEP_EVERY` | 3 | Kadence sekundárního sweepu (každá k-tá minuta) |
-| `GEXLENS_STRIKE_RANGE_POINTS` | 200 | Výchozí denní obálka spot ± X (ADR-0002); od mechaniky v6 začne aktivní řetěz po rollu v settle v obálce rozšířené o striky sekundáru (ADR-0057 doplněk 20. 10.) |
+| `GEXLENS_STRIKE_RANGE_POINTS` | 200 | Výchozí denní obálka spot ± X (ADR-0002); pipeline založená uprostřed seance obálku naváže z partic seance (#1849, kap. 5 Řádné zastavení a navázání); od mechaniky v6 začne aktivní řetěz po rollu v settle v obálce rozšířené o striky sekundáru (ADR-0057 doplněk 20. 10.) |
 | `GEXLENS_STRIKE_RANGE_EXPAND_THRESHOLD` | 0.25 | Rozšíření při přiblížení k okraji |
 | `GEXLENS_STRIKE_RANGE_MAX_POINTS` | 800 | Strop šířky obálky (≥ 2× base) |
 | `GEXLENS_BATCH_SIZE` | 80 | Dávka rotačních subskripcí |
@@ -312,7 +318,7 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 |---|---|---|---|
 | `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API `PUT /instance/role` | engine, news-engine, API, CLI |
 | `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa druhého stroje `http(s)://…`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API |
-| `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení | orchestrace přepnutí (#1808), `/status` v prohlížení |
+| `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
 | `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine a news-engine při startu procesu (v obou rolích) | `GET /instance` |
 | `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807, #1850), `GET /instance` |
 | `gateway_state.json`, `idle.json` | stav Gateway serveru (#1850), stav nečinnosti (#1806); tvar určí ty fáze | služby hostitele | `GET /instance` (přeposílá beze změny) |
@@ -464,6 +470,50 @@ bod 12). **Před nasazením enginu s #1847 na server** se jeho `instance.json` p
 vlastníka přepíše na `active` s epochou o 1 vyšší: s API z #1848 přes `PUT /instance/role`
 (viz výše), jinak celý soubor najednou přes dočasný soubor a `mv` jako uid 10001. Jinak
 engine na serveru po nasazení přestane sbírat a hrozí nečinnost instance Oracle.
+
+### Řádné zastavení a navázání denního stavu (#1849, dodatek ADR-0024 2026-12-03)
+
+**SIGTERM** (`docker stop`, nasazení, `docker compose up -d` se změnou služby) je řádné
+zastavení aktivního běhu:
+1. signál jen nastaví příznak a probudí čekání smyčky (log WARNING „SIGTERM: engine dopíše
+   minutu a recordery a skončí“), rozběhnutá minuta doběhne a dávky OI archivu se už nespustí;
+2. na začátku další iterace týž `stop_active` jako přechod do prohlížení dopíše recordery
+   (strop 30 s), odpojí IBKR a zapíše `engine_stopped.json`; se změnou role ho páruje
+   `role_changed_at`, takže ho orchestrace přepnutí (#1808) nesplete s potvrzením přepnutí;
+3. proces skončí kódem 0 bez teardownu asyncio (`instance.exit_process`, #779), log WARNING
+   „Engine ukončen po SIGTERM“.
+
+`compose.yml` (i `compose.dev.yml`) dává enginu `stop_grace_period: 120s`: cyklus ES + NQ trvá
+až ~55 s a dopsání recorderů má strop 30 s. Výchozích 10 s by engine zabilo SIGKILL uprostřed
+minuty. Kontejner má `init: true`: PID 1 je tini a SIGTERM předá Pythonu. Bez něj by Python
+jako PID 1 signál bez vlastní obsluhy ignoroval (kernel) a do #1849 končil až SIGKILLem po
+10 s. Před vstupem do minutové smyčky (start, discovery) a v roli prohlížení platí výchozí
+SIGTERM a proces skončí hned, protože denní stav ještě nevznikl nebo se nezapisuje. Na Windows
+mimo kontejner smyčka signály neobsluhuje (log WARNING při startu). Změna compose znamená, že
+první nasazení s #1849 kontejner enginu znovu vytvoří, což `up -d --no-deps engine` dělá i tak.
+
+**Navázání denního stavu.** Samostatný soubor se stavem dne nevzniká (Rozhodnuto 3. 12.
+v #1094, 1 A): checkpoint jsou dnešní partice a PG. Pipeline založená uprostřed seance
+(restart, pád, OOM, přepojení IBKR, změna spojení v Nastavení) navazuje vždy stejně a jen
+z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
+- CumΔ, net objem a CVD podkladu z `flow` a `netflow` (#638, #232, #1460, #1603), stín CumΔ
+  z `cumdelta_dx` (#1070);
+- **denní obálku striků** aktivní i sekundární expirace (#1940): striky poslední minuty,
+  kterou pipeline v seanci zapsala (minuta s řadou `levels`; snímky extended větve tasty se
+  nepočítají). Log INFO „Pásmo ES 20261203 navázáno z partic seance: 7215–7615 (81 striků)
+  místo 7125–7525 kolem spotu“. Bez minuty v seanci (start seance, nová expirace), při obálce
+  širší než `GEXLENS_STRIKE_RANGE_MAX_POINTS` (WARNING) a při chybě čtení (ERROR s tracebackem)
+  zůstává spot ± `GEXLENS_STRIKE_RANGE_POINTS`. Roll v settle s předáním sekundáru (#1460)
+  se nemění. Změna šíře obálky v Nastavení (`strike_range_points`, pipeline se překlopí)
+  obálku nenaváže: nová šíře platí hned kolem spotu jako dřív. Dřív restart uprostřed seance
+  postavil obálku znovu kolem spotu a levels skočily bez tržní příčiny (3. 12. ES total_gex 0DTE +61 → −340, put wall 7250 → 7175).
+
+Díra zůstává dírou: minuty mezi poslední zapsanou a první novou se nedokreslují a první
+minuta po startu nese `catch_up` (popisek „od HH:MM“ v UI). Nenavazuje se deduplikace hranových
+alertů (po restartu nejvýš jeden alert navíc na druh) a rozpracovaný průchod OI archivu (start
+ho přečte znovu, zápis je idempotentní). Stav setupů navazuje F17b #1943, tendence, maximum
+objemu seance, stav mapy a sondy T9 F17c #1944; do té doby začínají po startu prázdné. Celá
+inventura je v dodatku ADR-0024 2026-12-03.
 
 ### Provozní upozornění při zavřeném trhu (#1307)
 

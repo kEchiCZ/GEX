@@ -15,10 +15,12 @@ from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.storage.parquet_store import (
     LEVELS_SCHEMA,
     SNAPSHOT_SCHEMA,
+    LevelsRow,
     NetFlowRow,
     PrintVolRow,
     SnapshotRow,
     SnapshotWriter,
+    read_last_pipeline_strikes,
     read_netflow_latest,
 )
 
@@ -590,3 +592,77 @@ def test_buffer_a_evikce_prezijou_soubeh_vlaken(tmp_path: Path) -> None:
         thread.join()
     assert errors == []
     assert writer.buffer_stats()["partitions"] >= 1
+
+
+def _band_minute(
+    writer: SnapshotWriter, ts: dt.datetime, strikes: list[float], *, levels: bool
+) -> None:
+    """Minuta snímků expirace 20260716; `levels` = minuta zapsaná pipeline IBKR."""
+    rows = [
+        SnapshotRow(ts, k, right, 1.0, 1.5, 1.2, 10.0, 0.2, 0.5, 0.01, -0.1, 0.3, 100.0, 0.0)
+        for k in strikes
+        for right in ("C", "P")
+    ]
+    writer.write_minute("ES", "20260716", ts.date(), rows)
+    if levels:
+        writer.write_levels(
+            "ES", "20260716", ts.date(), [LevelsRow(ts, 7600.0, 7700.0, 7500.0, 7600.0, 1.0)]
+        )
+
+
+def test_pasmo_seance_z_posledni_minuty_pipeline(tmp_path: Path) -> None:
+    """#1849/#1940: striky poslední minuty s levels v okně seance, ne extended ani jiná seance.
+
+    Seance 16. 7. (CDT) = [15. 7. 22:00 UTC, 16. 7. 21:00 UTC). Pipeline rostla
+    7500–7700 → 7450–7700; minuta 15:02 bez levels nese extended větev tasty
+    v celé šířce (start bez TWS) a navázat se nesmí. Řádky seance 15. 7. leží
+    v téže UTC partici 15. 7. před oknem.
+    """
+    settings = Settings(data_dir=tmp_path / "data")
+    writer = SnapshotWriter(settings)
+    start = dt.datetime(2026, 7, 15, 22, 0, tzinfo=dt.UTC)
+    end = dt.datetime(2026, 7, 16, 21, 0, tzinfo=dt.UTC)
+    band = [7500.0 + 10 * i for i in range(21)]
+    grown = [7450.0 + 10 * i for i in range(26)]
+    _band_minute(
+        writer, dt.datetime(2026, 7, 15, 20, 0, tzinfo=dt.UTC), [7000.0, 7900.0], levels=True
+    )
+    _band_minute(writer, dt.datetime(2026, 7, 15, 23, 0, tzinfo=dt.UTC), band, levels=True)
+    _band_minute(writer, dt.datetime(2026, 7, 16, 15, 1, tzinfo=dt.UTC), grown, levels=True)
+    _band_minute(
+        writer,
+        dt.datetime(2026, 7, 16, 15, 2, tzinfo=dt.UTC),
+        [6800.0, 7600.0, 8400.0],
+        levels=False,
+    )
+    days = [dt.date(2026, 7, 15), dt.date(2026, 7, 16)]
+
+    def read(window_end: dt.datetime) -> tuple[float, ...]:
+        return read_last_pipeline_strikes(
+            settings.derived_dir,
+            settings.snapshots_dir,
+            "ES",
+            "20260716",
+            days,
+            start=start,
+            end=window_end,
+        )
+
+    assert read(end) == tuple(grown)
+    # Okno končí před 15:01: poslední minuta pipeline je večerní 23:00 v partici 15. 7.
+    assert read(dt.datetime(2026, 7, 16, 15, 0, tzinfo=dt.UTC)) == tuple(band)
+    # Jen minuta předchozí seance (20:00 UTC 15. 7.) → nic
+    assert read(dt.datetime(2026, 7, 15, 22, 30, tzinfo=dt.UTC)) == ()
+    # Expirace bez levels (dosud extended) → nic
+    assert (
+        read_last_pipeline_strikes(
+            settings.derived_dir,
+            settings.snapshots_dir,
+            "ES",
+            "20260717",
+            days,
+            start=start,
+            end=end,
+        )
+        == ()
+    )

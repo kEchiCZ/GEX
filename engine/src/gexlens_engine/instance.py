@@ -9,8 +9,9 @@ Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnov
   která přebíjí hodnoty z PG, aby ji obnova ani synchronizace DB nepřepsala (past #446/#992).
   Zapisuje ho API (`PUT /settings/{klíč}`, #1848) a při prvním startu do něj přenese hodnoty
   z PG (`migrate_machine_settings`).
-- `engine_stopped.json`: potvrzení, že engine po přechodu do prohlížení dopsal minutu
-  a recordery a odpojil se od zdrojů. Čeká na ně orchestrace přepnutí (#1808).
+- `engine_stopped.json`: potvrzení řádného zastavení: engine po přechodu do prohlížení nebo
+  po SIGTERM (`docker stop`, nasazení, #1849) dopsal minutu a recordery a odpojil se od zdrojů.
+  Čeká na ně orchestrace přepnutí (#1808), se změnou role ho páruje `role_changed_at`.
 - `gateway_state.json` (#1850) a `idle.json` (#1806) zapisují služby hostitele, API je jen
   přeposílá v `GET /instance`.
 - `versions/<služba>.json`: revize image, kterou služba zapsala při startu (#1848).
@@ -30,6 +31,7 @@ import datetime as dt
 import json
 import logging
 import os
+import signal
 import sys
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -498,8 +500,9 @@ async def stop_active(
     disconnect: Callable[[], object],
     now: Callable[[], dt.datetime] = _utcnow,
     flush_timeout_s: float = STOP_FLUSH_TIMEOUT_S,
+    reason: str = "pro roli prohlížení",
 ) -> EngineStopped:
-    """Přechod aktivní → prohlížení (#1847).
+    """Řádné zastavení aktivního běhu: přechod do prohlížení (#1847) nebo SIGTERM (#1849).
 
     Rozběhnutá minuta je v tu chvíli už dopsaná: brána se ptá na začátku minuty, tedy až po
     zápisu předchozí. Tady se dopíšou recordery s vlastní periodou (tisky tasty, stín CumΔ),
@@ -530,7 +533,8 @@ async def stop_active(
     )
     path = write_engine_stopped(gate.data_dir, stopped)
     logger.warning(
-        "Engine zastaven pro roli prohlížení (epocha %d), potvrzení %s; poslední minuty: %s",
+        "Engine zastaven %s (epocha %d), potvrzení %s; poslední minuty: %s",
+        reason,
         stopped.epoch,
         path,
         {symbol: _iso(minute) for symbol, minute in sorted(stopped.last_written_minute.items())},
@@ -551,6 +555,67 @@ def restart_process() -> NoReturn:
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable, "-m", "gexlens_engine"])
+
+
+async def stop_point(
+    gate: RoleGate,
+    stop: asyncio.Event,
+    *,
+    flush: Callable[[], Awaitable[None]],
+    disconnect: Callable[[], object],
+) -> None:
+    """Začátek minuty aktivního běhu: řádné zastavení, je-li o ně požádáno (#1847, #1849).
+
+    Předchozí minuta je tu celá zapsaná, takže `stop_active` dopíše jen recordery, odpojí zdroje
+    a zapíše `engine_stopped.json`. SIGTERM (`stop`) pak proces ukončí (`exit_process`),
+    přechod do prohlížení ho nahradí novým, který naběhne v prohlížení (`restart_process`, nic
+    z aktivního běhu nepřežije). Jinak se vrátí a minuta běží.
+    """
+    if stop.is_set():
+        await stop_active(gate, flush=flush, disconnect=disconnect, reason="po SIGTERM")
+        exit_process()
+    if gate.poll().role is Role.VIEWER:
+        await stop_active(gate, flush=flush, disconnect=disconnect)
+        restart_process()
+
+
+def install_stop_signal(
+    loop: asyncio.AbstractEventLoop, stop: asyncio.Event, wake: Callable[[], None]
+) -> bool:
+    """SIGTERM (`docker stop`, nasazení) = řádné zastavení aktivního běhu (#1849).
+
+    Signál jen nastaví `stop` a probudí čekání smyčky (`wake`). Rozběhnutá minuta doběhne,
+    smyčka se zeptá na `stop` na začátku další iterace, stejně jako na roli, a zastaví se
+    týmž `stop_active` jako přechod do prohlížení (dopsání recorderů, `engine_stopped.json`,
+    odpojení). Proces pak skončí `exit_process`. Denní stav se neukládá zvlášť: další start ho
+    naváže z dnešních partic (Rozhodnuto 3. 12. v #1094, dodatek ADR-0024). False = smyčka
+    událostí signály neobsluhuje (Windows); v kontejneru (Linux) obsluha je vždy.
+    """
+
+    def _on_sigterm() -> None:
+        if not stop.is_set():
+            logger.warning("SIGTERM: engine dopíše minutu a recordery a skončí (#1849)")
+        stop.set()
+        wake()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+    except NotImplementedError:
+        return False
+    return True
+
+
+def exit_process(code: int = 0) -> NoReturn:
+    """Konec procesu po řádném zastavení (#1849) bez teardownu asyncio.
+
+    Teardown čeká na vlákna executoru (blokující LISTEN, ib_async) a uměl viset minuty (#779).
+    Všechno podstatné je v tu chvíli dopsané (`stop_active`), zápisy jsou atomické.
+    """
+    logger.warning("Engine ukončen po SIGTERM (kód %d)", code)
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 class StatusPublisher(Protocol):

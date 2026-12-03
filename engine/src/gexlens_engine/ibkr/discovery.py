@@ -155,6 +155,27 @@ def band_covering(
     return band_between(strikes, low, high)
 
 
+def restored_band(
+    strikes: Collection[float], held: Collection[float], max_width: float
+) -> StrikeBand | None:
+    """Denní obálka navázaná ze striků, které pipeline téže seance naposled držela (#1849).
+
+    Start uprostřed seance (#1940) dřív postavil obálku znovu kolem spotu: 3. 12. 2026
+    ES z 7215–7615 na 7125–7525 a levels skočily bez tržní příčiny (total_gex 0DTE
+    +61 → −340, put wall 7250 → 7175). Obálka se navazuje přesně, ne sjednocením
+    s pásmem kolem spotu, protože sjednocení by přidalo tytéž striky a skok zopakovalo.
+    Ke spotu ji dál roztahuje `maybe_expand`. None = není z čeho navázat, nebo by
+    obálka byla širší než strop `strike_range_max_points` (cizí řádky v minutě,
+    třeba extended větev tasty při předání): sweep nad ní by přetáhl minutu (#1337).
+    """
+    if not held:
+        return None
+    low, high = min(held), max(held)
+    if high - low > max_width:
+        return None
+    return band_between(strikes, low, high)
+
+
 def should_expand(band: StrikeBand, spot: float, threshold: float) -> bool:
     """True, pokud se spot přiblížil k okraji obálky na méně než threshold × šířka."""
     return (spot - band.low) < threshold * band.width or (band.high - spot) < threshold * band.width

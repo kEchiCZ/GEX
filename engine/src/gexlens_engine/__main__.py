@@ -64,6 +64,7 @@ from gexlens_engine.ibkr.discovery import (
     Underlying,
     band_covering,
     build_contracts,
+    restored_band,
 )
 from gexlens_engine.ibkr.lines import LineGauge
 from gexlens_engine.ibkr.newsticks import (
@@ -97,12 +98,12 @@ from gexlens_engine.instance import (
     InstanceError,
     Role,
     RoleGate,
+    install_stop_signal,
     overlay_machine_settings,
     read_instance,
     read_machine_settings,
-    restart_process,
     run_viewer,
-    stop_active,
+    stop_point,
     write_service_version,
 )
 from gexlens_engine.instruments import (
@@ -170,6 +171,7 @@ from gexlens_engine.storage.parquet_store import (
     SnapshotWriter,
     bar_partition_day,
     read_bars,
+    read_last_pipeline_strikes,
 )
 from gexlens_engine.storage.probes_store import ProbeRepository
 from gexlens_engine.storage.retention import RetentionJob, RetentionReport, purge_day_due
@@ -923,6 +925,68 @@ def _apply_setup_params(
             pipeline.paper_broker.apply_params(params)
 
 
+async def session_band(
+    settings: Settings,
+    symbol: str,
+    info: ExpiryInfo,
+    fallback: StrikeBand,
+    now: dt.datetime,
+) -> StrikeBand:
+    """Denní obálka expirace navázaná z dnešních partic téže seance (#1849, #1940).
+
+    Obálka žije jen v paměti a jen roste (ADR-0002); nový proces ji dřív postavil
+    znovu kolem spotu a levels skočily bez tržní příčiny. Navazuje se z poslední
+    minuty, kterou pipeline expirace v seanci zapsala (`read_last_pipeline_strikes`),
+    po řádném zastavení, pádu i přepojení stejně. `fallback` (spot ± strike_range_points)
+    zůstává na začátku seance, u expirace bez minuty pipeline (dosud extended)
+    a při chybě čtení, která se ohlásí do logu a start nezastaví.
+    """
+    start, end = session_bounds(trading_session_date(now))
+    try:
+        held = await asyncio.to_thread(
+            read_last_pipeline_strikes,
+            settings.derived_dir,
+            settings.snapshots_dir,
+            symbol,
+            info.expiry,
+            sorted({start.date(), end.date()}),
+            start=start,
+            end=end,
+        )
+    except Exception:
+        logger.exception(
+            "Pásmo %s %s z partic seance nejde přečíst — obálka kolem spotu (#1849)",
+            symbol,
+            info.expiry,
+        )
+        return fallback
+    band = restored_band(info.strikes, held, settings.strike_range_max_points)
+    if band is None:
+        if held:
+            logger.warning(
+                "Pásmo %s %s z partic seance (%g–%g) je širší než strop %g b — obálka "
+                "kolem spotu (#1849)",
+                symbol,
+                info.expiry,
+                held[0],
+                held[-1],
+                settings.strike_range_max_points,
+            )
+        return fallback
+    logger.info(
+        "Pásmo %s %s navázáno z partic seance: %g–%g (%d striků) místo %g–%g kolem spotu "
+        "(#1849, #1940)",
+        symbol,
+        info.expiry,
+        band.low,
+        band.high,
+        len(band.strikes),
+        fallback.low,
+        fallback.high,
+    )
+    return band
+
+
 async def create_pipeline(
     ib: IB,
     manager: ConnectionManager,
@@ -966,6 +1030,7 @@ async def create_pipeline(
     tasty_bar: Callable[[str, dt.datetime], FuturesMinuteBar | None] | None = None,
     discovery_cache: DiscoveryCache | None = None,
     handover: EngineRuntime | None = None,
+    restore_band: bool = True,
     on_scenario_created: Callable[[CreatedScenario], object] | None = None,
     on_minute_levels: Callable[[LevelsRow], object] | None = None,
     option_plan_collector: OptionPlanCollector | None = None,
@@ -981,6 +1046,9 @@ async def create_pipeline(
     `handover` = sekundární runtime pipeline zastavené v rollu v settle (#1460,
     varianta C, jen pod tisky): je-li jeho expirace novou aktivní, převezme
     aktivní runtime jeho tracker (`EngineRuntime.take_over`).
+
+    `restore_band` False = obálka kolem spotu bez navázání z partic seance (#1849): pipeline
+    překlopená změnou `strike_range_points` ze Settings má dostat novou šíři hned.
     """
     # Provider (#613): svazek datových zdrojů; default = IBKR (jediný zapojený
     # do výpočtů, dokud shadow fáze M7 neskončí)
@@ -1294,6 +1362,9 @@ async def create_pipeline(
         # Pásmo řetězu D+1 přes roll jen roste (#1460, varianta C): strany, které
         # sekundár měřil, dostávají tisky dál až do řezu dne
         band = band_covering(info.strikes, band, [spec.strike for spec in handover.contracts])
+    elif restore_band:
+        # Start uprostřed seance (#1849, #1940): obálka z poslední minuty téže seance
+        band = await session_band(settings, symbol, info, band, started)
     contracts = build_contracts(underlying, info, band)
     # OI archiv pokrývá N nejbližších expirací — ΔOI vs. včera potřebuje stejný
     # kontrakt archivovaný ve dvou dnech (0DTE řetěz jinak srovnání nemá)
@@ -1322,6 +1393,8 @@ async def create_pipeline(
         next_info = infos[1]
         # Pásmo se dál roztahuje v run_cycle (#442) — bez toho zamrzlo na startu
         next_band = discovery.initial_band(next_info, spot)
+        if restore_band:
+            next_band = await session_band(settings, symbol, next_info, next_band, started)
         next_contracts = build_contracts(underlying, next_info, next_band)
         next_runtime = EngineRuntime(
             settings=settings,
@@ -1860,6 +1933,9 @@ async def main() -> None:
     # subskripci tisků i trasy řetězu D+1 (`pending_handovers`); platí jen do
     # konce plánu další iterace
     roll_handovers: dict[str, EngineRuntime] = {}
+    # Symboly překlopené změnou šíře obálky ze Settings (#1849): nová pipeline postaví
+    # obálku kolem spotu s novou šíří, ne navázanou z partic seance. Do úspěšného založení
+    fresh_band_symbols: set[str] = set()
     # Dlouhý výpadek spojení hlásí zvoneček (#770) — registrace PŘED start(),
     # ať dozor platí od první vteřiny (i pro „TWS po startu stroje neběží")
     _watch_connection_stall(
@@ -3474,13 +3550,21 @@ async def main() -> None:
         if shadow_tasks:
             await asyncio.gather(*shadow_tasks, return_exceptions=True)
 
+    # SIGTERM (`docker stop`, nasazení, #1849) jen nastaví událost a probudí čekání na konci
+    # iterace; zastaví se na začátku další minuty touž cestou jako přechod do prohlížení.
+    # Do této chvíle (start, discovery) a v prohlížení platí výchozí SIGTERM: proces skončí
+    # hned. Funguje jen díky `init: true` v compose, jinak by Python jako PID 1 výchozí
+    # SIGTERM ignoroval a čekal na SIGKILL
+    stop_requested = asyncio.Event()
+    if not install_stop_signal(
+        asyncio.get_running_loop(), stop_requested, watchlist_listener.trigger
+    ):
+        logger.warning("Smyčka událostí neobsluhuje SIGTERM (Windows): řádné zastavení chybí")
+
     while True:
-        # Role na začátku minuty (#1847): předchozí minuta je tu už celá zapsaná, takže
-        # přechod do prohlížení dopíše jen recordery, zapíše engine_stopped.json a proces
-        # se nahradí novým, který naběhne v prohlížení (nic z aktivního běhu nepřežije)
-        if role_gate.poll().role is Role.VIEWER:
-            await stop_active(role_gate, flush=flush_recorders, disconnect=ib.disconnect)
-            restart_process()
+        # SIGTERM a role na začátku minuty (#1847, #1849): předchozí minuta je tu už celá
+        # zapsaná; při zastavení se proces ukončí nebo nahradí novým v prohlížení
+        await stop_point(role_gate, stop_requested, flush=flush_recorders, disconnect=ib.disconnect)
         # Štítek z okna minuty podle nástěnných hodin (#1713), ne floor(start):
         # start klouzal o přetažení kol a přetečení hranice ztratilo minutu
         now = cycle_minute(dt.datetime.now(dt.UTC), planned_minute)
@@ -3518,7 +3602,10 @@ async def main() -> None:
                 logger.error("Nastavení stroje nejde přečíst, platí poslední přečtené: %s", exc)
             stored = overlay_machine_settings(stored, machine_settings)
             subscription_alerts["enabled"] = stored.get("subscription_alert_enabled") is not False
+            range_points = settings.strike_range_points
             restart_pipelines = apply_runtime_settings(settings, stored)
+            if settings.strike_range_points != range_points:
+                fresh_band_symbols |= set(pipelines)
             # Nová verze prahů šablon (#794 fáze 2): API po zápisu pošle NOTIFY
             # na týž kanál, takže se přepne do sekund; jinak v k-tém cyklu
             if setup_params_repository is not None:
@@ -3639,6 +3726,7 @@ async def main() -> None:
                     futures_cvd=futures_cvd,
                     discovery_cache=discovery_cache,
                     handover=roll_handovers.get(symbol),
+                    restore_band=symbol not in fresh_band_symbols,
                     # Plán opce QQQ vzniká jen ze scénáře NQ (ADR-0062 bod 2)
                     on_scenario_created=(
                         option_plan_maker.on_scenario if symbol == PLAN_CHAIN_REFERENCE else None
@@ -3652,6 +3740,7 @@ async def main() -> None:
                 )
                 # Předání drží subskripci a trasy D+1 až do založení (#1460)
                 roll_handovers.pop(symbol, None)
+                fresh_band_symbols.discard(symbol)
                 setup_cooldown.succeeded(symbol)
                 # Trasy tisků nového řetězu hned (#1460): po rollu drží trasy
                 # vypršelý řetěz a nový sekundár D+2 do jejich obnovy neměří.
@@ -3938,14 +4027,20 @@ async def main() -> None:
         # aby dávka nikdy neběžela souběžně se sweepem a nezdržela další cyklus.
         # Po plném i doplňkovém běhu je `now` poslední plná minuta; další iterace
         # startuje v okně minuty po ní (#1713), po přetaženém kole hned
-        await advance_oi_archives(
-            list(pipelines.values()),
-            asyncio.get_running_loop().time() + next_cycle_wait(dt.datetime.now(dt.UTC), now),
-        )
+        # Po SIGTERM se archiv přeskočí (#1849): dávky by běžely do konce minuty a ubraly
+        # stop_grace_period. Rozpracovaný průchod se neukládá, další start čte archiv znovu
+        # od začátku (jedno čtení navíc, commit je idempotentní)
+        if not stop_requested.is_set():
+            await advance_oi_archives(
+                list(pipelines.values()),
+                asyncio.get_running_loop().time() + next_cycle_wait(dt.datetime.now(dt.UTC), now),
+            )
 
         cycle += 1
         # Místo sleep čekání na NOTIFY (#207) — změna watchlistu probudí smyčku hned
         if await watchlist_listener.wait(next_cycle_wait(dt.datetime.now(dt.UTC), now)):
+            if stop_requested.is_set():
+                continue  # probuzení SIGTERMem: zastavení na začátku iterace
             planned_minute = None
             force_watchlist = True
             logger.info("Watchlist NOTIFY — okamžité přeplánování instrumentů")

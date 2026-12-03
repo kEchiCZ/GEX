@@ -88,6 +88,9 @@ o objem výpadku uvnitř okna. Uživatelský manuál to přiznává (okenní pro
 
 ## Dodatek 2026-11-19 (#1094, ADR-0063): navázání denního stavu i uprostřed seance
 
+> Body 2 a 3 „Co se doplní“ změnil dodatek 2026-12-03: checkpoint jsou dnešní partice a PG,
+> soubor se stavem dne nevzniká.
+
 Rozhodnuto 19. 11. v #1094: **navázání denního stavu ano**, i uprostřed seance. Přepnutí
 aktivního stroje (ADR-0063 bod 5) je řízené zastavení zdroje a start cíle s dnešními daty
 z dorovnání. Bez navázání by cíl začínal jako pozdní start a přepnutí by stálo denní
@@ -125,3 +128,64 @@ i předchozí UTC partice, #1002); u CumΔ a net objemu navíc jen řádky zdroj
 * **Opční vrstva** za dobu díry — bod 1 (zamítnutí varianty A) platí beze změny.
 * Popisek „CumΔ od HH:MM“ (bod 3) zůstává pro den, kdy stroj nemá z téže seance žádná
   starší data (první start v seanci bez dorovnání).
+
+## Dodatek 2026-12-03 (#1849): dnešní partice jsou checkpoint, inventura denního stavu
+
+Rozhodnuto 3. 12. v #1094 (bod 1 A): **samostatný soubor se stavem dne
+(`derived/<symbol>/engine_state/<obchodní den>.json`) nevzniká.** Mění body 2 a 3 dodatku
+2026-11-19. Denní stav se při založení pipeline odvodí z dnešních partic a PG, a to stejně po
+řádném zastavení, pádu, OOM, přepojení IBKR i rollu v settle.
+
+Proč (ověřeno 3. 12.):
+* Od 17. 11. do 3. 12. vznikla pipeline ES uprostřed seance 13× mimo roll (partice `catchup`),
+  řádná zastavení z toho byla jen 2. Soubor psaný při zastavení by většinu restartů nepokryl,
+  odvození z partic pokryje všechny.
+* Nasazení v pauze Globexu leží mezi seancemi: seance končí v 16:00 CT, nová v 17:00 CT začíná
+  od nuly (#1460, #1603) a roll v settle zakládá pipeline znovu. Soubor z pauzy by se zahodil.
+* CumΔ, net objem, CVD i stín CumΔ už partice drží: poslední řádek seance je přesně stav
+  v okamžiku zastavení. Soubor by byl druhá cesta k týmž datům a nový formát pro návrat pinem.
+
+**Řádné zastavení (#1849).** Engine obsluhuje SIGTERM (`docker stop`, nasazení): signál jen
+nastaví příznak a probudí čekání smyčky, rozběhnutá minuta doběhne a na začátku další iterace
+ho zastaví týž `stop_active` jako přechod do prohlížení (dopsání recorderů se stropem 30 s,
+odpojení, `engine_stopped.json`). Dávky OI archivu se po signálu nespouštějí. `compose.yml`
+dává enginu `stop_grace_period: 120s` (cyklus ES + NQ až ~55 s + 30 s dopsání); výchozích
+10 s by ho zabilo uprostřed minuty. Kontejner enginu má `init: true`: Python jako PID 1 by
+SIGTERM bez vlastní obsluhy ignoroval (kernel), takže před minutovou smyčkou a v prohlížení by
+na SIGKILL čekal celou lhůtu; tini signál předá a proces tam skončí hned. Partice, ze kterých
+další start navazuje, jsou tak úplné.
+
+**Inventura denního stavu v paměti** (založení pipeline uprostřed seance):
+
+| Položka | Kde žije | Odvodit z | Po F17 |
+|---|---|---|---|
+| CumΔ (v5 i v6) | `CumDeltaTracker` | `flow`, poslední měřený řádek zdroje v seanci | navazuje se (#638, #1460) |
+| Kumulativní net objem per strana | `CumDeltaTracker` | `netflow` téže seance | navazuje se (#232, #1460) |
+| CVD podkladu | `FuturesCvdTracker` | `flow.futures_cvd` | navazuje se (#1603) |
+| Stín CumΔ z tasty | stínová řada (#1070) | `cumdelta_dx` | navazuje se (#1070) |
+| Denní obálka striků, aktivní i sekundární expirace | pipeline (`band`, `next_band`) | `snapshots` poslední minuty s `levels` v seanci | **navazuje se od F17** (#1940) |
+| Živá upozornění plánu QQQ | PG `option_plans.live_alerts` | PG, přechody z celého dne | restart je neposílá znovu (F3b #1757) |
+| `catch_up` první minuty | runtime | z návrhu | první sweep po startu (bod 3) |
+| Historie detektorů setupů (až 400 min), cooldown šablon, série stopů, blokace směru, deduplikace brzdy | `SetupEngine` | `features`, PG `setups` | F17b #1943 |
+| Hystereze a okna tendence | `tendency.py` | PG `tendency`, `flow` | F17c #1944 |
+| Maximum objemu seance per kontrakt (3 instance) | `SessionVolumes` | `snapshots.volume` | F17c #1944 |
+| Vzorky stavu mapy | `mapstate.py` | `read_session_stats`, `features` | F17c #1944 |
+| Aktivní sondy T9 | PG `setup_probes` | PG | F17c #1944 |
+| Deduplikace hranových alertů (`oi_missing`, `oi_refresh_failed`, `wide_oi_stale`, `vol_concentration`) | pipeline | nejde, alerty se neukládají | nenavazuje se: po restartu nejvýš jeden alert navíc na druh (dedup Telegramu 10 min v API) |
+| Rozpracovaný průchod OI archivu | pipeline (`_oi_pass`) | nejde | nenavazuje se: start ho přečte znovu (ES ~1 400 kontraktů), zápis je idempotentní |
+| Hlídače, cooldowny a cache procesu (blízkost úrovní, BS fallback, disk, cooldown založení pipeline, poslední hodnoty minuty) | proces | — | nenavazují se, startují ve výchozím stavu |
+
+**Denní obálka striků (#1940).** Obálka žije jen v paměti a jen roste (ADR-0002); start dřív
+postavil novou kolem spotu (3. 12. ES 7215–7615 → 7125–7525, total_gex 0DTE +61 → −340,
+put wall 7250 → 7175). Teď se při založení pipeline vezmou striky poslední minuty, kterou
+pipeline expirace v téže seanci zapsala. Minutu pipeline pozná řada `levels`, protože snímky
+téže expirace píše i extended větev tasty v celé šířce, dokud expirace nepatří IBKR. Obálka
+se navazuje přesně, ne sjednocením s pásmem kolem spotu, které by skok zopakovalo; ke spotu
+ji dál roztahuje auto-rozšíření. Bez minuty v seanci, při obálce širší než
+`strike_range_max_points` a při chybě čtení (ohlásí se do logu) zůstává spot ±
+`strike_range_points`. Roll s předáním sekundáru (#1460, varianta C) se nemění a změna šíře
+obálky v Nastavení (pipeline se překlopí) obálku nenaváže, nová šíře platí hned.
+
+Body „Co se nenavazuje a proč“ dodatku 2026-11-19 platí dál: díra zůstává dírou, první
+minuta po startu nese `catch_up`, opční vrstva se nerekonstruuje a stav jiné seance se
+nenačte nikdy.
