@@ -40,6 +40,19 @@ function Invoke-Docker([string[]]$DockerArgs, [int]$TimeoutSec = 20) { Invoke-Na
 
 function Test-DockerReady { (Invoke-Docker @('info', '--format', '{{.ServerVersion}}') 20).ExitCode -eq 0 }
 
+# ID image, ze kterého BĚŽÍ kontejner (#1939). Co běží a na co se vrací, se bere
+# odsud, nikdy z lokálního tagu: `latest` je jen ukazatel a po nasazení s pinem
+# (`GEXLENS_ENGINE_TAG=sha-…`) ukazuje na jinou revizi, než běží. 3. 12. 2026 běžel
+# engine `feee11a` a `latest` ukazoval na `c0b7c32`, takže návrat by vrátil starší
+# engine. `docker` se volá přímo (ne přes Invoke-Native), aby ho test mohl nahradit.
+function Get-RunningImage([Parameter(Mandatory)][string]$Container) {
+    $id = docker inspect -f '{{.Image}}' $Container 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not "$id".Trim()) {
+        throw "Kontejner $Container neexistuje — není z čeho vzít zálohu pro návrat (#1939)."
+    }
+    return "$id".Trim()
+}
+
 # Běžící služby produkčního projektu (bez one-off kontejnerů typu gex-greeks-probe
 # a bez crash loopu — status=running); prázdné i při nereagujícím daemonu
 function Get-GexRunning {

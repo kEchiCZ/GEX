@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-03 — deploy skript by při pádu vrátil starší engine: záloha z lokálního `latest` (#1939).**
+  - **Symptom:** před nasazením F16 #1848 běžel engine na `sha-feee11a` (ruční nasazení s pinem 1. 12.). Lokální `ghcr.io/kechicz/gex-python:latest` ale ukazoval na `c0b7c32`, tedy na poslední stažení bez pinu.
+  - **Příčina:** `deploy-engine-offhours.ps1` dělal zálohu pro automatický návrat z `latest`. Kdyby nový engine nenaběhl, skript by bez dohledu vrátil engine bez oprav z 1. 12. a v noci by se sbírala čísla starou verzí.
+  - **Co to odhalilo:** srovnání revizí lokálních tagů (`docker image inspect`) s kontejnerem (`docker inspect`) před spuštěním.
+  - **Vzorec:** lokální tag je jen ukazatel. Po nasazení s pinem neříká, co běží. Je to stejná past jako `docker compose up -d` bez `--no-deps`, který podle zastaralého `latest` znovu vytvoří služby.
+  - **Prevence:** co běží a na co se vrací, se bere z kontejneru (`Get-RunningImage` v `scripts/lib/DockerHost.ps1`). Test `test_deploy_zalohuje_bezici_engine_ne_latest` hlídá, že se to nevrátí, pravidlo je v AGENTS.md.
+  - **Další nález z téhož nasazení:** s `-Force` skript psal „Trh zavřený“ i při otevřeném trhu. Opraveno ve stejném PR.
+
 - **2026-11-25 — `docker compose config` vypsal do konzole heslo PG (#1800).**
   Kontrola sloučeného override (kam míří `/app/data`) šla přes `docker compose config | grep -A3`
   s filtrem `-v -i password`. `config` ale vypisuje rozvinuté hodnoty `.env` a `environment:`
