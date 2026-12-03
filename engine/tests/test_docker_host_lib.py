@@ -376,18 +376,32 @@ def test_hlidac_chyba_role_v_upozorneni() -> None:
     )
 
 
+HOST_TASKS = (
+    ("walkforward-nightly.ps1", "walkforward"),
+    ("backup-postgres-nightly.ps1", "backup-postgres"),
+    ("docker-watchdog.ps1", "docker-watchdog"),
+)
+
+
 def test_ulohy_hostitele_ctou_roli() -> None:
     # Všechny tři úlohy se ptají téže rozhodovací funkce (#1857), žádná kopie parseru
-    for name, task in (
-        ("walkforward-nightly.ps1", "walkforward"),
-        ("backup-postgres-nightly.ps1", "backup-postgres"),
-        ("docker-watchdog.ps1", "docker-watchdog"),
-    ):
+    for name, task in HOST_TASKS:
         script = (REPO / "scripts" / name).read_text(encoding="utf-8")
         assert f"Resolve-RoleAction '{task}'" in script, name
         assert "Get-MachineRole" in script, name
     # Druhá kopie parseru v PowerShellu nevzniká: instance.json čte jen Python (#1847)
-    for path in [*(REPO / "scripts").glob("*.ps1"), *LIB.glob("*.ps1")]:
+    for path in [*(REPO / "scripts" / name for name, _ in HOST_TASKS), *LIB.glob("*.ps1")]:
         lines = path.read_text(encoding="utf-8").splitlines()
         code = [line for line in lines if not line.lstrip().startswith("#")]
         assert not [line for line in code if "instance.json" in line], path.name
+
+
+def test_hlidac_v_prohlizeni_neceka_na_engine() -> None:
+    # Mimo -DryRun: v prohlížení engine nesbírá a /status nese connection null, čekání by
+    # skončilo planým „nepřipojeno“ a exit 1 (#1857). Statická kontrola bez Dockeru.
+    script = (REPO / "scripts" / "docker-watchdog.ps1").read_text(encoding="utf-8")
+    assert "$checkEngine = $role.Action -ne 'docker-only'" in script
+    calls = [line for line in script.splitlines() if "Wait-EngineConnected" in line]
+    assert calls == ["    $engine = Wait-EngineConnected $EngineMinutes"]
+    assert "if ($checkEngine) {\n    $engine = Wait-EngineConnected $EngineMinutes" in script
+    assert "($checkEngine -and (-not $engine -or $engine.Connection -ne 'connected'))" in script
