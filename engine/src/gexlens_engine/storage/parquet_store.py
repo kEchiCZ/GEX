@@ -1803,3 +1803,44 @@ def _read_last_flow_value(
             if best is None or ts >= best[0]:
                 best = (ts, float(value))
     return best[1] if best is not None else None
+
+
+def read_last_pipeline_strikes(
+    derived_dir: Path,
+    snapshots_dir: Path,
+    symbol: str,
+    expiry: str,
+    days: Sequence[dt.date],
+    *,
+    start: dt.datetime,
+    end: dt.datetime,
+) -> tuple[float, ...]:
+    """Striky pásma v poslední minutě, kterou pipeline expirace zapsala v okně seance (#1849).
+
+    Navázání denní obálky po startu uprostřed seance (#1940): obálka jen roste
+    (ADR-0002) a žije jen v paměti, nový proces by ji postavil znovu kolem spotu.
+    Minutu pipeline pozná řada levels, kterou píše jen runtime IBKR řetězu; snímky
+    téže expirace píše i extended větev tasty, a to v celé své šířce, dokud expirace
+    nepatří IBKR (start bez TWS, #616). Proto se striky berou jen z minuty s levels.
+    Okno [start, end) = seance (`session_bounds`), ať se nenaváže obálka jiné seance.
+    Bez takové minuty prázdná n-tice. Blokující čtení — volat přes to_thread.
+    """
+    last: dt.datetime | None = None
+    for day in days:
+        path = derived_dir / symbol / expiry / "levels" / f"{day.isoformat()}.parquet"
+        if not path.exists():
+            continue
+        for ts in pq.read_table(path, columns=["ts_min"]).column("ts_min").to_pylist():
+            if ts is None or ts < start or ts >= end:
+                continue
+            if last is None or ts > last:
+                last = ts
+    if last is None:
+        return ()
+    path = snapshots_dir / symbol / expiry / f"{last.date().isoformat()}.parquet"
+    if not path.exists():
+        return ()
+    table = pq.read_table(path, columns=["ts_min", "strike"])
+    minute = pa.scalar(last, type=table.schema.field("ts_min").type)
+    strikes = table.filter(pc.equal(table.column("ts_min"), minute)).column("strike")
+    return tuple(sorted({float(k) for k in strikes.to_pylist() if k is not None}))

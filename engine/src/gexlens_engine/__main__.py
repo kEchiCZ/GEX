@@ -64,6 +64,7 @@ from gexlens_engine.ibkr.discovery import (
     Underlying,
     band_covering,
     build_contracts,
+    restored_band,
 )
 from gexlens_engine.ibkr.lines import LineGauge
 from gexlens_engine.ibkr.newsticks import (
@@ -172,6 +173,7 @@ from gexlens_engine.storage.parquet_store import (
     SnapshotWriter,
     bar_partition_day,
     read_bars,
+    read_last_pipeline_strikes,
 )
 from gexlens_engine.storage.probes_store import ProbeRepository
 from gexlens_engine.storage.retention import RetentionJob, RetentionReport, purge_day_due
@@ -925,6 +927,68 @@ def _apply_setup_params(
             pipeline.paper_broker.apply_params(params)
 
 
+async def session_band(
+    settings: Settings,
+    symbol: str,
+    info: ExpiryInfo,
+    fallback: StrikeBand,
+    now: dt.datetime,
+) -> StrikeBand:
+    """Denní obálka expirace navázaná z dnešních partic téže seance (#1849, #1940).
+
+    Obálka žije jen v paměti a jen roste (ADR-0002); nový proces ji dřív postavil
+    znovu kolem spotu a levels skočily bez tržní příčiny. Navazuje se z poslední
+    minuty, kterou pipeline expirace v seanci zapsala (`read_last_pipeline_strikes`),
+    po řádném zastavení, pádu i přepojení stejně. `fallback` (spot ± strike_range_points)
+    zůstává na začátku seance, u expirace bez minuty pipeline (dosud extended)
+    a při chybě čtení, která se ohlásí do logu a start nezastaví.
+    """
+    start, end = session_bounds(trading_session_date(now))
+    try:
+        held = await asyncio.to_thread(
+            read_last_pipeline_strikes,
+            settings.derived_dir,
+            settings.snapshots_dir,
+            symbol,
+            info.expiry,
+            sorted({start.date(), end.date()}),
+            start=start,
+            end=end,
+        )
+    except Exception:
+        logger.exception(
+            "Pásmo %s %s z partic seance nejde přečíst — obálka kolem spotu (#1849)",
+            symbol,
+            info.expiry,
+        )
+        return fallback
+    band = restored_band(info.strikes, held, settings.strike_range_max_points)
+    if band is None:
+        if held:
+            logger.warning(
+                "Pásmo %s %s z partic seance (%g–%g) je širší než strop %g b — obálka "
+                "kolem spotu (#1849)",
+                symbol,
+                info.expiry,
+                held[0],
+                held[-1],
+                settings.strike_range_max_points,
+            )
+        return fallback
+    logger.info(
+        "Pásmo %s %s navázáno z partic seance: %g–%g (%d striků) místo %g–%g kolem spotu "
+        "(#1849, #1940)",
+        symbol,
+        info.expiry,
+        band.low,
+        band.high,
+        len(band.strikes),
+        fallback.low,
+        fallback.high,
+    )
+    return band
+
+
 async def create_pipeline(
     ib: IB,
     manager: ConnectionManager,
@@ -1296,6 +1360,9 @@ async def create_pipeline(
         # Pásmo řetězu D+1 přes roll jen roste (#1460, varianta C): strany, které
         # sekundár měřil, dostávají tisky dál až do řezu dne
         band = band_covering(info.strikes, band, [spec.strike for spec in handover.contracts])
+    else:
+        # Start uprostřed seance (#1849, #1940): obálka z poslední minuty téže seance
+        band = await session_band(settings, symbol, info, band, started)
     contracts = build_contracts(underlying, info, band)
     # OI archiv pokrývá N nejbližších expirací — ΔOI vs. včera potřebuje stejný
     # kontrakt archivovaný ve dvou dnech (0DTE řetěz jinak srovnání nemá)
@@ -1323,7 +1390,9 @@ async def create_pipeline(
     if settings.sweep_next_expiry and len(infos) > 1:
         next_info = infos[1]
         # Pásmo se dál roztahuje v run_cycle (#442) — bez toho zamrzlo na startu
-        next_band = discovery.initial_band(next_info, spot)
+        next_band = await session_band(
+            settings, symbol, next_info, discovery.initial_band(next_info, spot), started
+        )
         next_contracts = build_contracts(underlying, next_info, next_band)
         next_runtime = EngineRuntime(
             settings=settings,

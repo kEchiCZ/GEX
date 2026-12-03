@@ -12,6 +12,7 @@ from gexlens_engine.ibkr.discovery import (
     band_covering,
     build_contracts,
     option_sec_type,
+    restored_band,
     select_band,
     should_expand,
 )
@@ -75,6 +76,22 @@ def test_band_covering_jen_roste_o_drzene_striky() -> None:
     assert wider.strikes == tuple(k for k in strikes if 29520.0 <= k <= 29990.0)
     assert band_covering(strikes, band, []) is band
     assert band_covering(strikes, band, [29600.0, 29700.0]) is band
+
+
+def test_restored_band_navaze_obalku_presne_bez_pasma_kolem_spotu() -> None:
+    """#1849/#1940: obálka z poslední minuty seance přesně, ne sjednocená se spotem ± 200.
+
+    3. 12. 2026 ES: před restartem 7215–7615, spot 7321 → nová obálka kolem spotu
+    by vrátila striky 7125–7210 (put wall 7175) a levels by skočily.
+    """
+    held = [7215.0 + 5 * i for i in range(81)]
+    band = restored_band(ES_STRIKES, held, max_width=800.0)
+    assert band is not None
+    assert (band.low, band.high) == (7215.0, 7615.0)
+    assert band.strikes == tuple(held)
+    assert restored_band(ES_STRIKES, [], max_width=800.0) is None
+    # Širší než strop = cizí řádky v minutě, ne obálka pipeline
+    assert restored_band(ES_STRIKES, [7000.0, 7900.0], max_width=800.0) is None
 
 
 def test_select_band_takes_strikes_within_range() -> None:
