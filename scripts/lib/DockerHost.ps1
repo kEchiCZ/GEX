@@ -1,6 +1,8 @@
 # Docker a WSL na hostiteli — sdílené funkce provozních skriptů, které Docker
 # zastavují, restartují nebo aktualizují (kompaktace VHDX #1127, aktualizace WSL
-# a Docker Desktop v pauze a hlídač Dockeru #1552). Jedna definice místo kopií.
+# a Docker Desktop v pauze a hlídač Dockeru #1552), a brány úloh hostitele: zavřený
+# trh (Test-MarketClosed) a role stroje (Get-MachineRole, Resolve-RoleAction, #1857).
+# Jedna definice místo kopií.
 #
 # Použití:  . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
 #           . (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
@@ -20,11 +22,16 @@ function Get-OpsLogDir {
 # visí (lessons-learned: docker CLI při pádu lže/visí) a termín čekání by se
 # nikdy nezkontroloval — úlohu by ve 60. minutě zabil Task Scheduler bez
 # upozornění. Vypršení = příkaz nereaguje (ExitCode -1).
-function Invoke-Native([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSec = 20) {
+# -Utf8: výstup se čte jako UTF-8 (Python s `-X utf8`), jinak kódovou stránkou konzole.
+function Invoke-Native([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSec = 20, [switch]$Utf8) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($FilePath)
     foreach ($arg in $ArgumentList) { $psi.ArgumentList.Add($arg) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    if ($Utf8) {
+        $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    }
     $psi.UseShellExecute = $false
     try { $proc = [System.Diagnostics.Process]::Start($psi) }
     catch { return [pscustomobject]@{ ExitCode = -1; Out = ''; Err = $_.Exception.Message } }
@@ -176,9 +183,8 @@ function Wait-MaintenanceSlot([string]$Name, [string]$Pattern, [int]$Minutes) {
 # které Get-GlobexClock nezná. Volá se přes Python z .venv repa; když chybí nebo
 # selže, náhradou Get-GlobexClock (svátek pak vyjde jako otevřený trh) s varováním.
 function Test-MarketClosed([DateTime]$UtcNow = [DateTime]::UtcNow) {
-    $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-    $python = @('.venv\Scripts\python.exe', '.venv/bin/python') | ForEach-Object { Join-Path $repo $_ } |
-        Where-Object { Test-Path $_ } | Select-Object -First 1
+    $repo = Get-RepoRoot
+    $python = Get-RepoPython
     $iso = [DateTime]::SpecifyKind($UtcNow, 'Utc').ToString("yyyy-MM-dd'T'HH:mm:ss'+00:00'")
     if ($python) {
         $code = 'import datetime as dt, sys; from gexlens_engine.compute.marketclock import is_market_closed; ' +
@@ -191,6 +197,93 @@ function Test-MarketClosed([DateTime]$UtcNow = [DateTime]::UtcNow) {
         Write-Warning "Python v .venv repa ($repo) nenalezen — náhradou Get-GlobexClock bez svátků."
     }
     (Get-GlobexClock -UtcNow $UtcNow).Closed
+}
+
+function Get-RepoRoot { Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
+
+# Python z .venv repa (`uv sync --all-packages`, ADMIN-MANUAL kap. 13.6): rozvrh trhu
+# i role stroje mají logiku jen v Pythonu, skripty ji nekopírují; $null = .venv chybí
+function Get-RepoPython {
+    @('.venv\Scripts\python.exe', '.venv/bin/python') | ForEach-Object { Join-Path (Get-RepoRoot) $_ } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
+# Role stroje (#1857, ADR-0063 bod 2): `active` | `viewer` z data/local/instance.json.
+# Parser je jediný, `python -m gexlens_engine.instance role` (#1847); bez souboru vrací
+# active. Python z .venv repa, ne `docker exec` do enginu (Rozhodnuto 3. 12., 1 A): hlídač
+# roli potřebuje, právě když Docker neodpovídá, a engine s poškozeným souborem neběží.
+# Vrací @{ Role; Error }: Role $null = roli nejde přečíst a Error nese důvod, nic se nehádá.
+function Get-MachineRole {
+    param(
+        [string]$DataDir = (Join-Path (Get-RepoRoot) 'data'),
+        [string]$Python = (Get-RepoPython)
+    )
+    if (-not $Python) {
+        return [pscustomobject]@{ Role = $null; Error = "Python v .venv repa ($(Get-RepoRoot)) nenalezen (uv sync --all-packages)" }
+    }
+    # -X utf8: chyba parseru má diakritiku a Invoke-Native ji čte jako UTF-8
+    $result = Invoke-Native $Python @('-X', 'utf8', '-m', 'gexlens_engine.instance', 'role', '--data-dir', $DataDir) 60 -Utf8
+    $out = "$($result.Out)".Trim()
+    if ($result.ExitCode -eq 0 -and $out -in 'active', 'viewer') { return [pscustomobject]@{ Role = $out; Error = $null } }
+    $why = ("$($result.Err)".Trim() -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 1)
+    if (-not $why) { $why = "neočekávaný výstup '$out'" }
+    [pscustomobject]@{ Role = $null; Error = "roli stroje nejde přečíst (kód $($result.ExitCode)): $why" }
+}
+
+# Co úloha hostitele udělá podle role stroje (#1857, ADR-0063 bod 2) — čistá funkce kvůli
+# testům; $Role je Role z Get-MachineRole:
+#   run          aktivní, i bez instance.json: úloha jako dřív
+#   skip         prohlížení: walk-forward (report v data/reports/ by přepsala synchronizace)
+#                a záloha PG (PG je kopie ze synchronizace, hlídka stáří dumpu by hlásila planě)
+#   docker-only  prohlížení u hlídače Dockeru: restart a upozornění Noční údržba, bez kontroly
+#                spojení enginu s IBKR a bez „sběr dat stojí“ (sběr na stroji neběží)
+#   run-alert    roli nejde přečíst: upozornit a jet jako aktivní (Rozhodnuto 3. 12., 2 A) —
+#                na aktivním stroji tak nevypadne noční záloha PG, na stroji v prohlížení
+#                navíc proběhne nanejvýš zbytečný dump nebo report
+function Resolve-RoleAction {
+    param(
+        [Parameter(Mandatory)][ValidateSet('walkforward', 'backup-postgres', 'docker-watchdog')][string]$Task,
+        [AllowNull()][AllowEmptyString()][string]$Role
+    )
+    switch ($Role) {
+        'active' { return 'run' }
+        'viewer' { if ($Task -eq 'docker-watchdog') { return 'docker-only' } return 'skip' }
+        default { return 'run-alert' }
+    }
+}
+
+# Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli
+# testům. Na stroji v prohlížení se sběr neočekává: text nemluví o sběru dat a souhrn
+# po restartu nenese stav enginu. Chyba čtení role jde do textu.
+#   hung       daemon neodpovídá, Docker Desktop hlásí running
+#   failed     Docker nenaběhl ani po restartu
+#   restarted  hlídač Docker restartoval; $Summary = kontejnery (a engine na aktivním)
+function Format-WatchdogMessage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('hung', 'failed', 'restarted')][string]$Kind,
+        [Parameter(Mandatory)][ValidateSet('run', 'docker-only', 'run-alert')][string]$RoleAction,
+        [string]$Since,
+        [string]$Status,
+        [string]$Summary,
+        [string]$RoleError
+    )
+    $collects = $RoleAction -ne 'docker-only'
+    $text = switch ($Kind) {
+        'hung' {
+            "Docker daemon neodpovídá od $Since, Docker Desktop přitom hlásí running" +
+                $(if ($collects) { ' — sběr dat může stát' } else { '' }) +
+                '. Hlídač restartuje jen zastavený Docker; zkontroluj Docker Desktop.'
+        }
+        'failed' {
+            "Docker nenaběhl ani po restartu hlídačem (výpadek od $Since)" +
+                $(if ($collects) { ' — sběr dat stojí' } else { '' }) +
+                '. Další pokus za 5 min; zkontroluj Docker Desktop.'
+        }
+        'restarted' { "Hlídač restartoval Docker Desktop (výpadek od $Since, stav byl '$Status'): $Summary." }
+    }
+    if ($RoleAction -eq 'docker-only') { $text += ' Stroj je v prohlížení, sběr na něm neběží.' }
+    if ($RoleAction -eq 'run-alert') { $text += " Pozor: $RoleError — hlídám jako aktivní stroj." }
+    $text
 }
 
 # Verze z registru odinstalace (MSI) — nezávisí na běžícím daemonu ani na jazyku

@@ -17,6 +17,8 @@
 # Selhání dumpu = Send-OpsAlert (Telegram podle Nastavení → Notifikace) a kód 1.
 # Přeskočení (aplikace vypnutá, Docker neodpovídá, údržba trvá) jen do logu, dokud
 # poslední dump není starší než -MaxAgeHours (Test-PgBackupStale).
+# Jen na aktivním stroji (#1857, ADR-0063 bod 2): v prohlížení je PG kopie ze
+# synchronizace a hlídka stáří dumpu by hlásila planě, proto úloha skončí ještě před ní.
 #
 # Ručně:  pwsh -NoProfile -File scripts/backup-postgres-nightly.ps1
 [CmdletBinding()]
@@ -56,6 +58,14 @@ function Exit-Skipped([string]$Reason) {
     }
     Write-Step "$Reason — záloha PG se přeskakuje; $(Get-LastDumpText)."
     exit 0
+}
+
+# Role stroje (#1857) před čekáním: stroj v prohlížení nemá na co čekat. Roli nejde
+# přečíst → upozornění a záloha jako na aktivním stroji (Rozhodnuto 3. 12., 2 A)
+$role = Get-MachineRole
+switch (Resolve-RoleAction 'backup-postgres' $role.Role) {
+    'skip' { Write-Step "Stroj je v prohlížení — noční záloha PG se přeskakuje (běží jen na aktivním stroji, #1857); $(Get-LastDumpText)."; exit 0 }
+    'run-alert' { Send-OpsAlert "Noční záloha PG: $($role.Error); zálohuje jako na aktivním stroji." -Topic 'maintenance' }
 }
 
 # Na ruční zálohu se čeká taky: ve stejné minutě by obě psaly do téhož souboru
