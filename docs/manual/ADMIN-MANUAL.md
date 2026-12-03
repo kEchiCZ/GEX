@@ -405,6 +405,27 @@ python -m gexlens_engine.instance role --data-dir data               # mimo kont
 Exit 0 s rolí na výstupu, exit 2 s chybou na stderr. Výchozí adresář je `GEXLENS_DATA_DIR`,
 jinak `./data`.
 
+**Úlohy hostitele podle role** (#1857; Rozhodnuto 3. 12. v #1094, body 1 A a 2 A; tabulka
+v kap. 13.6). Skripty se ptají funkcí `Get-MachineRole` a `Resolve-RoleAction`
+ze `scripts/lib/DockerHost.ps1`:
+- Role se čte příkazem výše Pythonem z `.venv` repa (`--data-dir <repo>/data`), stejně jako
+  rozvrh trhu v `Test-MarketClosed`. Parser je jen v Pythonu. Do kontejneru (`docker exec`)
+  se nechodí, protože hlídač roli potřebuje právě tehdy, když Docker neodpovídá, a engine
+  s poškozeným souborem neběží.
+- Walk-forward a záloha PG běží jen v roli aktivní. V prohlížení skončí s hláškou v logu
+  (exit 0), záloha ještě před hlídkou „dump starší než 36 h“.
+- Hlídač Dockeru čte roli jen při výpadku. V prohlížení Docker restartuje a upozorní
+  (Noční údržba), ale na spojení enginu s IBKR nečeká a „sběr dat stojí“ nehlásí. Brána
+  zavřeného trhu (`is_market_closed`) zůstává.
+- Úklid, kompaktace VHDX a update-offhours roli nečtou.
+- **Roli nejde přečíst** (poškozený `instance.json`, chybí `.venv`, Python spadne nebo do
+  60 s neodpoví): upozornění Noční údržba s důvodem a úloha běží jako na aktivním stroji.
+  Na aktivním stroji tak noční záloha PG nevypadne. Na stroji v prohlížení proběhne nanejvýš
+  zbytečný dump nebo report.
+- Nanečisto: `pwsh -File scripts/docker-watchdog.ps1 -DryRun` vypíše roli a co hlídač při
+  výpadku udělá. `-DataDir <adresář>` čte roli z `<adresář>/local/instance.json` jinde než
+  v `data/`, takže roli stroje nemění.
+
 **Změna role** jen na výzvu vlastníka; orchestraci přepnutí přidá #1808:
 
 ```
@@ -2129,14 +2150,14 @@ když se přesune složka repa nebo po reinstalaci Windows. Na Linux serveru (#1
 logy compact-vhdx, docker úklid a walk-forward mimo repo od jejich přeregistrace po #1638 (starší historie zůstává
 v `data\logs\` a `data\reports\walkforward-nightly.log`):
 
-| Úloha | K čemu | Rozvrh (místní čas) | Registrace | Log | Linux server (#1094) |
-|---|---|---|---|---|---|
-| GEXLens docker-watchdog | restart zastaveného Docker Desktopu, upozornění na výpadek (#1552, kap. 13.4) | každých 5 min | `pwsh -File scripts/register-docker-watchdog-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-watchdog.log` (jen při výpadku) | jinak: Docker Engine je služba systemd a po pádu ho restartuje systemd; upozornění na výpadek Dockeru zvenku zatím chybí → #1094 |
-| GEXLens update-offhours | WSL a Docker Desktop aktualizovat jen v pauze Globexu, před aktualizací Docker Desktopu záloha PG (#1552, kap. 13.4) | denně 23:10 | **jako správce** `pwsh -File scripts/register-update-offhours-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\update-offhours.log` | ne (WSL ani Docker Desktop tam nejsou); automatické aktualizace systému nastavit tak, aby Docker nerestartovaly mimo pauzu |
-| GEXLens compact-vhdx | kompaktace VHDX Docker Desktopu nad prahem (VHDX ≥ 40 GB a ≥ 10 GB k vrácení; #1127, #1277, kap. 13.4) | po, st, pá 23:05 a so 10:00 | **jako správce** `pwsh -File scripts/register-compact-vhdx-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\compact-vhdx.log` | ne (VHDX má jen Docker Desktop) |
-| GEXLens docker úklid | rollback tagy (3 image na jméno, #1825), build cache starší 7 dnů, osiřelé image; alert `disk_low` do zvonku (#1127, kap. 13.4) | so 08:00 | `pwsh -File scripts/register-docker-cleanup-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log` | potřeba, ale skript je jen pro Windows (APPDATA, VHDX, Task Scheduler) → úklid a hlídka místa na serveru #1567 |
-| GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}`; předpoklady: pásmo Europe/Prague (timer je v místním čase serveru), `uv` v PATH služby, `pwsh` v `/usr/bin`, uživatel `gex` ve skupině `docker` (#1567) |
-| GEXLens backup-postgres | noční záloha PostgreSQL: `backup-postgres.ps1` (dump, hlavička PGDMP, celé čtení `pg_restore`, rotace 14 dumpů v `D:\Programy\GEX\zalohy-pg`) s limitem 20 min; čeká na zámek údržby (kompaktace, aktualizace), deploy a ruční zálohu; selhání dumpu = upozornění Noční údržba, přeskočení (aplikace vypnutá, Docker neodpovídá) jen při dumpu starším 36 h (#1566) | denně 23:50 | `pwsh -File scripts/register-backup-postgres-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-postgres.log` | potřeba: timer systemd s `pg_dump` a kopie mimo server (#1094) |
+| Úloha | K čemu | Rozvrh (místní čas) | Role stroje (#1857) | Registrace | Log | Linux server (#1094) |
+|---|---|---|---|---|---|---|
+| GEXLens docker-watchdog | restart zastaveného Docker Desktopu, upozornění na výpadek (#1552, kap. 13.4) | každých 5 min | obě; v prohlížení jen Docker (restart, upozornění Noční údržba), bez kontroly spojení enginu s IBKR a bez „sběr dat stojí“ | `pwsh -File scripts/register-docker-watchdog-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-watchdog.log` (jen při výpadku) | jinak: Docker Engine je služba systemd a po pádu ho restartuje systemd; upozornění na výpadek Dockeru zvenku zatím chybí → #1094 |
+| GEXLens update-offhours | WSL a Docker Desktop aktualizovat jen v pauze Globexu, před aktualizací Docker Desktopu záloha PG (#1552, kap. 13.4) | denně 23:10 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-update-offhours-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\update-offhours.log` | ne (WSL ani Docker Desktop tam nejsou); automatické aktualizace systému nastavit tak, aby Docker nerestartovaly mimo pauzu |
+| GEXLens compact-vhdx | kompaktace VHDX Docker Desktopu nad prahem (VHDX ≥ 40 GB a ≥ 10 GB k vrácení; #1127, #1277, kap. 13.4) | po, st, pá 23:05 a so 10:00 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-compact-vhdx-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\compact-vhdx.log` | ne (VHDX má jen Docker Desktop) |
+| GEXLens docker úklid | rollback tagy (3 image na jméno, #1825), build cache starší 7 dnů, osiřelé image; alert `disk_low` do zvonku (#1127, kap. 13.4) | so 08:00 | obě, role se nečte | `pwsh -File scripts/register-docker-cleanup-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log` | potřeba, ale skript je jen pro Windows (APPDATA, VHDX, Task Scheduler) → úklid a hlídka místa na serveru #1567 |
+| GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}`; předpoklady: pásmo Europe/Prague (timer je v místním čase serveru), `uv sync --all-packages` v `/srv/gexlens` (role a rozvrh trhu z `.venv`; 3. 12. 2026 tam `.venv` ani timer nejsou), `uv` v PATH služby, `pwsh` v `/usr/bin`, uživatel `gex` ve skupině `docker` (#1567) |
+| GEXLens backup-postgres | noční záloha PostgreSQL: `backup-postgres.ps1` (dump, hlavička PGDMP, celé čtení `pg_restore`, rotace 14 dumpů v `D:\Programy\GEX\zalohy-pg`) s limitem 20 min; čeká na zámek údržby (kompaktace, aktualizace), deploy a ruční zálohu; selhání dumpu = upozornění Noční údržba, přeskočení (aplikace vypnutá, Docker neodpovídá) jen při dumpu starším 36 h (#1566) | denně 23:50 | jen aktivní; v prohlížení tichý konec ještě před hlídkou stáří dumpu (PG je kopie ze synchronizace) | `pwsh -File scripts/register-backup-postgres-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-postgres.log` | potřeba: timer systemd s `pg_dump` a kopie mimo server (#1094) |
 
 Jednorázové úlohy `GEXLens-deploy-engine` a `GEXLens-deploy-engine-600` ze srpna 2026 (odložený deploy
 přes `scripts/deploy-engine-offhours.cmd`) už proběhly a vlastník je 15. 10. 2026 smazal; nepřenášejí se. Pravidelnou zálohu PG dělá od #1566
@@ -2161,7 +2182,9 @@ Dumpy leží na D:, stejně jako VHDX — selhání disku D: přežije jen kopie
    uživatele vidí (`uv` v `~\.local\bin` stačí). Hlídač, update-offhours a backup-postgres volají pwsh přes
    `conhost.exe --headless` (bez okna).
 4. `uv sync --all-packages`: hlídač Dockeru bere rozvrh trhu se svátky z Pythonu v `.venv` repa
-   (bez něj náhradou `Get-GlobexClock` bez svátků, s varováním v logu). Walk-forward potřebuje `uv`.
+   (bez něj náhradou `Get-GlobexClock` bez svátků, s varováním v logu). Hlídač, walk-forward a backup-postgres
+   z něj čtou i roli stroje (kap. 5, #1857); bez `.venv` upozorní a běží jako na aktivním stroji.
+   Walk-forward potřebuje `uv`.
 5. Proměnné v `.env`:
    - hlídač, update-offhours, compact-vhdx a backup-postgres posílají upozornění na Telegram mimo Docker
      (`scripts/lib/OpsAlert.ps1`), když jsou `GEXLENS_PUSH_TELEGRAM_TOKEN`
