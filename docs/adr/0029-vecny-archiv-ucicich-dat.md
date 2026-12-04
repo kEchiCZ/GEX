@@ -205,4 +205,4 @@ endpointy. Ověřeno týž den (#1338, issuecomment-7411808690).
   - Časy odpovědí se při střídavém měření liší v rámci šumu.
 - **`disk_limit_gb` 40:** default je v `config.py`, `.env.example` a v záložní
   hodnotě Nastavení. Hodnota uložená v Nastavení (PG `settings`) přebíjí `.env`
-  (#446), takže kde je uložená 20, mění se při nasazení i v Nastavení.
+  (#438), takže kde je uložená 20, mění se při nasazení i v Nastavení.
