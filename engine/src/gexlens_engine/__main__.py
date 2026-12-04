@@ -172,6 +172,7 @@ from gexlens_engine.storage.parquet_store import (
     bar_partition_day,
     read_bars,
     read_last_pipeline_strikes,
+    read_session_features,
 )
 from gexlens_engine.storage.probes_store import ProbeRepository
 from gexlens_engine.storage.retention import RetentionJob, RetentionReport, purge_day_due
@@ -1579,6 +1580,37 @@ async def create_pipeline(
             dt.datetime.now(dt.UTC), ibkr=ibkr_spot_at, bar=bar_spot_at, tasty=tasty_spot_at
         )
 
+    setup_engine = (
+        SetupEngine(
+            symbol=symbol,
+            repository=setups_repository,
+            oi_repository=oi_repository,
+            publisher=publisher,
+            params=(
+                setup_params[0]
+                if setup_params is not None
+                else setup_params_from_settings(settings)
+            ),
+            params_version=setup_params[1] if setup_params is not None else None,
+            feature_writer=writer if settings.feature_log_enabled else None,
+            # Díry v živých barech si vyžádá a dotahuje z partic (#1320)
+            bar_reader=lambda since, until: read_bars(settings.derived_dir, symbol, since, until),
+            request_bars=request_setup_bars,
+        )
+        if setups_repository is not None
+        else None
+    )
+    if setup_engine is not None:
+        # Start, přepojení i roll uprostřed seance (#1943): historie detektorů
+        # z feature logu aktivní expirace a cooldowny, série stopů a blokace
+        # směru ze setupů téže seance — dnešní partice a PG jsou checkpoint
+        await setup_engine.restore_session(
+            dt.datetime.now(dt.UTC),
+            info.expiry,
+            lambda expiry, start, end: read_session_features(
+                settings.derived_dir, symbol, expiry, start=start, end=end
+            ),
+        )
     pipeline = InstrumentPipeline(
         symbol=symbol,
         settings=settings,
@@ -1613,28 +1645,7 @@ async def create_pipeline(
         restart_bars=restart_bars,
         fa_repository=fa_repository,
         alpha_repository=alpha_repository,
-        setup_engine=(
-            SetupEngine(
-                symbol=symbol,
-                repository=setups_repository,
-                oi_repository=oi_repository,
-                publisher=publisher,
-                params=(
-                    setup_params[0]
-                    if setup_params is not None
-                    else setup_params_from_settings(settings)
-                ),
-                params_version=setup_params[1] if setup_params is not None else None,
-                feature_writer=writer if settings.feature_log_enabled else None,
-                # Díry v živých barech si vyžádá a dotahuje z partic (#1320)
-                bar_reader=lambda since, until: read_bars(
-                    settings.derived_dir, symbol, since, until
-                ),
-                request_bars=request_setup_bars,
-            )
-            if setups_repository is not None
-            else None
-        ),
+        setup_engine=setup_engine,
         tendency_engine=(
             TendencyEngine(
                 symbol=symbol,

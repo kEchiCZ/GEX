@@ -1844,3 +1844,38 @@ def read_last_pipeline_strikes(
     minute = pa.scalar(last, type=table.schema.field("ts_min").type)
     strikes = table.filter(pc.equal(table.column("ts_min"), minute)).column("strike")
     return tuple(sorted({float(k) for k in strikes.to_pylist() if k is not None}))
+
+
+def read_session_features(
+    derived_dir: Path, symbol: str, expiry: str, *, start: dt.datetime, end: dt.datetime
+) -> list[FeatureRow]:
+    """Minuty feature logu expirace v okně seance [start, end), seřazené podle času (#1943).
+
+    Navázání historie detektorů setupů po založení pipeline uprostřed seance:
+    feature log je vstupní vektor detektoru minuty (`MinuteInputs` + metriky),
+    takže z něj jde historie odvodit bez přepočtu. Čtou se všechny UTC partice
+    okna (seance = večer D−1 a D, #1002, #1390); jiná expirace (před rollem
+    v settle) se nenačte. Partice starší než některý sloupec se čte se schématem (chybějící
+    sloupec = NULL). Chybějící partice = žádné minuty, ne chyba. Blokující
+    čtení — volat přes to_thread.
+    """
+    rows: dict[dt.datetime, FeatureRow] = {}
+    day = start.astimezone(dt.UTC).date()
+    last = (end.astimezone(dt.UTC) - dt.timedelta(microseconds=1)).date()
+    while day <= last:
+        path = derived_dir / symbol / "features" / f"{day.isoformat()}.parquet"
+        day += dt.timedelta(days=1)
+        if not path.exists():
+            continue
+        table = pq.read_table(path, schema=FEATURES_SCHEMA)
+        ts_type = table.schema.field("ts").type
+        mask = pc.and_(
+            pc.and_(
+                pc.greater_equal(table.column("ts"), pa.scalar(start, type=ts_type)),
+                pc.less(table.column("ts"), pa.scalar(end, type=ts_type)),
+            ),
+            pc.equal(table.column("expiry"), expiry),
+        )
+        for row in table.filter(mask).to_pylist():
+            rows[row["ts"]] = FeatureRow(**row)
+    return [rows[ts] for ts in sorted(rows)]
