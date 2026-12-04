@@ -366,6 +366,8 @@ class SetupEngine:
           živou minutou s barem (#1346), první po startu ale vidí celou historii.
         - Cooldown šablon, série stopů a blokace směru (#302) a cooldown po stopu
           kontra-režimu (#252 C) z tabulky setups (`session_rows`).
+        - Deduplikace upozornění na brzdu (#1185) z událostí symbolu v seanci
+          (`_restore_brake_alerts`).
 
         Chyba čtení feature logu nebo DB se ohlásí do logu a část začne prázdná,
         jako před #1943; start pipeline nezastaví.
@@ -406,6 +408,56 @@ class SetupEngine:
             )
             return
         self._restore_from_setups(setups, start, now)
+        await self._restore_brake_alerts(setups, start, now)
+
+    async def _restore_brake_alerts(
+        self, setups: Sequence[SessionSetup], start: dt.datetime, now: dt.datetime
+    ) -> None:
+        """Brzdy, které tento symbol v seanci už ohlásil (#1943, Rozhodnuto 4. 12. B v #1094).
+
+        Živý engine ohlásí denní nebo týdenní brzdu jednou za seanci, a to u vzniku
+        setupu a po uzavření obchodovatelného setupu (`_alert_brake`), když v tu
+        chvíli platí. Ohlášená je proto brzda, která platila v okamžiku některé
+        z těchto událostí symbolu před startem; stav v tom okamžiku spočítá týž
+        `brake_state` z uzavřených setupů týdne do té chvíle. Brzda bez takové
+        události (stop druhého symbolu, týdenní brzda z dřívější seance) se ohlásí
+        u první události po startu, stejně jako bez restartu."""
+        events = sorted(
+            {item.created_ts for item in setups if start <= item.created_ts <= now}
+            | {
+                item.closed_ts
+                for item in setups
+                if item.closed_ts is not None
+                and (item.tradeable or item.gate_overridden)
+                and start <= item.closed_ts <= now
+            }
+        )
+        if not events:
+            return
+        session_day = trading_session_date(now)
+        try:
+            realized = await asyncio.to_thread(
+                self.repository.realized_since,
+                week_start(session_day),
+                mechanics_version=SETUP_MECHANICS_VERSION,
+            )
+        except Exception:
+            logger.exception(
+                "Setupy %s: uzavřené setupy týdne nejde přečíst — upozornění na brzdu "
+                "se po startu může zopakovat (#1943)",
+                self.symbol,
+            )
+            return
+        for event in events:
+            state = self._brakes([row for row in realized if row.closed_ts <= event], "", event)
+            if state.block in ("daily_brake", "weekly_brake"):
+                self._brake_alerted[state.block] = session_day
+        if self._brake_alerted:
+            logger.info(
+                "Setupy %s: upozornění na brzdu %s v seanci už odešlo — znovu se nepošle (#1943)",
+                self.symbol,
+                ", ".join(sorted(self._brake_alerted)),
+            )
 
     def _restore_from_setups(
         self, setups: Sequence[SessionSetup], start: dt.datetime, now: dt.datetime

@@ -96,9 +96,10 @@ class Env:
         template: str = "failed_break",
         outcome_r: float = -1.0,
         context: dict[str, object] | None = None,
+        symbol: str = "ES",
     ) -> int:
         setup_id = self.repository.create(
-            symbol="ES",
+            symbol=symbol,
             expiry=EXPIRY,
             template=template,
             direction=direction,
@@ -409,6 +410,84 @@ async def test_tri_stopy_long_blokace_plati_a_brzda_se_neohlasi_znovu(
     assert any(
         r["direction"] == "long" and r["status"] == "active" for r in env.repository.list_for("ES")
     )
+
+
+async def test_tydenni_brzda_z_vcerejska_se_po_restartu_pripomene(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rozhodnuto 4. 12. B (#1094): týdenní brzda (−6 R) z předchozí seance platí,
+    ale dnes před restartem ES nemělo žádnou událost → připomínka dne odejde
+    u prvního setupu po restartu, jako bez restartu. Pravidlo „platila před
+    startem = ohlášená“ (varianta A) by ji spolklo."""
+    env = Env(tmp_path)
+    for minute in range(6):
+        env.setup_row(
+            created=et(1, 10, minute * 5),
+            closed=et(1, 10, minute * 5 + 2),
+            status="closed_stop",
+            template="wall_bounce" if minute % 2 else "failed_break",
+            direction="short" if minute % 2 else "long",
+        )
+    produced: list[SetupCandidate] = [candidate(Direction.LONG)]
+    monkeypatch.setattr(setups_module, "detect_all", lambda history, params: list(produced))
+
+    engine = await env.restart(et(2, 9, 0))
+    assert engine._brake_alerted == {}  # noqa: SLF001
+    now = et(2, 9, 1)
+    await engine.on_minute(now, 7501.0, [bar_at(now, 7501.0)], cast(EngineRuntime, FakeRuntime()))
+    assert [alert["event"] for alert in brake_alerts(engine)] == ["weekly_brake"]
+
+    # Druhý restart téže seance: připomínka už odešla u setupu 9:01 → znovu ne
+    again = await env.restart(et(2, 9, 30))
+    produced[:] = [candidate(Direction.SHORT)]
+    now = et(2, 9, 31)
+    await again.on_minute(now, 7501.0, [bar_at(now, 7501.0)], cast(EngineRuntime, FakeRuntime()))
+    assert any(r["direction"] == "short" for r in env.repository.list_for("ES"))
+    assert brake_alerts(again) == []
+
+
+async def test_brzda_od_druheho_symbolu_po_posledni_udalosti_se_ohlasi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Denní brzdu dokončil stop NQ až po poslední události ES → ES ji ještě
+    neohlásilo a po restartu ji ohlásí u prvního setupu; ohlášená brzda NQ
+    (vlastní engine NQ) se do ES nepřenáší."""
+    env = Env(tmp_path)
+    env.setup_row(created=et(2, 9, 0), closed=et(2, 9, 10), status="closed_stop")
+    env.setup_row(
+        created=et(2, 9, 20), closed=et(2, 9, 30), status="closed_stop", template="wall_bounce"
+    )
+    env.setup_row(created=et(2, 9, 40), closed=et(2, 9, 50), status="closed_stop", symbol="NQ")
+    produced: list[SetupCandidate] = [candidate(Direction.SHORT)]
+    monkeypatch.setattr(setups_module, "detect_all", lambda history, params: list(produced))
+
+    engine = await env.restart(et(2, 10, 0))
+    assert engine._brake_alerted == {}  # noqa: SLF001
+    now = et(2, 10, 1)
+    await engine.on_minute(now, 7501.0, [bar_at(now, 7501.0)], cast(EngineRuntime, FakeRuntime()))
+    assert [alert["event"] for alert in brake_alerts(engine)] == ["daily_brake"]
+
+
+async def test_chyba_cteni_uzavrenych_setupu_brzdu_jen_ohlasi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Uzavřené setupy týdne nejdou přečíst → chyba v logu, deduplikace brzdy
+    začíná prázdná (nejvýš jedno upozornění navíc); cooldowny a série stopů
+    zůstanou navázané."""
+    env = Env(tmp_path)
+    for minute in (0, 10, 20):
+        env.setup_row(created=et(2, 13, minute), closed=et(2, 13, minute + 5), status="closed_stop")
+
+    def broken(since: dt.datetime, *, mechanics_version: int) -> list[object]:
+        raise OSError("PG nedostupná")
+
+    engine = env.engine()
+    monkeypatch.setattr(engine.repository, "realized_since", broken)
+    with caplog.at_level(logging.ERROR):
+        await engine.restore_session(et(2, 14, 0), EXPIRY, env.read_features)
+    assert "upozornění na brzdu se po startu může zopakovat" in caplog.text
+    assert engine._brake_alerted == {}  # noqa: SLF001
+    assert engine._direction_blocked("long", et(2, 14, 1)) is True  # noqa: SLF001
 
 
 async def test_vyhra_po_serii_stopu_blokaci_zrusi(tmp_path: Path) -> None:
