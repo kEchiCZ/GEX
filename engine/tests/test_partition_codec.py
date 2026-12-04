@@ -2,7 +2,8 @@
 
 Mění se jen kodek a kódování zápisu. Obsah partice (schéma, typy, pořadí
 řádků a bity hodnot) zůstává stejný a starší snappy partice ve stejném
-adresáři se čtou beze změny čtenářů.
+adresáři se čtou beze změny čtenářů. Float sloupcem je i prvek seznamu čísel
+(profil, pole, žebřík, forward; Rozhodnuto 4. 12. v #1094).
 """
 
 import datetime as dt
@@ -18,9 +19,14 @@ from gexlens_engine.config import Settings
 from gexlens_engine.storage import parquet_store
 from gexlens_engine.storage.parquet_store import (
     FEATURES_SCHEMA,
+    GEXFORWARD_SCHEMA,
+    GEXPROFILE_SCHEMA,
+    LADDER_SCHEMA,
     SNAPSHOT_SCHEMA,
     TASTY_TRADES_SCHEMA,
     FeatureRow,
+    GexProfileRow,
+    LadderRow,
     SnapshotRow,
     SnapshotWriter,
     TastyTradeRow,
@@ -40,15 +46,27 @@ SCHEMAS = {
 }
 
 
-def float_names(schema: pa.Schema) -> set[str]:
-    return {field.name for field in schema if pa.types.is_floating(field.type)}
+def float_paths(schema: pa.Schema) -> set[str]:
+    """Float sloupce Parquetu: float nejvyšší úrovně a prvek seznamu čísel (cesta listu)."""
+    paths = set()
+    for field in schema:
+        if pa.types.is_floating(field.type):
+            paths.add(field.name)
+        elif pa.types.is_list(field.type) and pa.types.is_floating(field.type.value_type):
+            paths.add(f"{field.name}.list.element")
+    return paths
+
+
+def assert_same_bits(left: pa.Array, right: pa.Array, name: str) -> None:
+    assert left.is_null().equals(right.is_null()), name
+    assert left.view(pa.int64()).equals(right.view(pa.int64())), name
 
 
 def assert_identical(actual: pa.Table, expected: pa.Table) -> None:
     """Schéma, počet a pořadí řádků a bitová shoda hodnot (NaN na stejném místě je shoda).
 
-    `Table.equals` bere NaN ≠ NaN a −0,0 = 0,0, takže float sloupce se porovnávají
-    jako 64bitové vzory se stejnou maskou null.
+    `Table.equals` bere NaN ≠ NaN a −0,0 = 0,0, takže float sloupce i prvky
+    seznamů čísel se porovnávají jako 64bitové vzory se stejnou maskou null.
     """
     assert actual.schema.equals(expected.schema)
     assert actual.num_rows == expected.num_rows
@@ -56,8 +74,11 @@ def assert_identical(actual: pa.Table, expected: pa.Table) -> None:
         left = actual.column(name).combine_chunks()
         right = expected.column(name).combine_chunks()
         if pa.types.is_floating(right.type):
+            assert_same_bits(left, right, name)
+        elif pa.types.is_list(right.type) and pa.types.is_floating(right.type.value_type):
             assert left.is_null().equals(right.is_null()), name
-            assert left.view(pa.int64()).equals(right.view(pa.int64())), name
+            assert left.value_lengths().equals(right.value_lengths()), name
+            assert_same_bits(left.flatten(), right.flatten(), name)
         else:
             assert left.equals(right), name
 
@@ -144,6 +165,49 @@ def trade_rows() -> list[TastyTradeRow]:
     ]
 
 
+def profile_rows() -> list[GexProfileRow]:
+    values = [value for value in SPECIAL if value is not None]
+    return [
+        GexProfileRow(
+            ts_min=dt.datetime(2026, 12, 3, 15, minute, tzinfo=dt.UTC),
+            grid_start=6700.0,
+            grid_step=0.25,
+            values=[*values, 1.23456789e9 * minute, -4.2e-7] if minute else [],
+        )
+        for minute in range(3)
+    ]
+
+
+def ladder_rows() -> list[LadderRow]:
+    return [
+        LadderRow(
+            ts_min=dt.datetime(2026, 12, 3, 15, minute, tzinfo=dt.UTC),
+            call_strikes=[6850.0, 6812.5],
+            call_shares=[0.4, 0.3333333333333333],
+            put_strikes=[6750.0] if minute else [],
+            put_shares=[-0.0] if minute else [],
+        )
+        for minute in range(2)
+    ]
+
+
+def forward_rows() -> list[dict[str, object]]:
+    computed = dt.datetime(2026, 12, 3, 14, 5, tzinfo=dt.UTC)
+    return [
+        {
+            "day": day,
+            "grid_start": 6700.0,
+            "grid_step": 0.25,
+            "values": [1.5e9, float("nan"), -0.0, 5e-324],
+            "dropped_expiries": ["20261204"] if index else [],
+            "dropped_share": float("nan") if index == 0 else 0.125,
+            "iv_fallback_share": 0.0,
+            "computed_ts": computed,
+        }
+        for index, day in enumerate(("2026-12-04", "2026-12-07"))
+    ]
+
+
 def write_snapshots(writer: SnapshotWriter) -> tuple[Path, list[dict[str, object]]]:
     path = Path()
     for minute in (1, 2):
@@ -164,25 +228,45 @@ def write_trades(writer: SnapshotWriter) -> tuple[Path, list[dict[str, object]]]
     return writer.write_tasty_trades("ES", DAY, rows), [asdict(row) for row in rows]
 
 
+def write_profile(writer: SnapshotWriter) -> tuple[Path, list[dict[str, object]]]:
+    rows = profile_rows()
+    path = writer.write_gexprofile("ES", EXPIRY, DAY, rows)
+    return path, [asdict(row) for row in rows]
+
+
+def write_ladder(writer: SnapshotWriter) -> tuple[Path, list[dict[str, object]]]:
+    rows = ladder_rows()
+    return writer.write_ladder("ES", EXPIRY, DAY, rows), [asdict(row) for row in rows]
+
+
+def write_forward(writer: SnapshotWriter) -> tuple[Path, list[dict[str, object]]]:
+    rows = forward_rows()
+    return writer.write_gexforward("ES", DAY, rows), rows
+
+
 Written = tuple[Path, list[dict[str, object]]]
 KINDS: dict[str, tuple[Callable[[SnapshotWriter], Written], pa.Schema]] = {
     "snapshots": (write_snapshots, SNAPSHOT_SCHEMA),
     "derived": (write_features, FEATURES_SCHEMA),
     "trades": (write_trades, TASTY_TRADES_SCHEMA),
+    "gexprofile": (write_profile, GEXPROFILE_SCHEMA),
+    "ladder": (write_ladder, LADDER_SCHEMA),
+    "gexforward": (write_forward, GEXFORWARD_SCHEMA),
 }
 
 
 @pytest.mark.parametrize("name", sorted(SCHEMAS))
 def test_volby_zapisu_podle_schematu(name: str) -> None:
-    """Float sloupce BSS bez slovníku, ostatní slovník, zstd úrovně 1 (dodatek ADR-0029)."""
+    """Float sloupce a prvky seznamů čísel BSS bez slovníku, ostatní slovník, zstd 1."""
     schema = SCHEMAS[name]
     options = partition_write_options(schema)
-    floats = float_names(schema)
+    lists = {field.name for field in schema if pa.types.is_list(field.type)}
+    scalars = {field.name for field in schema if field.name not in lists}
 
     assert options["compression"] == "zstd"
     assert options["compression_level"] == 1
-    assert set(options["use_byte_stream_split"]) == floats
-    assert set(options["use_dictionary"]) == set(schema.names) - floats
+    assert set(options["use_byte_stream_split"]) == float_paths(schema)
+    assert set(options["use_dictionary"]) == scalars - float_paths(schema)
 
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
@@ -199,10 +283,14 @@ def test_roundtrip_partice_bitove_shodny(kind: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
 def test_metadata_partice_zstd_a_bss_u_float_sloupcu(kind: str, tmp_path: Path) -> None:
-    """AC C1: kodek ZSTD u všech sloupců, BYTE_STREAM_SPLIT právě u float sloupců."""
+    """AC C1: kodek ZSTD u všech sloupců, BYTE_STREAM_SPLIT právě u float sloupců.
+
+    U seznamu čísel je float sloupcem Parquetu prvek (`values.list.element`).
+    Seznam řetězců (`dropped_expiries`) zůstává bez BSS i slovníku.
+    """
     write, schema = KINDS[kind]
     path, _ = write(SnapshotWriter(Settings(data_dir=tmp_path)))
-    floats = float_names(schema)
+    floats = float_paths(schema)
 
     meta = pq.ParquetFile(path).metadata
     assert meta.num_columns == len(schema)
@@ -212,7 +300,7 @@ def test_metadata_partice_zstd_a_bss_u_float_sloupcu(kind: str, tmp_path: Path) 
             assert column.compression == "ZSTD", column.path_in_schema
             split = "BYTE_STREAM_SPLIT" in column.encodings
             assert split == (column.path_in_schema in floats), column.path_in_schema
-            if column.path_in_schema in floats:
+            if column.path_in_schema in floats or column.path_in_schema.endswith(".list.element"):
                 assert "RLE_DICTIONARY" not in column.encodings, column.path_in_schema
 
 

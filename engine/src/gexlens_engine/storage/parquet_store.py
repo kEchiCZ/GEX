@@ -69,17 +69,27 @@ PARTITION_COMPRESSION_LEVEL = 1
 def partition_write_options(schema: pa.Schema) -> dict[str, Any]:
     """Volby `pq.write_table` pro partici daného schématu (dodatek ADR-0029, #1338 C1).
 
-    Float sloupce nejvyšší úrovně dostanou BYTE_STREAM_SPLIT bez slovníku, protože
-    v pyarrow má slovník před BSS přednost. Slovník mají jen ostatní sloupce
-    nejvyšší úrovně. Seznamové sloupce (profil, pole, žebřík) tak jdou bez
-    slovníku: jména v `use_dictionary` se porovnávají s cestou listu
-    (`profile.list.element`). Pravidlo je totožné se změřenou variantou
-    `zstd1-bssall` (`scripts/measure_parquet_compression.py`). Výběr je podle
+    BYTE_STREAM_SPLIT bez slovníku dostanou všechny float sloupce, protože v pyarrow
+    má slovník před BSS přednost. U seznamu čísel (profil, pole, žebřík, forward)
+    je float sloupcem Parquetu prvek seznamu s cestou `<jméno>.list.element`.
+    Pyarrow porovnává jména v obou volbách s touto cestou listu, ne se jménem
+    sloupce. Slovník mají ostatní sloupce nejvyšší úrovně. Seznam řetězců
+    (`dropped_expiries`) zůstává bez slovníku i BSS jako ve změřené variantě.
+    Pravidlo je změřená varianta `zstd1-bssall` (`scripts/measure_parquet_compression.py`)
+    rozšířená o prvky seznamů (Rozhodnuto 4. 12. v #1094). Výběr je podle
     schématu, ne podle dat, takže zápis nic nepočítá. Starší snappy partice ve
     stejném adresáři se čtou beze změny čtenářů.
     """
-    floats = [field.name for field in schema if pa.types.is_floating(field.type)]
-    others = [field.name for field in schema if not pa.types.is_floating(field.type)]
+    floats: list[str] = []
+    others: list[str] = []
+    for field in schema:
+        if pa.types.is_floating(field.type):
+            floats.append(field.name)
+        elif pa.types.is_list(field.type):
+            if pa.types.is_floating(field.type.value_type):
+                floats.append(f"{field.name}.list.element")
+        else:
+            others.append(field.name)
     return {
         "compression": PARTITION_COMPRESSION,
         "compression_level": PARTITION_COMPRESSION_LEVEL,
