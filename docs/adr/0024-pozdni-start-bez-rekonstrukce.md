@@ -199,21 +199,25 @@ UTC partice), takže setupy, stopy ani minuty jiné seance se nenačtou: víkend
 a nedělní otevření v 17:00 CT začíná prázdné. Čtení jde přes `asyncio.to_thread` jednou na
 pipeline, minutový cyklus na něj nečeká. Celá seance ES (1 317 minut, dvě partice) se na
 hostiteli přečte za 24 ms; první čtení procesu trvá ~0,9 s, protože se načítá výpočetní jádro
-pyarrow.
+pyarrow. Dobu čtení v kontejneru (bind mount) uvádí log navázání historie. Dotazy do PG
+(setupy seance, uzavřené setupy týdne) trvají nad 2 588 řádky 1–3 ms.
 
 * **Historie detektorů** (až `HISTORY_MINUTES` = 400 minut) se bere z feature logu
   `derived/<symbol>/features/<UTC den>.parquet` téže seance a aktivní expirace
   (`read_session_features`, `history_from_features`). Řádek feature logu je týž
   `MinuteInputs`, nad kterým detektor počítal živě, takže lookbacky (ATR, EMA T7, tok
   kontra-režimu, stabilita pinu, spring) ani prahy se nemění. Golden testy jsou beze změny.
-  První živá minuta po startu tak vidí celou historii seance a detektor s lookbackem do délky
-  historie vyhodnotí hned, ne až po zaplnění lookbacku (ATR 15 minut, tok kontra-režimu 31,
-  spring 91). Detekce dál běží jen nad
-  minutou s barem (ADR-0004, #1346).
+  První živá minuta po startu tak vidí celou historii seance. Podmínky bez CumΔ (průraz
+  a reclaim T2, ATR, EMA T7, stabilita pinu, objem opcí T3) vyhodnotí hned, ne až po zaplnění
+  lookbacku. Detekce dál běží jen nad minutou s barem (ADR-0004, #1346).
 * **Díra zůstává dírou.** Minuty mezi posledním řádkem feature logu a startem se
-  nedokreslují. Lookbacky jsou poziční přes řádky jako po živé díře a CumΔ přes díru nic
-  nepotvrdí: první živá minuta po díře nese `cum_gap_before` (ADR-0057). Feature log se zapisuje
-  upsertem podle času, takže restart v téže minutě řádek v logu i v historii nahradí.
+  nedokreslují; lookbacky jsou poziční přes řádky jako po živé díře. **CumΔ přes restart nic
+  nepotvrdí:** první živá minuta po navázání nese `cum_gap_before` (ADR-0057) vždy, i když
+  žádná minuta nevypadla, protože tisky okna restartu v CumΔ nejsou (dodatek 2026-11-19).
+  Podmínky nad CumΔ (divergence T1 10 minut, momentum T6 30, konfluence kontra-režimu 30)
+  proto po startu čekají, až jejich okno restart přejde, stejně jako po živé díře. Feature
+  log se zapisuje upsertem podle času, takže restart v téže minutě řádek v logu i v historii
+  nahradí.
 * **Roll:** nová expirace nemá v seanci řádky feature logu, a proto historie po rollu začíná
   prázdná jako dosud. Stav z tabulky setups (níže) se přes roll přenese, protože patří
   symbolu, ne expiraci.
@@ -232,8 +236,10 @@ pyarrow.
   stejně jako bez restartu. Zamítnuto „platila před startem = ohlášená“: spolklo by denní
   připomínku týdenní brzdy.
 * **Otevřené setupy** se z DB obnovovaly už dřív (#1320). Nově nesou i `tradeable`
-  a `counter_regime` z kontextu, takže jejich uzavření po restartu spustí kontrolu brzd
-  a cooldown po stopu kontra-režimu jako v živém běhu.
+  a kontra-režim, takže jejich uzavření po restartu spustí kontrolu brzd a cooldown po stopu
+  kontra-režimu jako v živém běhu. Kontra-režim se určí jako při vzniku
+  (`is_counter_regime` nad `gex_regime` kontextu), pro každou šablonu; klíč `counter_regime`
+  nesou jen T1 a T2.
 * **Chyba čtení** feature logu, setupů seance nebo uzavřených setupů týdne se ohlásí do logu
   (ERROR s tracebackem) a dotčená část začne prázdná jako před #1943. Start pipeline se tím
   nezastaví a nevzniknou tiché nuly.

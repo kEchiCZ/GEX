@@ -13,6 +13,7 @@ Selhání čehokoli tady nesmí shodit sběr dat — volající balí do try/exc
 import asyncio
 import datetime as dt
 import logging
+import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -193,7 +194,8 @@ class _OpenSetup:
     waiting_gap: tuple[dt.datetime, dt.datetime] | None = None
     blocked_since: dt.datetime | None = None
     # Kontra-režimový setup (#252 C): stop spouští delší cooldown šablony.
-    # Setup načtený z DB po restartu ho má z kontextu (`counter_regime`, #1943)
+    # Setup načtený z DB po restartu ho má z `gex_regime` kontextu, stejně jako
+    # při vzniku (`is_counter_regime`, #1943)
     counter: bool = False
     # Obchodovatelný podle risk pravidel (#1185) — po uzavření se zkontrolují
     # brzdy; po restartu z kontextu (#1943)
@@ -374,6 +376,7 @@ class SetupEngine:
         """
         start, end = session_bounds(trading_session_date(now))
         if read_features is not None:
+            started = time.perf_counter()
             try:
                 rows = await asyncio.to_thread(read_features, expiry, start, end)
             except Exception:
@@ -389,14 +392,19 @@ class SetupEngine:
                 )
                 self._history.extend(restored)
                 if restored:
+                    # Mezi poslední navázanou a první živou minutou chybí tisky okna
+                    # restartu (ADR-0024 dodatek 2026-11-19), i když žádná minuta
+                    # nevypadla: CumΔ přes restart nic nepotvrdí (ADR-0057)
+                    self._cum_gap_pending = True
                     logger.info(
                         "Setupy %s %s: historie detektorů navázána z feature logu seance "
-                        "(%d minut, %s–%s UTC, #1943)",
+                        "(%d minut, %s–%s UTC, čtení %.0f ms, #1943)",
                         self.symbol,
                         expiry,
                         len(restored),
                         f"{restored[0].ts:%H:%M}",
                         f"{restored[-1].ts:%H:%M}",
+                        (time.perf_counter() - started) * 1000,
                     )
         try:
             setups = await asyncio.to_thread(self.repository.session_rows, self.symbol, start)

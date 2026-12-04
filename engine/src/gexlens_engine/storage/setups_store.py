@@ -41,10 +41,12 @@ from gexlens_engine.compute.setup_summary import SetupFact, fact_from_record
 from gexlens_engine.compute.setups import (
     EXCLUDED_KEY,
     SETUP_MECHANICS_VERSION,
+    Direction,
     born_after_settle,
     context_trading_class,
     counts_in_stats,
     excluded_reason,
+    is_counter_regime,
 )
 from gexlens_engine.compute.setupstats import ClosedSetup
 
@@ -77,6 +79,18 @@ def row_in_stats(
 def _context_flag(context: object, key: str) -> bool:
     """Příznak z kontextu setupu; chybějící klíč (starší řádek) nebo jiný typ = False."""
     return isinstance(context, dict) and context.get(key) is True
+
+
+def _counter_regime(direction: str, context: object) -> bool:
+    """Kontra-režim setupu tak, jak ho živý engine určil při vzniku (#252 C, #1943):
+    `is_counter_regime` nad `gex_regime` kontextu, pro každou šablonu. Klíč
+    `counter_regime` nesou jen T1 a T2, stop kontra pinu nebo springu by ho neměl."""
+    regime = context.get("gex_regime") if isinstance(context, dict) else None
+    try:
+        side = Direction(direction)
+    except ValueError:
+        return False
+    return is_counter_regime(side, regime if isinstance(regime, str) else None)
 
 
 def entry_bar_ts(context: object) -> dt.datetime | None:
@@ -458,7 +472,7 @@ class SetupsRepository:
                 gate_overridden=_context_flag(row.context, "gate_overridden"),
                 trading_class=context_trading_class(row.context),
                 tradeable=_context_flag(row.context, "tradeable"),
-                counter=_context_flag(row.context, "counter_regime"),
+                counter=_counter_regime(str(row.direction), row.context),
             )
             for row in rows
         ]
@@ -495,7 +509,7 @@ class SetupsRepository:
                 status=str(row.status),
                 created_ts=_naive_utc(row.created_ts),
                 closed_ts=_naive_utc(row.closed_ts) if row.closed_ts is not None else None,
-                counter=_context_flag(row.context, "counter_regime"),
+                counter=_counter_regime(str(row.direction), row.context),
                 tradeable=_context_flag(row.context, "tradeable"),
                 gate_overridden=_context_flag(row.context, "gate_overridden"),
             )

@@ -383,11 +383,16 @@ z feature logu a tabulky setups téže seance (podrobně ADR-0024, dodatek 2026-
 - cooldown po stopu kontra-režimu: věta dodatku #252 C „po restartu se žebřík hlídá od prvního
   nového setupu“ **už neplatí**, 45min cooldown drží i přes restart;
 - ohlášené brzdy (#1185) podle událostí symbolu v seanci;
-- `tradeable` a `counter_regime` obnovených otevřených setupů.
+- `tradeable` a kontra-režim obnovených otevřených setupů. Kontra-režim se po restartu určí
+  jako při vzniku, `is_counter_regime` nad `gex_regime` kontextu, pro každou šablonu (klíč
+  `counter_regime` nesou jen T1 a T2).
 
-Konfluence B (#252) po restartu uprostřed seance vidí navázanou historii, takže kontra setup
-může vzniknout v první minutě. Pravidlo „krátká historie = kontra setup nevzniká“ platí dál po
-otevření seance a po rollu, kdy historie začíná prázdná.
+Konfluence B (#252) potřebuje 30 minut CumΔ bez mezery a restart je mezera CumΔ (tisky okna
+restartu chybí). Kontra setup T1 a T2 proto po restartu vznikne nejdřív za
+`counter_flow_lookback` minut, stejně jako po živé díře. Průraz a reclaim po směru režimu
+vidí navázanou historii a vyhodnotí hned. Prázdná historie zůstává po rollu (nová expirace)
+a po startu, kdy aktivní expirace v seanci ještě nemá minuty feature logu; tam platí
+„krátká historie = kontra setup nevzniká“ beze změny.
 
 **`SETUP_MECHANICS_VERSION` se nezvedá.** Detekce, prahy ani vyhodnocení se nemění. Restart
 uprostřed seance se jen přestane lišit od běhu bez restartu: setupy, které dřív po restartu

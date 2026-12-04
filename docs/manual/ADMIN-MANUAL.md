@@ -509,10 +509,13 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
   postavil obálku znovu kolem spotu a levels skočily bez tržní příčiny (3. 12. ES total_gex 0DTE +61 → −340, put wall 7250 → 7175).
 - **stav detektoru setupů** (#1943), jednou při založení pipeline mimo minutový cyklus:
   - historii detektorů (až 400 minut) z feature logu `derived/<symbol>/features` aktivní
-    expirace; první živá minuta vidí celou historii seance, takže detektory nemlčí, než se
-    zaplní lookback (spring 91 minut). Log INFO „Setupy ES 20261218: historie detektorů
-    navázána z feature logu seance (128 minut, 18:00–20:07 UTC, #1943)“. Po rollu začíná
-    historie prázdná, nová expirace v seanci řádky nemá;
+    expirace. První živá minuta vidí celou historii seance, takže podmínky bez CumΔ (průraz
+    a reclaim, ATR, EMA, pin) nečekají na zaplnění lookbacku. Podmínky nad CumΔ (divergence
+    T1, momentum T6, konfluence kontra-režimu) čekají, až jejich okno přejde restart: tisky
+    okna restartu chybí, takže první živá minuta nese mezeru CumΔ (ADR-0057). Log INFO
+    „Setupy ES 20261218: historie detektorů navázána z feature logu seance (128 minut,
+    18:00–20:07 UTC, čtení 31 ms, #1943)“. Po rollu začíná historie prázdná, nová expirace
+    v seanci řádky nemá;
   - z PG `setups` cooldown šablon, 45min cooldown po stopu kontra-režimu (#252 C), sérii stopů
     a 90min blokaci směru (#302). Přenáší se i přes roll. Log INFO „Setupy ES: stav seance
     navázán ze setupů (#1943) — cooldown šablon failed_break 20:00, série stopů long 3,
@@ -522,8 +525,9 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
     obchodovatelného setupu (Rozhodnuto 4. 12. B v #1094). Jinak se ohlásí u první takové
     události po startu, stejně jako bez restartu. Log INFO „upozornění na brzdu daily_brake
     v seanci už odešlo — znovu se nepošle“;
-  - obnovené otevřené setupy nesou `tradeable` a `counter_regime`, takže jejich uzavření
-    spustí kontrolu brzd a cooldown po stopu jako v živém běhu.
+  - obnovené otevřené setupy nesou `tradeable` a kontra-režim (z `gex_regime` kontextu
+    jako při vzniku), takže jejich uzavření spustí kontrolu brzd a cooldown po stopu jako
+    v živém běhu.
 
   Chyba čtení feature logu nebo PG se ohlásí jako ERROR s tracebackem („…nejde přečíst —
   historie detektorů začíná prázdná“, „…cooldowny, série stopů a blokace směru začínají

@@ -9,6 +9,7 @@ checkpoint (dodatek ADR-0024 2026-12-03).
 import datetime as dt
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo
@@ -197,11 +198,25 @@ async def test_restart_v_1510_et_navaze_historii_seance_dira_zustava(
     assert average_true_range(history, SetupParams().atr_lookback) is not None
 
 
-async def test_restart_vytvori_setup_hned_v_prvni_minute(tmp_path: Path) -> None:
-    """Kontra-režimový reclaim (#252 B) potřebuje 30 minut CumΔ: navázaná historie
-    ho pustí v první minutě po startu, prázdná (stav před #1943) ne."""
+@pytest.mark.parametrize(
+    ("flip", "expected"),
+    [
+        # Bez flipu je režim z kladného TotalGEX pozitivní, long po směru
+        (None, [("failed_break", "long")]),
+        # Close pod flipem = negativní gamma, long je kontra (#252 B) a čeká na
+        # 30 min CumΔ bez mezery — restart mezera je, takže v první minutě nic
+        (7515.0, []),
+    ],
+)
+async def test_restart_vytvori_setup_hned_v_prvni_minute(
+    tmp_path: Path, flip: float | None, expected: list[tuple[str, str]]
+) -> None:
+    """Reclaim T2 stojí na průrazu z minulých minut: navázaná historie ho pustí
+    v první minutě po startu, prázdná (stav před #1943) ne. Podmínka nad CumΔ
+    přes restart nic nepotvrdí (`cum_gap_before`, ADR-0057)."""
     env = Env(tmp_path)
     fake = FakeRuntime()
+    fake.last_levels = replace(fake.last_levels, flip=flip)
     runtime = cast(EngineRuntime, fake)
     first = et(2, 13, 0)
 
@@ -228,7 +243,7 @@ async def test_restart_vytvori_setup_hned_v_prvni_minute(tmp_path: Path) -> None
     warm = await env.restart(reclaim)
     await warm.on_minute(reclaim, 7501.0, [bar(reclaim, 7496, 7502, 7495, 7501)], runtime)
     active = env.repository.active_for("ES")
-    assert [(item.template, item.direction) for item in active] == [("failed_break", "long")]
+    assert [(item.template, item.direction) for item in active] == expected
 
 
 def _feature(ts: dt.datetime, *, expiry: str = EXPIRY, cum: float | None = 1.0) -> FeatureRow:
@@ -503,8 +518,20 @@ async def test_vyhra_po_serii_stopu_blokaci_zrusi(tmp_path: Path) -> None:
     assert engine._direction_stops == {}  # noqa: SLF001
 
 
+@pytest.mark.parametrize(
+    ("template", "context"),
+    [
+        # T2 nese klíč `counter_regime` i režim, jako živý řádek
+        (SetupTemplate.FAILED_BREAK, {"counter_regime": True, "gex_regime": "negative"}),
+        # pin klíč nenese: kontra-režim se určí z `gex_regime` jako při vzniku
+        (SetupTemplate.MAX_PAIN_PIN, {"gex_regime": "negative"}),
+    ],
+)
 async def test_cooldown_po_stopu_kontra_rezimu_pres_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    template: SetupTemplate,
+    context: dict[str, object],
 ) -> None:
     """#252 C: stop kontra-režimového setupu drží 45 min cooldown kontra pokusů
     šablony i přes restart (dřív se žebřík hlídal až od prvního nového setupu)."""
@@ -513,9 +540,10 @@ async def test_cooldown_po_stopu_kontra_rezimu_pres_restart(
         created=et(2, 14, 0),
         closed=et(2, 14, 10),
         status="closed_stop",
-        context={"counter_regime": True},
+        template=template.value,
+        context=context,
     )
-    counter = candidate()
+    counter = SetupCandidate(template, Direction.LONG, 7501.0, 7515.0, 7493.0, 55, "kontra")
     counter.context["gex_regime"] = "negative"  # long v negativní gammě = kontra
     monkeypatch.setattr(setups_module, "detect_all", lambda history, params: [counter])
     runtime = cast(EngineRuntime, FakeRuntime())
@@ -540,7 +568,7 @@ async def test_obnoveny_otevreny_setup_nese_tradeable_a_kontra(tmp_path: Path) -
         created=et(2, 14, 0),
         closed=None,
         status="active",
-        context={"counter_regime": True, "entry_bar_ts": et(2, 13, 59).isoformat()},
+        context={"gex_regime": "negative", "entry_bar_ts": et(2, 13, 59).isoformat()},
     )
     engine = await env.restart(et(2, 14, 0))
     restored = engine._open  # noqa: SLF001
@@ -666,4 +694,6 @@ async def test_restart_v_teze_minute_radek_historie_nahradi(tmp_path: Path) -> N
     await engine.on_minute(now, 7505.0, [bar_at(now)], cast(EngineRuntime, fake))
     history = list(engine._history)  # noqa: SLF001
     assert [item.ts for item in history] == [first + dt.timedelta(minutes=i) for i in range(3)]
-    assert history[-1].cum_gap_before is False
+    # Tisky okna restartu chybí i bez vypadlé minuty → CumΔ přes restart je mezera
+    assert history[-1].cum_gap_before is True
+    assert history[-2].cum_gap_before is False
