@@ -517,7 +517,9 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
     18:00–20:07 UTC, čtení 31 ms, #1943)“. Po rollu začíná historie prázdná, nová expirace
     v seanci řádky nemá;
   - z PG `setups` cooldown šablon, 45min cooldown po stopu kontra-režimu (#252 C), sérii stopů
-    a 90min blokaci směru (#302). Přenáší se i přes roll. Log INFO „Setupy ES: stav seance
+    a 90min blokaci směru (#302), jen ze setupů aktivní expirace: roll v settle začíná od
+    nuly jako dosud a jako přehrání backtestu, restart v pauze naváže setupy nové expirace
+    z hodiny po rollu (Rozhodnuto 4. 12. A v #1094). Log INFO „Setupy ES: stav seance
     navázán ze setupů (#1943) — cooldown šablon failed_break 20:00, série stopů long 3,
     blokace směru long do 21:30“ (časy UTC);
   - ohlášené brzdy (#1185): denní nebo týdenní brzda se po startu znovu neohlásí, když ji

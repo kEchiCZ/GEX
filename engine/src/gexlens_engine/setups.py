@@ -367,9 +367,12 @@ class SetupEngine:
           aktivní expirace (`history_from_features`). Detekce běží dál jen nad
           živou minutou s barem (#1346), první po startu ale vidí celou historii.
         - Cooldown šablon, série stopů a blokace směru (#302) a cooldown po stopu
-          kontra-režimu (#252 C) z tabulky setups (`session_rows`).
-        - Deduplikace upozornění na brzdu (#1185) z událostí symbolu v seanci
-          (`_restore_brake_alerts`).
+          kontra-režimu (#252 C) z tabulky setups (`session_rows`), jen ze setupů
+          aktivní expirace (Rozhodnuto 4. 12. A v #1094): stav detektoru patří
+          pipeline expirace jako bez restartu a jako v přehrání backtestu, takže
+          roll v settle začíná od nuly a sérii nepřenese do další seance.
+        - Deduplikace upozornění na brzdu (#1185) ze všech událostí symbolu
+          v seanci (`_restore_brake_alerts`) — brzda patří seanci, ne expiraci.
 
         Chyba čtení feature logu nebo DB se ohlásí do logu a část začne prázdná,
         jako před #1943; start pipeline nezastaví.
@@ -415,7 +418,7 @@ class SetupEngine:
                 self.symbol,
             )
             return
-        self._restore_from_setups(setups, start, now)
+        self._restore_from_setups([item for item in setups if item.expiry == expiry], start, now)
         await self._restore_brake_alerts(setups, start, now)
 
     async def _restore_brake_alerts(
@@ -470,7 +473,8 @@ class SetupEngine:
     def _restore_from_setups(
         self, setups: Sequence[SessionSetup], start: dt.datetime, now: dt.datetime
     ) -> None:
-        """Cooldowny, série stopů a blokace směru ze setupů seance [start, now] (#1943).
+        """Cooldowny, série stopů a blokace směru ze setupů aktivní expirace
+        v seanci [start, now] (#1943).
 
         Uzavření se přehrají v časovém pořadí týmž `_track_direction_streak`
         jako v živém běhu (`_evaluate_open` zavírá také podle času baru)."""

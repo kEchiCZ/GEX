@@ -191,6 +191,9 @@ class SessionSetup:
     """Setup symbolu, který v seanci vznikl nebo se uzavřel — vstup navázání
     stavu `SetupEngine` po založení pipeline uprostřed seance (#1943)."""
 
+    #: Expirace pipeline, která setup vytvořila — stav detektoru se navazuje
+    #: jen z aktivní expirace (Rozhodnuto 4. 12. A v #1094), brzdy ze všech
+    expiry: str
     template: str
     direction: str
     status: str
@@ -483,10 +486,12 @@ class SetupsRepository:
         Z nich se při založení pipeline odvodí cooldown šablon, série stopů
         a blokace směru (#302), cooldown po stopu kontra-režimu (#252 C)
         a ohlášené brzdy — stav, který `SetupEngine` jinak drží jen v paměti.
+        Všechny expirace symbolu: výběr aktivní expirace dělá engine.
         Bez filtru statistik a verze mechaniky: živý engine počítá každý
         setup, který sám vytvořil nebo uzavřel."""
         stmt = (
             select(
+                setups_table.c.expiry,
                 setups_table.c.template,
                 setups_table.c.direction,
                 setups_table.c.status,
@@ -504,6 +509,7 @@ class SetupsRepository:
             rows = conn.execute(stmt).fetchall()
         return [
             SessionSetup(
+                expiry=str(row.expiry),
                 template=str(row.template),
                 direction=str(row.direction),
                 status=str(row.status),

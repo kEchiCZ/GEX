@@ -218,22 +218,31 @@ pyarrow. Dobu čtení v kontejneru (bind mount) uvádí log navázání historie
   proto po startu čekají, až jejich okno restart přejde, stejně jako po živé díře. Feature
   log se zapisuje upsertem podle času, takže restart v téže minutě řádek v logu i v historii
   nahradí.
-* **Roll:** nová expirace nemá v seanci řádky feature logu, a proto historie po rollu začíná
-  prázdná jako dosud. Stav z tabulky setups (níže) se přes roll přenese, protože patří
-  symbolu, ne expiraci.
+* **Stav detektoru patří expiraci, brzdy seanci** (Rozhodnuto 4. 12. A v #1094). Engine
+  bez restartu žije od rollu do rollu, takže historie, cooldowny, série stopů a blokace
+  směru patří pipeline expirace; přehrání v backtestu a walk-forwardu, ze kterého stojí brána
+  šablon a Knihovna, začíná každou expiraci od nuly. Navazuje se proto jen z minut a setupů
+  aktivní expirace. Roll v settle tak začíná stav detektoru od nuly jako dosud; nová expirace
+  nemá v seanci ani řádky feature logu. Restart v pauze Globexu (16:00–17:00 CT) naváže setupy
+  nové expirace z hodiny po rollu, které by engine bez restartu nesl i do další seance.
+  Zamítnuto navázat při rollu celou seanci: engine by sérii nesl do další seance a rozešel
+  se s přehráním (ES 1. 12.: série 5 stopů long při rollu by zablokovala long do 0:20
+  a 2:16 SEČ a long z 1:00, který v 1:04 trefil target, by nevznikl).
 * **Cooldown šablon, cooldown po stopu kontra-režimu (#252 C), série stopů a blokace směru
-  (#302)** se berou z PG `setups` (`SetupsRepository.session_rows`): poslední vznik podle
-  šablony a uzavření seance přehraná v pořadí `closed_ts` týmž `_track_direction_streak`
-  jako v živém běhu. Série se počítá od začátku seance. Živý engine bez restartu přenáší do
-  nové seance i stopy mezi rollem v settle a koncem seance (22:00–23:00 SEČ); restart po
-  otevření je zapomene. Okno je krátké a vědomě se nenavazuje.
+  (#302)** se berou z PG `setups` (`SetupsRepository.session_rows`, aktivní expirace):
+  poslední vznik podle šablony a uzavření seance přehraná v pořadí `closed_ts` týmž
+  `_track_direction_streak` jako v živém běhu. Série se počítá od začátku seance. Živý
+  engine bez restartu přenáší do nové seance i stopy mezi rollem v settle a koncem seance
+  (22:00–23:00 SEČ); restart po otevření je zapomene. Okno je krátké a vědomě se
+  nenavazuje.
 * **Deduplikace upozornění na brzdu (#1185)** (Rozhodnuto 4. 12. B v #1094): brzda se bere
-  jako ohlášená, jen když tento symbol měl v seanci před startem událost, která upozornění
-  spouští (vznik setupu nebo uzavření obchodovatelného setupu), a brzda v tu chvíli platila.
-  Stav v okamžiku události spočítá táž čistá funkce `brake_state` z uzavřených setupů týdne
-  s `closed_ts` do té chvíle. Týdenní brzda z dřívější seance nebo denní brzda, kterou
-  dokončil druhý symbol až po poslední události, se proto ohlásí u první události po startu,
-  stejně jako bez restartu. Zamítnuto „platila před startem = ohlášená“: spolklo by denní
+  jako ohlášená, jen když tento symbol (kterékoli expirace) měl v seanci před startem
+  událost, která upozornění spouští (vznik setupu nebo uzavření obchodovatelného setupu),
+  a brzda v tu chvíli platila. Stav v okamžiku události spočítá táž čistá funkce
+  `brake_state` z uzavřených setupů týdne s `closed_ts` do té chvíle. Roll proto brzdu
+  ohlášenou dřív v seanci znovu nepošle (dřív ji poslal). Týdenní brzda z dřívější seance
+  nebo denní brzda, kterou dokončil druhý symbol až po poslední události, se ohlásí u první
+  události po startu, stejně jako bez restartu. Zamítnuto „platila před startem = ohlášená“: spolklo by denní
   připomínku týdenní brzdy.
 * **Otevřené setupy** se z DB obnovovaly už dřív (#1320). Nově nesou i `tradeable`
   a kontra-režim, takže jejich uzavření po restartu spustí kontrolu brzd a cooldown po stopu

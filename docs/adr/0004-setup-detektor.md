@@ -379,7 +379,9 @@ z feature logu a tabulky setups téže seance (podrobně ADR-0024, dodatek 2026-
 
 - historie detektorů z feature logu aktivní expirace; díra mezi poslední minutou a startem
   zůstává dírou (`cum_gap_before`);
-- cooldown šablon, série stopů a blokace směru (dodatek #302);
+- cooldown šablon, série stopů a blokace směru (dodatek #302), jen ze setupů aktivní
+  expirace (Rozhodnuto 4. 12. A v #1094): roll v settle začíná od nuly jako dosud a jako
+  přehrání v `scripts/backtest_setups.py`;
 - cooldown po stopu kontra-režimu: věta dodatku #252 C „po restartu se žebřík hlídá od prvního
   nového setupu“ **už neplatí**, 45min cooldown drží i přes restart;
 - ohlášené brzdy (#1185) podle událostí symbolu v seanci;

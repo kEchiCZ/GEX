@@ -45,6 +45,8 @@ from gexlens_engine.storage.setups_store import SetupsRepository
 
 ET = ZoneInfo("America/New_York")
 EXPIRY = FakeRuntime().expiry
+#: Expirace pipeline po rollu v settle (Rozhodnuto 4. 12. A v #1094)
+NEXT_EXPIRY = "21000104"
 
 
 def et(day: int, hour: int, minute: int, *, month: int = 12) -> dt.datetime:
@@ -81,10 +83,12 @@ class Env:
         """Táž čtečka jako `create_pipeline` (`read_session_features`)."""
         return read_session_features(self.settings.derived_dir, "ES", expiry, start=start, end=end)
 
-    async def restart(self, now: dt.datetime, params: SetupParams | None = None) -> SetupEngine:
+    async def restart(
+        self, now: dt.datetime, params: SetupParams | None = None, *, expiry: str = EXPIRY
+    ) -> SetupEngine:
         """Nový proces: SetupEngine nad týmiž daty + navázání jako v `create_pipeline`."""
         engine = self.engine(params)
-        await engine.restore_session(now, EXPIRY, self.read_features)
+        await engine.restore_session(now, expiry, self.read_features)
         return engine
 
     def setup_row(
@@ -98,10 +102,11 @@ class Env:
         outcome_r: float = -1.0,
         context: dict[str, object] | None = None,
         symbol: str = "ES",
+        expiry: str = EXPIRY,
     ) -> int:
         setup_id = self.repository.create(
             symbol=symbol,
-            expiry=EXPIRY,
+            expiry=expiry,
             template=template,
             direction=direction,
             created_ts=created,
@@ -503,6 +508,60 @@ async def test_chyba_cteni_uzavrenych_setupu_brzdu_jen_ohlasi(
     assert "upozornění na brzdu se po startu může zopakovat" in caplog.text
     assert engine._brake_alerted == {}  # noqa: SLF001
     assert engine._direction_blocked("long", et(2, 14, 1)) is True  # noqa: SLF001
+
+
+async def test_roll_zacina_stav_detektoru_od_nuly_brzdu_nezopakuje(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rozhodnuto 4. 12. A (#1094): roll v settle (15:00 CT) zakládá pipeline nové
+    expirace a stav detektoru (cooldown, série stopů, blokace směru) začíná od nuly
+    jako bez restartu a jako přehrání backtestu; brzda patří seanci, takže ohlášená
+    denní brzda se po rollu znovu nepošle."""
+    env = Env(tmp_path)
+    for minute in (0, 10, 20):
+        env.setup_row(created=et(2, 15, minute), closed=et(2, 15, minute + 5), status="closed_stop")
+    produced: list[SetupCandidate] = [candidate(Direction.LONG)]
+    monkeypatch.setattr(setups_module, "detect_all", lambda history, params: list(produced))
+
+    engine = await env.restart(et(2, 16, 1), expiry=NEXT_EXPIRY)
+    assert engine._last_created == {}  # noqa: SLF001
+    assert engine._direction_stops == {}  # noqa: SLF001
+    assert engine._direction_blocked("long", et(2, 16, 2)) is False  # noqa: SLF001
+    fake = FakeRuntime()
+    fake.expiry = NEXT_EXPIRY
+    now = et(2, 16, 2)
+    await engine.on_minute(now, 7501.0, [bar_at(now, 7501.0)], cast(EngineRuntime, fake))
+    created = [r for r in env.repository.list_for("ES") if r["status"] == "active"]
+    assert [(r["expiry"], r["direction"]) for r in created] == [(NEXT_EXPIRY, "long")]
+    assert created[0]["context"]["trade_block"] == "daily_brake"
+    assert brake_alerts(engine) == []
+
+
+async def test_restart_v_pauze_navaze_setupy_nove_expirace(tmp_path: Path) -> None:
+    """Restart v pauze Globexu (17:30 ET) po rollu v 16:00 ET: navážou se stopy nové
+    expirace z 16:00–17:00 ET, které by engine bez restartu nesl i do další seance;
+    stopy staré expirace z dopoledne ne."""
+    env = Env(tmp_path)
+    for minute in (0, 10):
+        env.setup_row(
+            created=et(2, 10, minute),
+            closed=et(2, 10, minute + 5),
+            status="closed_stop",
+            direction="short",
+        )
+    for minute in (5, 20, 35):
+        env.setup_row(
+            created=et(2, 16, minute),
+            closed=et(2, 16, minute + 5),
+            status="closed_stop",
+            expiry=NEXT_EXPIRY,
+        )
+    engine = await env.restart(et(2, 17, 30), expiry=NEXT_EXPIRY)
+    assert engine._direction_stops == {"long": 3}  # noqa: SLF001
+    assert engine._last_created == {"failed_break": et(2, 16, 35)}  # noqa: SLF001
+    # Blokace do 16:40 + 90 min = 18:10 ET platí i v nové seanci (otevření 18:00 ET)
+    assert engine._direction_blocked("long", et(2, 18, 5)) is True  # noqa: SLF001
+    assert engine._direction_blocked("long", et(2, 18, 10)) is False  # noqa: SLF001
 
 
 async def test_vyhra_po_serii_stopu_blokaci_zrusi(tmp_path: Path) -> None:
