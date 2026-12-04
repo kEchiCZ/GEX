@@ -19,6 +19,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from gexlens_engine.storage import parquet_store
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "measure_parquet_compression.py"
 DAYS = ("2026-11-19", "2026-11-20")
 
@@ -100,6 +102,16 @@ def test_bssall_takes_every_float_column_by_schema(mod: Any) -> None:
         assert split == ["strike", "delta"]
         assert kwargs["use_byte_stream_split"] == ["strike", "delta"]
         assert kwargs["use_dictionary"] == ["ts_min", "right"]
+
+
+def test_engine_zapisuje_zmerenou_variantou_zstd1_bssall(mod: Any) -> None:
+    """#1338 C1: engine zapisuje přesně variantou zvolenou podle měření (dodatek ADR-0029)."""
+    schemas = [value for value in vars(parquet_store).values() if isinstance(value, pa.Schema)]
+    with_floats = [s for s in schemas if any(pa.types.is_floating(f.type) for f in s)]
+    assert with_floats
+    for schema in with_floats:
+        kwargs, _ = mod.write_kwargs("zstd1-bssall", schema.empty_table())
+        assert parquet_store.partition_write_options(schema) == kwargs
 
 
 @pytest.mark.parametrize("name", ["lz4", "snappy-bss", "snappy-bssall", "zstd", "zstd3-x"])
