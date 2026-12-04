@@ -86,11 +86,11 @@ const ENGINE_FIELDS: NumberField[] = [
   {
     key: 'disk_limit_gb',
     label: 'Disk limit (GB)',
-    // Default zrcadlí engine (ADR-0029: 5 → 20 GB, keep-forever režim)
-    fallback: 20,
+    // Default zrcadlí engine (ADR-0029: 5 → 20 GB, dodatek 2026-11-24: 40 GB, #1338 C1)
+    fallback: 40,
     min: 0.5,
     max: 1000,
-    help: 'Nad tímto obsazením složky s daty přijde alert. Není to tvrdý strop — data se dál zapisují, jen upozorní. Keep-forever režim (ADR-0029) roste ~6 GB/rok; alert je signál k revizi (komprese starých partic / větší disk), volné místo na disku hlídá zvlášť #773.',
+    help: 'Nad tímto obsazením složky s daty přijde alert. Není to tvrdý strop — data se dál zapisují, jen upozorní. Keep-forever režim (ADR-0029) roste ~3 GB měsíčně (po kompresi partic, #1338); alert je signál k revizi (větší disk / archiv mimo disk dat), volné místo na disku hlídá zvlášť #773.',
   },
 ]
 

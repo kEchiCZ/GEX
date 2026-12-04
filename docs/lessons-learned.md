@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-04 — pyarrow tiše ignoroval jména seznamových sloupců ve volbách kódování (#1338 C1).**
+  Měření komprese #1855 i dodatek ADR-0029 tvrdily, že sloupce mimo float „si slovník nechávají“.
+  Seznamové řady (profil, pole, žebřík, forward) ale neměly ani slovník, ani BYTE_STREAM_SPLIT.
+  `pq.write_table` porovnává jména v `use_dictionary` a `use_byte_stream_split` s cestou listu
+  Parquetu (`values.list.element`), ne se jménem sloupce, a nepasující jméno bez chyby přeskočí.
+  Odhalila to až kontrola `metadata.row_group(i).column(j).encodings` po zápisu.
+  → Volby kódování ověřovat v metadatech zapsaného souboru u každého `path_in_schema`, ne podle
+  předaných jmen; u seznamu jmenovat cestu listu (`<jméno>.list.element`).
 - **2026-12-03 — Python jako PID 1 v kontejneru SIGTERM ignoroval, `docker stop` ho vždy zabil SIGKILLem (#1849).**
   - **Symptom:** při návrhu `stop_grace_period: 120s` jsem tvrdil, že engine bez obsluhy SIGTERM skončí hned (výchozí akce). Nezávislý ověřovatel to vyvrátil: s delší lhůtou by `docker stop` před minutovou smyčkou, v prohlížení i po návratu pinem čekal 120 s.
   - **Příčina:** `docker/entrypoint.sh` končí `exec … python`, takže Python je PID 1 jmenného prostoru. Kernel procesu PID 1 nedoručí signál s výchozí akcí, dokud si na něj proces neinstaluje obsluhu (kromě SIGKILL a SIGSTOP). `/proc/1/status` enginu 3. 12.: `SigCgt` bez bitu SIGTERM. Engine tak při každém nasazení skončil až po 10 s SIGKILLem, uprostřed čehokoli.

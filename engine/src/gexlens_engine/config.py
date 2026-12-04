@@ -388,9 +388,10 @@ class Settings(BaseSettings):
     # nimi učí replayem. Objem ~6 GB/rok (změřeno: 491 MB za měsíc ES+NQ).
     # Retence pak maže jen dopočitatelné řady (ticks/). Vypnutelné jako u barů.
     keep_learning_data_forever: bool = True
-    # Keep-forever režim (ADR-0029) roste ~6 GB/rok — limit je alert na revizi
-    # (komprese starých partic / větší disk), skutečné volné místo hlídá #773.
-    disk_limit_gb: float = Field(default=20.0, gt=0)
+    # Keep-forever režim (ADR-0029) roste ~50 GB/rok před kompresí (dodatek
+    # 2026-11-24, #1855) — limit je alert na revizi (větší disk, archiv mimo D:),
+    # nikdy nemaže; skutečné volné místo hlídá #773. 20 → 40 GB s kompresí (#1338 C1).
+    disk_limit_gb: float = Field(default=40.0, gt=0)
     # Dohled nad volným místem (#773) — jen měření a alerty, úklid řeší #757.
     # Prahy na SKUTEČNÉM volném místě disku s datovým adresářem (bind mount
     # ukazuje čísla hostitele); velikost DB má vlastní práh, protože WSL disk

@@ -6,6 +6,9 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gexlens_engine.config import Settings
+from gexlens_engine.ibkr.underlying import Bar
+from gexlens_engine.storage.parquet_store import SnapshotWriter
 from gexlens_news.bars import BarsRepository
 
 
@@ -94,4 +97,28 @@ def test_recent_sessions_sklada_obchodni_seance_pres_partice(tmp_path: Path) -> 
     # count omezuje na poslední seance
     assert [s[0].ts for s in repo.recent_sessions("ES", dt.date(2026, 9, 2), count=1)] == [
         tuesday_session[0].ts
+    ]
+
+
+def test_load_range_cte_smiseny_adresar_snappy_a_zstd(tmp_path: Path) -> None:
+    """#1338 C1: partice barů enginu zstd + BSS vedle starší snappy se čtou beze změny čtenáře."""
+    data_dir = tmp_path / "data"
+    evening = dt.datetime(2026, 9, 1, 23, 0, tzinfo=dt.UTC)
+    morning = dt.datetime(2026, 9, 2, 14, 0, tzinfo=dt.UTC)
+    _write(data_dir, dt.date(2026, 9, 1), [(evening, 100.0)])  # pq.write_table = snappy
+    writer = SnapshotWriter(Settings(data_dir=data_dir))
+    zstd_path = writer.write_bars(
+        "ES", dt.date(2026, 9, 2), [Bar(ts=morning, open=1, high=2, low=0.5, close=1.5, volume=7.0)]
+    )
+    assert pq.ParquetFile(zstd_path).metadata.row_group(0).column(1).compression == "ZSTD"
+
+    bars = BarsRepository(data_dir).load_range(
+        "ES",
+        dt.datetime(2026, 9, 1, 22, 0, tzinfo=dt.UTC),
+        dt.datetime(2026, 9, 2, 15, 0, tzinfo=dt.UTC),
+    )
+
+    assert [(bar.ts, bar.close, bar.volume) for bar in bars] == [
+        (evening, 1.0, 100.0),
+        (morning, 1.5, 7.0),
     ]

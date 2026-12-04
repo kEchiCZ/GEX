@@ -58,6 +58,46 @@ def dedupe_last(
     return list(by_key.values()), len(rows) - len(by_key)
 
 
+#: Kodek partic enginu (dodatek ADR-0029, #1338 C1): zstd úrovně 1 spolu
+#: s BYTE_STREAM_SPLIT float sloupců zapisuje rychleji než dřívější snappy
+#: a partice jsou o ~25 % menší (měření #1855). Vyšší úroveň zápis zpomalí víc,
+#: než ušetří.
+PARTITION_COMPRESSION = "zstd"
+PARTITION_COMPRESSION_LEVEL = 1
+
+
+def partition_write_options(schema: pa.Schema) -> dict[str, Any]:
+    """Volby `pq.write_table` pro partici daného schématu (dodatek ADR-0029, #1338 C1).
+
+    BYTE_STREAM_SPLIT bez slovníku dostanou všechny float sloupce, protože v pyarrow
+    má slovník před BSS přednost. U seznamu čísel (profil, pole, žebřík, forward)
+    je float sloupcem Parquetu prvek seznamu s cestou `<jméno>.list.element`.
+    Pyarrow porovnává jména v obou volbách s touto cestou listu, ne se jménem
+    sloupce. Slovník mají ostatní sloupce nejvyšší úrovně. Seznam řetězců
+    (`dropped_expiries`) zůstává bez slovníku i BSS jako ve změřené variantě.
+    Pravidlo je změřená varianta `zstd1-bssall` (`scripts/measure_parquet_compression.py`)
+    rozšířená o prvky seznamů (Rozhodnuto 4. 12. v #1094). Výběr je podle
+    schématu, ne podle dat, takže zápis nic nepočítá. Starší snappy partice ve
+    stejném adresáři se čtou beze změny čtenářů.
+    """
+    floats: list[str] = []
+    others: list[str] = []
+    for field in schema:
+        if pa.types.is_floating(field.type):
+            floats.append(field.name)
+        elif pa.types.is_list(field.type):
+            if pa.types.is_floating(field.type.value_type):
+                floats.append(f"{field.name}.list.element")
+        else:
+            others.append(field.name)
+    return {
+        "compression": PARTITION_COMPRESSION,
+        "compression_level": PARTITION_COMPRESSION_LEVEL,
+        "use_dictionary": others,
+        "use_byte_stream_split": floats,
+    }
+
+
 # Schéma dle SPEC 5.1 — názvy sloupců záměrně přesně kopírují SPEC
 SNAPSHOT_SCHEMA = pa.schema(
     [
@@ -880,6 +920,8 @@ class _PartitionBuffer:
     def __init__(self, path: Path, schema: pa.Schema) -> None:
         self._path = path
         self._schema = schema
+        #: Volby zápisu podle schématu, spočítané jednou (#1338 C1)
+        self._write_options = partition_write_options(schema)
         self._table: pa.Table = schema.empty_table()
         #: Den partice a pořadí posledního použití — vstup evikce (#1247)
         self.day: dt.date | None = partition_day(path)
@@ -1057,7 +1099,7 @@ class _PartitionBuffer:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._cleanup_stale_tmp()
         tmp_path = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
-        pq.write_table(self._table, tmp_path)
+        pq.write_table(self._table, tmp_path, **self._write_options)
         os.replace(tmp_path, self._path)  # atomické zveřejnění — nikdy částečný soubor
         return self._path
 

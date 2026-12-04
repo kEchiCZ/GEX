@@ -19,6 +19,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from gexlens_engine.storage import parquet_store
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "measure_parquet_compression.py"
 DAYS = ("2026-11-19", "2026-11-20")
 
@@ -100,6 +102,32 @@ def test_bssall_takes_every_float_column_by_schema(mod: Any) -> None:
         assert split == ["strike", "delta"]
         assert kwargs["use_byte_stream_split"] == ["strike", "delta"]
         assert kwargs["use_dictionary"] == ["ts_min", "right"]
+
+
+def test_engine_zapisuje_zmerenou_variantou_a_bss_prvku_seznamu(mod: Any) -> None:
+    """#1338 C1: engine = změřená varianta zstd1-bssall + BSS prvků seznamů čísel.
+
+    Rozšíření o prvky seznamů je Rozhodnuto 4. 12. v #1094. Jména seznamových
+    sloupců ve slovníku měřené varianty pyarrow nepoužije (porovnává cestu listu
+    `<jméno>.list.element`), takže slovník je v obou případech týž.
+    """
+    schemas = [value for value in vars(parquet_store).values() if isinstance(value, pa.Schema)]
+    with_floats = [s for s in schemas if any(pa.types.is_floating(f.type) for f in s)]
+    assert with_floats
+    for schema in with_floats:
+        measured, _ = mod.write_kwargs("zstd1-bssall", schema.empty_table())
+        engine = parquet_store.partition_write_options(schema)
+        lists = [f for f in schema if pa.types.is_list(f.type)]
+        float_leaves = {
+            f"{f.name}.list.element" for f in lists if pa.types.is_floating(f.type.value_type)
+        }
+        assert engine["compression"] == measured["compression"]
+        assert engine["compression_level"] == measured["compression_level"]
+        bss = set(engine["use_byte_stream_split"])
+        assert bss == set(measured["use_byte_stream_split"]) | float_leaves
+        assert set(engine["use_dictionary"]) == set(measured["use_dictionary"]) - {
+            f.name for f in lists
+        }
 
 
 @pytest.mark.parametrize("name", ["lz4", "snappy-bss", "snappy-bssall", "zstd", "zstd3-x"])

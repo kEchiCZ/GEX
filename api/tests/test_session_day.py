@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow.ipc
+import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 
@@ -143,6 +144,33 @@ def test_kontinuita_kumulativu_pres_hranici(client: TestClient) -> None:
     flow_payload = client.get(f"/flow/ES?date={MONDAY.isoformat()}").json()
     assert [row["cum_delta"] for row in flow_payload["flow"]] == [5.0, 8.0]
     assert [row["vol"] for row in flow_payload["vol"]] == [10.0, 40.0]
+
+
+def test_smiseny_adresar_snappy_a_zstd_api_vraci_totez(settings: Settings) -> None:
+    """#1338 C1: nedělní partice zapsané před nasazením (snappy), pondělní zstd + BSS.
+
+    Seance sešívá obě partice; `/replay` i `/flow` vrátí totéž jako nad čistě
+    zstd adresářem, bez změny čtenáře (`DataReader._read` = pandas).
+    """
+    replay_url = f"/replay/ES/20260720/{MONDAY.isoformat()}"
+    flow_url = f"/flow/ES?date={MONDAY.isoformat()}"
+    before = TestClient(create_app(settings))
+    replay, flow = before.get(replay_url).json(), before.get(flow_url).json()
+
+    sunday = list(settings.data_dir.rglob(f"{SUNDAY.isoformat()}.parquet"))
+    monday = list(settings.data_dir.rglob(f"{MONDAY.isoformat()}.parquet"))
+    assert len(sunday) == len(monday) == 3  # snapshots, flow, bars
+    for path in sunday:
+        pq.write_table(pq.read_table(path), path)  # výchozí pyarrow = snappy jako před C1
+
+    def codec(path: Path) -> str:
+        return str(pq.ParquetFile(path).metadata.row_group(0).column(0).compression)
+
+    assert {codec(path) for path in sunday} == {"SNAPPY"}
+    assert {codec(path) for path in monday} == {"ZSTD"}
+    after = TestClient(create_app(settings))
+    assert after.get(replay_url).json() == replay
+    assert after.get(flow_url).json() == flow
 
 
 def test_seance_jen_z_vecera_d_minus_1(settings: Settings) -> None:
