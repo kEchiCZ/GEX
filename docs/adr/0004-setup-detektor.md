@@ -371,3 +371,25 @@ stopem), ES 1049 (close baru o 52 min starší).
 - **`SETUP_MECHANICS_VERSION` se nezvedá** — detekce nad minutou s barem se
   nemění; setupy nad spotem jsou vadná data v5, ne jiná mechanika (zdůvodnění
   u konstanty v `compute/setups.py`).
+
+## Dodatek 2026-12-04: stav detektoru po restartu uprostřed seance (#1943)
+
+Stav, který `SetupEngine` drží jen v paměti, se při založení pipeline uprostřed seance naváže
+z feature logu a tabulky setups téže seance (podrobně ADR-0024, dodatek 2026-12-04):
+
+- historie detektorů z feature logu aktivní expirace; díra mezi poslední minutou a startem
+  zůstává dírou (`cum_gap_before`);
+- cooldown šablon, série stopů a blokace směru (dodatek #302);
+- cooldown po stopu kontra-režimu: věta dodatku #252 C „po restartu se žebřík hlídá od prvního
+  nového setupu“ **už neplatí**, 45min cooldown drží i přes restart;
+- ohlášené brzdy (#1185) podle událostí symbolu v seanci;
+- `tradeable` a `counter_regime` obnovených otevřených setupů.
+
+Konfluence B (#252) po restartu uprostřed seance vidí navázanou historii, takže kontra setup
+může vzniknout v první minutě. Pravidlo „krátká historie = kontra setup nevzniká“ platí dál po
+otevření seance a po rollu, kdy historie začíná prázdná.
+
+**`SETUP_MECHANICS_VERSION` se nezvedá.** Detekce, prahy ani vyhodnocení se nemění. Restart
+uprostřed seance se jen přestane lišit od běhu bez restartu: setupy, které dřív po restartu
+nevznikly kvůli prázdné historii, nebo naopak vznikly přes cooldown či blokaci, byly
+artefakt restartu, ne jiná mechanika.

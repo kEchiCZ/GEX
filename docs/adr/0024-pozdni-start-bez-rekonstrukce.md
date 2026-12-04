@@ -166,7 +166,7 @@ další start navazuje, jsou tak úplné.
 | Denní obálka striků, aktivní i sekundární expirace | pipeline (`band`, `next_band`) | `snapshots` poslední minuty s `levels` v seanci | **navazuje se od F17** (#1940) |
 | Živá upozornění plánu QQQ | PG `option_plans.live_alerts` | PG, přechody z celého dne | restart je neposílá znovu (F3b #1757) |
 | `catch_up` první minuty | runtime | z návrhu | první sweep po startu (bod 3) |
-| Historie detektorů setupů (až 400 min), cooldown šablon, série stopů, blokace směru, deduplikace brzdy | `SetupEngine` | `features`, PG `setups` | F17b #1943 |
+| Historie detektorů setupů (až 400 min), cooldown šablon, série stopů, blokace směru, deduplikace brzdy | `SetupEngine` | `features`, PG `setups` | **navazuje se od F17b** (#1943, dodatek 2026-12-04) |
 | Hystereze a okna tendence | `tendency.py` | PG `tendency`, `flow` | F17c #1944 |
 | Maximum objemu seance per kontrakt (3 instance) | `SessionVolumes` | `snapshots.volume` | F17c #1944 |
 | Vzorky stavu mapy | `mapstate.py` | `read_session_stats`, `features` | F17c #1944 |
@@ -189,3 +189,54 @@ obálky v Nastavení (pipeline se překlopí) obálku nenaváže, nová šíře 
 Body „Co se nenavazuje a proč“ dodatku 2026-11-19 platí dál: díra zůstává dírou, první
 minuta po startu nese `catch_up`, opční vrstva se nerekonstruuje a stav jiné seance se
 nenačte nikdy.
+
+## Dodatek 2026-12-04 (#1943): navázání stavu setupů
+
+Řádek inventury „Historie detektorů setupů …“ dodatku 2026-12-03 navazuje F17b. Při založení
+pipeline (start, pád, přepojení IBKR, roll v settle) zavolá `create_pipeline` před první
+minutou `SetupEngine.restore_session`. Okno je seance okamžiku startu (`session_bounds`, obě
+UTC partice), takže setupy, stopy ani minuty jiné seance se nenačtou: víkend nic nenese
+a nedělní otevření v 17:00 CT začíná prázdné. Čtení jde přes `asyncio.to_thread` jednou na
+pipeline, minutový cyklus na něj nečeká. Celá seance ES (1 317 minut, dvě partice) se na
+hostiteli přečte za 24 ms; první čtení procesu trvá ~0,9 s, protože se načítá výpočetní jádro
+pyarrow.
+
+* **Historie detektorů** (až `HISTORY_MINUTES` = 400 minut) se bere z feature logu
+  `derived/<symbol>/features/<UTC den>.parquet` téže seance a aktivní expirace
+  (`read_session_features`, `history_from_features`). Řádek feature logu je týž
+  `MinuteInputs`, nad kterým detektor počítal živě, takže lookbacky (ATR, EMA T7, tok
+  kontra-režimu, stabilita pinu, spring) ani prahy se nemění. Golden testy jsou beze změny.
+  První živá minuta po startu tak vidí celou historii seance a detektor s lookbackem do délky
+  historie vyhodnotí hned, ne až po zaplnění lookbacku (ATR 15 minut, tok kontra-režimu 31,
+  spring 91). Detekce dál běží jen nad
+  minutou s barem (ADR-0004, #1346).
+* **Díra zůstává dírou.** Minuty mezi posledním řádkem feature logu a startem se
+  nedokreslují. Lookbacky jsou poziční přes řádky jako po živé díře a CumΔ přes díru nic
+  nepotvrdí: první živá minuta po díře nese `cum_gap_before` (ADR-0057). Feature log se zapisuje
+  upsertem podle času, takže restart v téže minutě řádek v logu i v historii nahradí.
+* **Roll:** nová expirace nemá v seanci řádky feature logu, a proto historie po rollu začíná
+  prázdná jako dosud. Stav z tabulky setups (níže) se přes roll přenese, protože patří
+  symbolu, ne expiraci.
+* **Cooldown šablon, cooldown po stopu kontra-režimu (#252 C), série stopů a blokace směru
+  (#302)** se berou z PG `setups` (`SetupsRepository.session_rows`): poslední vznik podle
+  šablony a uzavření seance přehraná v pořadí `closed_ts` týmž `_track_direction_streak`
+  jako v živém běhu. Série se počítá od začátku seance. Živý engine bez restartu přenáší do
+  nové seance i stopy mezi rollem v settle a koncem seance (22:00–23:00 SEČ); restart po
+  otevření je zapomene. Okno je krátké a vědomě se nenavazuje.
+* **Deduplikace upozornění na brzdu (#1185)** (Rozhodnuto 4. 12. B v #1094): brzda se bere
+  jako ohlášená, jen když tento symbol měl v seanci před startem událost, která upozornění
+  spouští (vznik setupu nebo uzavření obchodovatelného setupu), a brzda v tu chvíli platila.
+  Stav v okamžiku události spočítá táž čistá funkce `brake_state` z uzavřených setupů týdne
+  s `closed_ts` do té chvíle. Týdenní brzda z dřívější seance nebo denní brzda, kterou
+  dokončil druhý symbol až po poslední události, se proto ohlásí u první události po startu,
+  stejně jako bez restartu. Zamítnuto „platila před startem = ohlášená“: spolklo by denní
+  připomínku týdenní brzdy.
+* **Otevřené setupy** se z DB obnovovaly už dřív (#1320). Nově nesou i `tradeable`
+  a `counter_regime` z kontextu, takže jejich uzavření po restartu spustí kontrolu brzd
+  a cooldown po stopu kontra-režimu jako v živém běhu.
+* **Chyba čtení** feature logu, setupů seance nebo uzavřených setupů týdne se ohlásí do logu
+  (ERROR s tracebackem) a dotčená část začne prázdná jako před #1943. Start pipeline se tím
+  nezastaví a nevzniknou tiché nuly.
+* **Mimo F17b:** první živá minuta po startu má toky opcí 0, protože maxima objemu seance
+  (`SessionVolumes`) se zakládají stejně jako po živé díře (#1774). Navazuje je F17c #1944
+  spolu s tendencí, stavem mapy a sondami T9.
