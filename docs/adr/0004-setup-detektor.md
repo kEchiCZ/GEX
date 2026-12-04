@@ -371,3 +371,32 @@ stopem), ES 1049 (close baru o 52 min starší).
 - **`SETUP_MECHANICS_VERSION` se nezvedá** — detekce nad minutou s barem se
   nemění; setupy nad spotem jsou vadná data v5, ne jiná mechanika (zdůvodnění
   u konstanty v `compute/setups.py`).
+
+## Dodatek 2026-12-04: stav detektoru po restartu uprostřed seance (#1943)
+
+Stav, který `SetupEngine` drží jen v paměti, se při založení pipeline uprostřed seance naváže
+z feature logu a tabulky setups téže seance (podrobně ADR-0024, dodatek 2026-12-04):
+
+- historie detektorů z feature logu aktivní expirace; díra mezi poslední minutou a startem
+  zůstává dírou (`cum_gap_before`);
+- cooldown šablon, série stopů a blokace směru (dodatek #302), jen ze setupů aktivní
+  expirace (Rozhodnuto 4. 12. A v #1094): roll v settle začíná od nuly jako dosud a jako
+  přehrání v `scripts/backtest_setups.py`;
+- cooldown po stopu kontra-režimu: věta dodatku #252 C „po restartu se žebřík hlídá od prvního
+  nového setupu“ **už neplatí**, 45min cooldown drží i přes restart;
+- ohlášené brzdy (#1185) podle událostí symbolu v seanci;
+- `tradeable` a kontra-režim obnovených otevřených setupů. Kontra-režim se po restartu určí
+  jako při vzniku, `is_counter_regime` nad `gex_regime` kontextu, pro každou šablonu (klíč
+  `counter_regime` nesou jen T1 a T2).
+
+Konfluence B (#252) potřebuje 30 minut CumΔ bez mezery a restart je mezera CumΔ (tisky okna
+restartu chybí). Kontra setup T1 a T2 proto po restartu vznikne nejdřív za
+`counter_flow_lookback` minut, stejně jako po živé díře. Průraz a reclaim po směru režimu
+vidí navázanou historii a vyhodnotí hned. Prázdná historie zůstává po rollu (nová expirace)
+a po startu, kdy aktivní expirace v seanci ještě nemá minuty feature logu; tam platí
+„krátká historie = kontra setup nevzniká“ beze změny.
+
+**`SETUP_MECHANICS_VERSION` se nezvedá.** Detekce, prahy ani vyhodnocení se nemění. Restart
+uprostřed seance se jen přestane lišit od běhu bez restartu: setupy, které dřív po restartu
+nevznikly kvůli prázdné historii, nebo naopak vznikly přes cooldown či blokaci, byly
+artefakt restartu, ne jiná mechanika.

@@ -471,7 +471,7 @@ vlastníka přepíše na `active` s epochou o 1 vyšší: s API z #1848 přes `P
 (viz výše), jinak celý soubor najednou přes dočasný soubor a `mv` jako uid 10001. Jinak
 engine na serveru po nasazení přestane sbírat a hrozí nečinnost instance Oracle.
 
-### Řádné zastavení a navázání denního stavu (#1849, dodatek ADR-0024 2026-12-03)
+### Řádné zastavení a navázání denního stavu (#1849, #1943, dodatky ADR-0024 2026-12-03 a 2026-12-04)
 
 **SIGTERM** (`docker stop`, nasazení, `docker compose up -d` se změnou služby) je řádné
 zastavení aktivního běhu:
@@ -507,13 +507,42 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
   se nemění. Změna šíře obálky v Nastavení (`strike_range_points`, pipeline se překlopí)
   obálku nenaváže: nová šíře platí hned kolem spotu jako dřív. Dřív restart uprostřed seance
   postavil obálku znovu kolem spotu a levels skočily bez tržní příčiny (3. 12. ES total_gex 0DTE +61 → −340, put wall 7250 → 7175).
+- **stav detektoru setupů** (#1943), jednou při založení pipeline mimo minutový cyklus:
+  - historii detektorů (až 400 minut) z feature logu `derived/<symbol>/features` aktivní
+    expirace. První živá minuta vidí celou historii seance, takže podmínky bez CumΔ (průraz
+    a reclaim, ATR, EMA, pin) nečekají na zaplnění lookbacku. Podmínky nad CumΔ (divergence
+    T1, momentum T6, konfluence kontra-režimu) čekají, až jejich okno přejde restart: tisky
+    okna restartu chybí, takže první živá minuta nese mezeru CumΔ (ADR-0057). Log INFO
+    „Setupy ES 20261218: historie detektorů navázána z feature logu seance (128 minut,
+    18:00–20:07 UTC, čtení 31 ms, #1943)“. Po rollu začíná historie prázdná, nová expirace
+    v seanci řádky nemá;
+  - z PG `setups` cooldown šablon, 45min cooldown po stopu kontra-režimu (#252 C), sérii stopů
+    a 90min blokaci směru (#302), jen ze setupů aktivní expirace: roll v settle začíná od
+    nuly jako dosud a jako přehrání backtestu, restart v pauze naváže setupy nové expirace
+    z hodiny po rollu (Rozhodnuto 4. 12. A v #1094). Log INFO „Setupy ES: stav seance
+    navázán ze setupů (#1943) — cooldown šablon failed_break 20:00, série stopů long 3,
+    blokace směru long do 21:30“ (časy UTC);
+  - ohlášené brzdy (#1185): denní nebo týdenní brzda se po startu znovu neohlásí, když ji
+    symbol v seanci už ohlásil, tedy když platila při vzniku jeho setupu nebo po uzavření jeho
+    obchodovatelného setupu (Rozhodnuto 4. 12. B v #1094). Jinak se ohlásí u první takové
+    události po startu, stejně jako bez restartu. Log INFO „upozornění na brzdu daily_brake
+    v seanci už odešlo — znovu se nepošle“;
+  - obnovené otevřené setupy nesou `tradeable` a kontra-režim (z `gex_regime` kontextu
+    jako při vzniku), takže jejich uzavření spustí kontrolu brzd a cooldown po stopu jako
+    v živém běhu.
+
+  Chyba čtení feature logu nebo PG se ohlásí jako ERROR s tracebackem („…nejde přečíst —
+  historie detektorů začíná prázdná“, „…cooldowny, série stopů a blokace směru začínají
+  prázdné“, „…upozornění na brzdu se po startu může zopakovat“). Dotčená část pak začne
+  prázdná jako před #1943 a pipeline běží dál.
 
 Díra zůstává dírou: minuty mezi poslední zapsanou a první novou se nedokreslují a první
 minuta po startu nese `catch_up` (popisek „od HH:MM“ v UI). Nenavazuje se deduplikace hranových
 alertů (po restartu nejvýš jeden alert navíc na druh) a rozpracovaný průchod OI archivu (start
-ho přečte znovu, zápis je idempotentní). Stav setupů navazuje F17b #1943, tendence, maximum
-objemu seance, stav mapy a sondy T9 F17c #1944; do té doby začínají po startu prázdné. Celá
-inventura je v dodatku ADR-0024 2026-12-03.
+ho přečte znovu, zápis je idempotentní). Tendenci, maximum objemu seance, stav mapy a sondy
+T9 navazuje F17c #1944; do té doby začínají po startu prázdné. Proto má první živá minuta po
+startu toky opcí 0, stejně jako minuta po živé díře (#1774). Celá inventura je v dodatcích
+ADR-0024 2026-12-03 a 2026-12-04.
 
 ### Provozní upozornění při zavřeném trhu (#1307)
 

@@ -26,6 +26,7 @@ from sqlalchemy import (
     func,
     insert,
     inspect,
+    or_,
     select,
     text,
     update,
@@ -40,10 +41,12 @@ from gexlens_engine.compute.setup_summary import SetupFact, fact_from_record
 from gexlens_engine.compute.setups import (
     EXCLUDED_KEY,
     SETUP_MECHANICS_VERSION,
+    Direction,
     born_after_settle,
     context_trading_class,
     counts_in_stats,
     excluded_reason,
+    is_counter_regime,
 )
 from gexlens_engine.compute.setupstats import ClosedSetup
 
@@ -71,6 +74,23 @@ def row_in_stats(
     kvartálního data (#1366).
     """
     return counts_in_stats(expiry, _naive_utc(created_ts), context, symbol)
+
+
+def _context_flag(context: object, key: str) -> bool:
+    """Příznak z kontextu setupu; chybějící klíč (starší řádek) nebo jiný typ = False."""
+    return isinstance(context, dict) and context.get(key) is True
+
+
+def _counter_regime(direction: str, context: object) -> bool:
+    """Kontra-režim setupu tak, jak ho živý engine určil při vzniku (#252 C, #1943):
+    `is_counter_regime` nad `gex_regime` kontextu, pro každou šablonu. Klíč
+    `counter_regime` nesou jen T1 a T2, stop kontra pinu nebo springu by ho neměl."""
+    regime = context.get("gex_regime") if isinstance(context, dict) else None
+    try:
+        side = Direction(direction)
+    except ValueError:
+        return False
+    return is_counter_regime(side, regime if isinstance(regime, str) else None)
 
 
 def entry_bar_ts(context: object) -> dt.datetime | None:
@@ -154,10 +174,35 @@ class StoredSetup:
     gate_overridden: bool = False
     #: `context.trading_class` řetězu (#1366); None = řádek před #1366
     trading_class: str | None = None
+    #: `context.tradeable` (#1185): uzavření obchodovatelného setupu po restartu
+    #: enginu zkontroluje brzdy jako v živém běhu (#1943)
+    tradeable: bool = False
+    #: `context.counter_regime` (#252 C): stop kontra-režimového setupu i po
+    #: restartu spustí delší cooldown šablony (#1943)
+    counter: bool = False
 
     def settle(self) -> dt.datetime | None:
         """Settle expirace setupu (#1331) s trading class řetězu (#1366)."""
         return expiry_settle(self.expiry, self.trading_class, self.symbol)
+
+
+@dataclass(frozen=True)
+class SessionSetup:
+    """Setup symbolu, který v seanci vznikl nebo se uzavřel — vstup navázání
+    stavu `SetupEngine` po založení pipeline uprostřed seance (#1943)."""
+
+    #: Expirace pipeline, která setup vytvořila — stav detektoru se navazuje
+    #: jen z aktivní expirace (Rozhodnuto 4. 12. A v #1094), brzdy ze všech
+    expiry: str
+    template: str
+    direction: str
+    status: str
+    created_ts: dt.datetime
+    #: None = setup je otevřený
+    closed_ts: dt.datetime | None
+    counter: bool
+    tradeable: bool
+    gate_overridden: bool
 
 
 class SetupsRepository:
@@ -427,9 +472,52 @@ class SetupsRepository:
                 reason=row.reason,
                 status=row.status,
                 entry_bar_ts=entry_bar_ts(row.context),
-                gate_overridden=isinstance(row.context, dict)
-                and row.context.get("gate_overridden") is True,
+                gate_overridden=_context_flag(row.context, "gate_overridden"),
                 trading_class=context_trading_class(row.context),
+                tradeable=_context_flag(row.context, "tradeable"),
+                counter=_counter_regime(str(row.direction), row.context),
+            )
+            for row in rows
+        ]
+
+    def session_rows(self, symbol: str, since: dt.datetime) -> list[SessionSetup]:
+        """Setupy symbolu vzniklé nebo uzavřené od `since` (začátek seance), podle id (#1943).
+
+        Z nich se při založení pipeline odvodí cooldown šablon, série stopů
+        a blokace směru (#302), cooldown po stopu kontra-režimu (#252 C)
+        a ohlášené brzdy — stav, který `SetupEngine` jinak drží jen v paměti.
+        Všechny expirace symbolu: výběr aktivní expirace dělá engine.
+        Bez filtru statistik a verze mechaniky: živý engine počítá každý
+        setup, který sám vytvořil nebo uzavřel."""
+        stmt = (
+            select(
+                setups_table.c.expiry,
+                setups_table.c.template,
+                setups_table.c.direction,
+                setups_table.c.status,
+                setups_table.c.created_ts,
+                setups_table.c.closed_ts,
+                setups_table.c.context,
+            )
+            .where(
+                setups_table.c.symbol == symbol,
+                or_(setups_table.c.created_ts >= since, setups_table.c.closed_ts >= since),
+            )
+            .order_by(setups_table.c.id.asc())
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).fetchall()
+        return [
+            SessionSetup(
+                expiry=str(row.expiry),
+                template=str(row.template),
+                direction=str(row.direction),
+                status=str(row.status),
+                created_ts=_naive_utc(row.created_ts),
+                closed_ts=_naive_utc(row.closed_ts) if row.closed_ts is not None else None,
+                counter=_counter_regime(str(row.direction), row.context),
+                tradeable=_context_flag(row.context, "tradeable"),
+                gate_overridden=_context_flag(row.context, "gate_overridden"),
             )
             for row in rows
         ]

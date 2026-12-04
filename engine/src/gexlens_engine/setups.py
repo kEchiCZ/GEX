@@ -13,6 +13,7 @@ Selhání čehokoli tady nesmí shodit sběr dat — volající balí do try/exc
 import asyncio
 import datetime as dt
 import logging
+import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -41,7 +42,7 @@ from gexlens_engine.compute.risk import (
     trial_usage,
     week_start,
 )
-from gexlens_engine.compute.settle import trading_session_date
+from gexlens_engine.compute.settle import session_bounds, trading_session_date
 from gexlens_engine.compute.setup_library import cell_evidence, gate_results
 from gexlens_engine.compute.setup_summary import contract_fee_usd
 from gexlens_engine.compute.setups import (
@@ -78,7 +79,7 @@ from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.runtime import EngineRuntime, PublisherLike
 from gexlens_engine.storage.oi_archive import ArchiveVersion, OIEodRepository
 from gexlens_engine.storage.parquet_store import FeatureRow, SnapshotWriter
-from gexlens_engine.storage.setups_store import SetupsRepository, StoredSetup
+from gexlens_engine.storage.setups_store import SessionSetup, SetupsRepository, StoredSetup
 
 logger = logging.getLogger(__name__)
 
@@ -95,11 +96,74 @@ BarReader = Callable[[dt.datetime, dt.datetime], Sequence[PathBar]]
 #: Žádost o doplnění minut [první, poslední] do partic (IBKR historical na
 #: pozadí); False = jiné doplnění ještě běží, žádost se zopakuje příští cyklus
 BarRequester = Callable[[dt.datetime, dt.datetime], bool]
+#: Feature log expirace v okně seance [start, end) seřazený podle času
+#: (`parquet_store.read_session_features`, #1943) — blokující čtení
+FeatureReader = Callable[[str, dt.datetime, dt.datetime], Sequence[FeatureRow]]
 
 
 def _utc(value: dt.datetime) -> dt.datetime:
     """Naivní čas z DB (sqlite) je UTC."""
     return value.replace(tzinfo=dt.UTC) if value.tzinfo is None else value
+
+
+def cum_gap_between(previous: dt.datetime, now: dt.datetime) -> bool:
+    """Rozdíl CumΔ mezi dvěma řádky historie není úplný (pod CumΔ z tisků, ADR-0057).
+
+    Reset CumΔ v 17:00 CT (#1581) nebo přeskočená minuta mezi řádky (W1, #1772:
+    minuta bez baru, vynechaný cyklus, restart enginu #1943) — okno přes ni
+    pokrývá jiný úsek, než o kterém podmínka mluví.
+    """
+    return trading_session_date(previous) != trading_session_date(now) or (
+        now - previous > dt.timedelta(minutes=1)
+    )
+
+
+def history_from_features(
+    rows: Sequence[FeatureRow], *, cumdelta_prints: bool
+) -> list[MinuteInputs]:
+    """Historie detektorů z feature logu téže seance a expirace (#1943).
+
+    Řádek feature logu je `MinuteInputs` minuty, který živý engine zapsal po
+    přidání do historie, takže se převezme beze změny. Mezeru CumΔ před řádkem
+    (`cum_gap_before`) feature log nenese; pod CumΔ z tisků ji určuje časová
+    díra mezi řádky (`cum_gap_between`) a ta pokrývá i minutu bez baru
+    s mezerou měření, kterou živý engine značí zvlášť (do historie se
+    nedostane, takže po ní vždy chybí minuta). První řádek ji nemá — mezera
+    před oknem podmínku neruší (`_cum_levels`). Díra mezi posledním řádkem
+    a startem zůstává dírou: první živý řádek ji dostane v `on_minute`.
+    """
+    history: list[MinuteInputs] = []
+    for row in rows:
+        previous = history[-1] if history else None
+        history.append(
+            MinuteInputs(
+                ts=row.ts,
+                open=row.open,
+                high=row.high,
+                low=row.low,
+                close=row.close,
+                flip=row.flip,
+                call_wall=row.call_wall,
+                put_wall=row.put_wall,
+                max_pain=row.max_pain,
+                cum_delta=row.cum_delta,
+                call_flow=row.call_flow,
+                put_flow=row.put_flow,
+                opt_vol=row.opt_vol,
+                minutes_to_expiry=row.minutes_to_expiry,
+                call_wall_dom=row.call_wall_dom,
+                put_wall_dom=row.put_wall_dom,
+                gex_regime=row.gex_regime,
+                gamma_edge_up=row.gamma_edge_up,
+                gamma_edge_dn=row.gamma_edge_dn,
+                cum_gap_before=(
+                    cumdelta_prints
+                    and previous is not None
+                    and cum_gap_between(previous.ts, row.ts)
+                ),
+            )
+        )
+    return history
 
 
 def setup_params_from_settings(settings: Settings) -> SetupParams:
@@ -130,10 +194,11 @@ class _OpenSetup:
     waiting_gap: tuple[dt.datetime, dt.datetime] | None = None
     blocked_since: dt.datetime | None = None
     # Kontra-režimový setup (#252 C): stop spouští delší cooldown šablony.
-    # Setupy načtené z DB po restartu flag nemají (kontext se nenačítá) — žebřík
-    # ztrát se po restartu hlídá až od prvního nově vzniklého setupu.
+    # Setup načtený z DB po restartu ho má z `gex_regime` kontextu, stejně jako
+    # při vzniku (`is_counter_regime`, #1943)
     counter: bool = False
-    # Obchodovatelný podle risk pravidel (#1185) — po uzavření se zkontrolují brzdy
+    # Obchodovatelný podle risk pravidel (#1185) — po uzavření se zkontrolují
+    # brzdy; po restartu z kontextu (#1943)
     tradeable: bool = False
     # Obchodovatelný jen díky zkoušce (#1323) — čerpá její rozpočet, i po
     # restartu (čte se z kontextu), ať se otevřený setup do čerpání započítá
@@ -274,6 +339,8 @@ class SetupEngine:
                 _OpenSetup(
                     stored=stored,
                     path=self._stored_path(stored),
+                    counter=stored.counter,
+                    tradeable=stored.tradeable,
                     gate_overridden=stored.gate_overridden,
                 )
             )
@@ -285,6 +352,167 @@ class SetupEngine:
         if stored.entry_bar_ts is None:
             return path_start(_utc(stored.created_ts))
         return PathState(last_ts=_utc(stored.entry_bar_ts), last_close=stored.entry)
+
+    async def restore_session(
+        self, now: dt.datetime, expiry: str, read_features: FeatureReader | None
+    ) -> None:
+        """Naváže denní stav detektoru při založení pipeline uprostřed seance (#1943).
+
+        Stav žije jen v paměti a pipeline vzniká znovu při startu, pádu,
+        přepojení IBKR i rollu v settle; dnešní partice a PG jsou checkpoint
+        (dodatek ADR-0024 2026-12-03). Okno je seance okamžiku `now`
+        (`session_bounds`, obě UTC partice), takže stav jiné seance se nenačte.
+
+        - Historie detektorů: posledních `HISTORY_MINUTES` minut feature logu
+          aktivní expirace (`history_from_features`). Detekce běží dál jen nad
+          živou minutou s barem (#1346), první po startu ale vidí celou historii.
+        - Cooldown šablon, série stopů a blokace směru (#302) a cooldown po stopu
+          kontra-režimu (#252 C) z tabulky setups (`session_rows`), jen ze setupů
+          aktivní expirace (Rozhodnuto 4. 12. A v #1094): stav detektoru patří
+          pipeline expirace jako bez restartu a jako v přehrání backtestu, takže
+          roll v settle začíná od nuly a sérii nepřenese do další seance.
+        - Deduplikace upozornění na brzdu (#1185) ze všech událostí symbolu
+          v seanci (`_restore_brake_alerts`) — brzda patří seanci, ne expiraci.
+
+        Chyba čtení feature logu nebo DB se ohlásí do logu a část začne prázdná,
+        jako před #1943; start pipeline nezastaví.
+        """
+        start, end = session_bounds(trading_session_date(now))
+        if read_features is not None:
+            started = time.perf_counter()
+            try:
+                rows = await asyncio.to_thread(read_features, expiry, start, end)
+            except Exception:
+                logger.exception(
+                    "Setupy %s %s: feature log seance nejde přečíst — historie detektorů "
+                    "začíná prázdná (#1943)",
+                    self.symbol,
+                    expiry,
+                )
+            else:
+                restored = history_from_features(
+                    rows[-HISTORY_MINUTES:], cumdelta_prints=self.cumdelta_prints
+                )
+                self._history.extend(restored)
+                if restored:
+                    # Mezi poslední navázanou a první živou minutou chybí tisky okna
+                    # restartu (ADR-0024 dodatek 2026-11-19), i když žádná minuta
+                    # nevypadla: CumΔ přes restart nic nepotvrdí (ADR-0057)
+                    self._cum_gap_pending = True
+                    logger.info(
+                        "Setupy %s %s: historie detektorů navázána z feature logu seance "
+                        "(%d minut, %s–%s UTC, čtení %.0f ms, #1943)",
+                        self.symbol,
+                        expiry,
+                        len(restored),
+                        f"{restored[0].ts:%H:%M}",
+                        f"{restored[-1].ts:%H:%M}",
+                        (time.perf_counter() - started) * 1000,
+                    )
+        try:
+            setups = await asyncio.to_thread(self.repository.session_rows, self.symbol, start)
+        except Exception:
+            logger.exception(
+                "Setupy %s: setupy seance nejde přečíst — cooldowny, série stopů a blokace "
+                "směru začínají prázdné (#1943)",
+                self.symbol,
+            )
+            return
+        self._restore_from_setups([item for item in setups if item.expiry == expiry], start, now)
+        await self._restore_brake_alerts(setups, start, now)
+
+    async def _restore_brake_alerts(
+        self, setups: Sequence[SessionSetup], start: dt.datetime, now: dt.datetime
+    ) -> None:
+        """Brzdy, které tento symbol v seanci už ohlásil (#1943, Rozhodnuto 4. 12. B v #1094).
+
+        Živý engine ohlásí denní nebo týdenní brzdu jednou za seanci, a to u vzniku
+        setupu a po uzavření obchodovatelného setupu (`_alert_brake`), když v tu
+        chvíli platí. Ohlášená je proto brzda, která platila v okamžiku některé
+        z těchto událostí symbolu před startem; stav v tom okamžiku spočítá týž
+        `brake_state` z uzavřených setupů týdne do té chvíle. Brzda bez takové
+        události (stop druhého symbolu, týdenní brzda z dřívější seance) se ohlásí
+        u první události po startu, stejně jako bez restartu."""
+        events = sorted(
+            {item.created_ts for item in setups if start <= item.created_ts <= now}
+            | {
+                item.closed_ts
+                for item in setups
+                if item.closed_ts is not None
+                and (item.tradeable or item.gate_overridden)
+                and start <= item.closed_ts <= now
+            }
+        )
+        if not events:
+            return
+        session_day = trading_session_date(now)
+        try:
+            realized = await asyncio.to_thread(
+                self.repository.realized_since,
+                week_start(session_day),
+                mechanics_version=SETUP_MECHANICS_VERSION,
+            )
+        except Exception:
+            logger.exception(
+                "Setupy %s: uzavřené setupy týdne nejde přečíst — upozornění na brzdu "
+                "se po startu může zopakovat (#1943)",
+                self.symbol,
+            )
+            return
+        for event in events:
+            state = self._brakes([row for row in realized if row.closed_ts <= event], "", event)
+            if state.block in ("daily_brake", "weekly_brake"):
+                self._brake_alerted[state.block] = session_day
+        if self._brake_alerted:
+            logger.info(
+                "Setupy %s: upozornění na brzdu %s v seanci už odešlo — znovu se nepošle (#1943)",
+                self.symbol,
+                ", ".join(sorted(self._brake_alerted)),
+            )
+
+    def _restore_from_setups(
+        self, setups: Sequence[SessionSetup], start: dt.datetime, now: dt.datetime
+    ) -> None:
+        """Cooldowny, série stopů a blokace směru ze setupů aktivní expirace
+        v seanci [start, now] (#1943).
+
+        Uzavření se přehrají v časovém pořadí týmž `_track_direction_streak`
+        jako v živém běhu (`_evaluate_open` zavírá také podle času baru)."""
+        for item in setups:
+            if start <= item.created_ts <= now:
+                last = self._last_created.get(item.template)
+                if last is None or item.created_ts > last:
+                    self._last_created[item.template] = item.created_ts
+        closed = sorted(
+            (
+                (item.closed_ts, item)
+                for item in setups
+                if item.closed_ts is not None and start <= item.closed_ts <= now
+            ),
+            key=lambda entry: entry[0],
+        )
+        for closed_ts, item in closed:
+            try:
+                outcome = Outcome(item.status)
+            except ValueError:
+                continue  # neznámý stav uzavření nic nevyvrací ani nepotvrzuje
+            if outcome is Outcome.STOP and item.counter:
+                self._last_counter_stop[item.template] = closed_ts
+            self._track_direction_streak(item.direction, outcome, closed_ts, quiet=True)
+        blocked = {
+            direction: until
+            for direction, until in self._direction_blocked_until.items()
+            if until > now
+        }
+        if self._last_created or closed:
+            logger.info(
+                "Setupy %s: stav seance navázán ze setupů (#1943) — cooldown šablon %s, "
+                "série stopů %s, blokace směru %s",
+                self.symbol,
+                ", ".join(f"{k} {v:%H:%M}" for k, v in sorted(self._last_created.items())) or "—",
+                ", ".join(f"{k} {v}" for k, v in sorted(self._direction_stops.items())) or "—",
+                ", ".join(f"{k} do {v:%H:%M}" for k, v in sorted(blocked.items())) or "—",
+            )
 
     def _refresh_max_pain(self, expiry: str, today: dt.date) -> None:
         """Max Pain z denního archivu OI; přepočet při KAŽDÉ změně snímku (#826).
@@ -402,14 +630,13 @@ class SetupEngine:
         # #1772: minuta bez baru, vynechaný cyklus) je mezera taky — okno přes ni
         # pokrývá jiný úsek, než o kterém podmínka mluví. Obojí jen pod CumΔ
         # z tisků (mechanika v6, ADR-0034 §6); přehrání totéž (`attach_cum_delta`).
+        while self._history and self._history[-1].ts >= now:
+            # Minuta už v historii je (navázání z feature logu po restartu v téže
+            # minutě, #1943): živý řádek ji nahradí jako upsert feature logu per `ts`
+            self._history.pop()
         previous = self._history[-1] if self._history else None
         cum_gap_before = self._cum_gap_pending or (
-            self.cumdelta_prints
-            and previous is not None
-            and (
-                trading_session_date(previous.ts) != trading_session_date(now)
-                or now - previous.ts > dt.timedelta(minutes=1)
-            )
+            self.cumdelta_prints and previous is not None and cum_gap_between(previous.ts, now)
         )
         self._cum_gap_pending = False
         self._refresh_max_pain(runtime.expiry, now.date())
@@ -996,13 +1223,14 @@ class SetupEngine:
         return context, brakes
 
     def _track_direction_streak(
-        self, direction: str, outcome: Outcome, closed_ts: dt.datetime
+        self, direction: str, outcome: Outcome, closed_ts: dt.datetime, *, quiet: bool = False
     ) -> None:
         """Série stopů v jednom směru (#302) → dočasná blokace směru.
 
         Výhra sérii maže; timeout ji nechává být (nic nevyvrátil). Počítadlo se
         po blokaci nenuluje — po vyčerpané sérii projde jen jeden pokus za okno,
-        dokud směr nedokáže výhru.
+        dokud směr nedokáže výhru. `quiet` = přehrání uzavření seance při
+        navázání (#1943): blokace se zaloguje souhrnem, ne po krocích.
         """
         if outcome is Outcome.TARGET:
             self._direction_stops.pop(direction, None)
@@ -1016,6 +1244,8 @@ class SetupEngine:
             self._direction_blocked_until[direction] = closed_ts + dt.timedelta(
                 minutes=self.params.direction_block_minutes
             )
+            if quiet:
+                return
             logger.info(
                 "Setup %s: směr %s blokován do %s (%d stopů v řadě)",
                 self.symbol,
