@@ -58,8 +58,9 @@ R4/ADR-0001 (OI archiv).
 ## Dodatek 2026-11-24 (#1855): přeměřený růst a komprese partic
 
 **Stav dodatku:** přijato 2026-11-25, vlastník zvolil v chatu variantu A
-(„Volím variantu A: zstd 1 + BSS (kódování BYTE_STREAM_SPLIT)“). Do nasazení
-#1338 C1 engine zapisuje výchozím pyarrow (snappy).
+(„Volím variantu A: zstd 1 + BSS (kódování BYTE_STREAM_SPLIT)“). Implementace
+#1338 C1 a BSS i pro prvky seznamů čísel jsou v dodatku 2026-12-04. Do
+nasazení C1 engine zapisuje výchozím pyarrow (snappy).
 
 Souvisí: #1338 (rozbor růstu, varianty C1 a C5 a archiv E), ADR-0058
 (rozlišení extended expirací).
@@ -105,7 +106,9 @@ na konci dne.
 - **Zápis PC** je tentýž den v image enginu přes bind mount jako na produkci;
   v závorce je největší den vzorku (16. 11., 159 partic, 235 MB).
 - **BSS** je kódování BYTE_STREAM_SPLIT u float sloupců bez slovníku. Ostatní
-  sloupce si slovník nechávají.
+  sloupce nejvyšší úrovně si slovník nechávají. Seznamové sloupce (profil,
+  pole, forward, žebřík) měření zapisovalo bez BSS i bez slovníku (dodatek
+  2026-12-04).
 
 Všechny varianty jsou bezztrátové: 2 078 z 2 078 souborů se shoduje ve schématu
 včetně metadat, v typech, pořadí řádků i bitově, a NaN na stejném místě se
@@ -130,8 +133,8 @@ doporučení C1 z #1338 (zstd 3 + BSS a slovník pro `strike`):
   než výběr heuristikou, který `strike` většinou nechává ve slovníku.
 
 1. Engine zapisuje partice se zstd úrovně 1 a BYTE_STREAM_SPLIT pro všechny
-   float sloupce bez slovníku. Mění se místo zápisu enginu
-   `parquet_store._PartitionBuffer._write`.
+   float sloupce bez slovníku, od dodatku 2026-12-04 i pro prvky seznamů čísel.
+   Mění se místo zápisu enginu `parquet_store._PartitionBuffer._write`.
    - Ostatní zapisovače zůstávají u snappy, pokud je implementace nepřevede
      také: news-engine `sentindex_job.py` a opravné skripty `scripts/fix_*`
      a `scripts/repair_*`.
@@ -166,3 +169,40 @@ issue. Archiv mimo D: (E v #1338) tento dodatek neřeší.
     repozitář restic. Dohromady to je ~1,85× dat bez komprese a ~1,49× dat s A.
   - Volné místo vydrží ~20 měsíců bez komprese a ~25 měsíců s A, pak
     rozhoduje revize (větší disk, cloud #1811, archiv E v #1338).
+
+## Dodatek 2026-12-04 (#1338 C1): implementace a prvky seznamů čísel
+
+**Stav dodatku:** přijato 2026-12-04. Vlastník v chatu zvolil variantu B
+(Rozhodnuto 4. 12. v #1094) s podmínkou ověřit ji v kontejneru a přes
+endpointy. Ověřeno týž den (#1338, issuecomment-7411808690).
+
+- **Jeden zdroj voleb zápisu:** `parquet_store.partition_write_options(schema)`
+  s konstantami `PARTITION_COMPRESSION` a `PARTITION_COMPRESSION_LEVEL`. Volby
+  se počítají jednou na buffer partice podle schématu, ne podle dat.
+  Konfigurační klíč nepřibyl.
+- **Prvky seznamů čísel:** řady profilu, pole a forwardu (`values`) a žebříku
+  (`call_strikes`, `call_shares`, `put_strikes`, `put_shares`) mají float
+  sloupec Parquetu v prvku seznamu s cestou `<jméno>.list.element`.
+  - Pyarrow porovnává jména v `use_dictionary` i `use_byte_stream_split` s touto
+    cestou listu, ne se jménem sloupce. Změřená varianta proto seznamy nechávala
+    bez BSS i bez slovníku.
+  - Engine dává BSS i prvkům seznamů čísel.
+  - Seznam řetězců `dropped_expiries` zůstává bez slovníku i BSS jako v měření.
+  - Zamítnuto A: přesně změřená varianta beze změny. Seznamové řady by byly
+    o ~2,4 MB za den větší a zapisovaly by se pomaleji.
+- **Ověření** na kopii UTC dne 3. 12. (161 partic, z toho 52 se seznamy) v image
+  produkce s kódem větve, 1 CPU, přes bind mount:
+
+  | | snappy | A | B (engine) |
+  |---|---:|---:|---:|
+  | Σ zápis | 16,55 s | 14,09 s | 13,98 s |
+  | Σ objem | 181,3 MB | 137,6 MB | 135,2 MB |
+  | objem seznamových řad | 11,6 MB | 8,5 MB | 6,1 MB |
+
+  - Všechny soubory jsou bitově shodné s originálem.
+  - Endpointy replay, gexplane a gexforward vracejí nad snappy, B i smíšeným
+    stromem bajtově shodné odpovědi.
+  - Časy odpovědí se při střídavém měření liší v rámci šumu.
+- **`disk_limit_gb` 40:** default je v `config.py`, `.env.example` a v záložní
+  hodnotě Nastavení. Hodnota uložená v Nastavení (PG `settings`) přebíjí `.env`
+  (#446), takže kde je uložená 20, mění se při nasazení i v Nastavení.
