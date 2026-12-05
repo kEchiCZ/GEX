@@ -97,6 +97,12 @@ export interface PipelineStatus {
   tasty_adhoc?: string[]
   /** Stav „tenká mapa" per symbol (#1245). Klíč CHYBÍ, když kolektor neběží. */
   map_state?: Record<string, MapStateInfo>
+  /** Nesou tasty křídla OI mimo obálku IBKR dnešní publikaci? Per symbol (#1611);
+      null = publikaci dne nečekáme nebo není s čím srovnat. Klíč CHYBÍ bez širokého OI. */
+  wide_oi_published?: Record<string, boolean | null>
+  /** Nese IBKR archiv OI aktivní expirace dnešní publikaci? Per symbol (#1952);
+      null = publikaci dne nečekáme, po okně ještě nebylo čtení nebo není s čím srovnat. */
+  ibkr_oi_published?: Record<string, boolean | null>
   /** Instrumenty s pipeline enginu, čárkami („ES,NQ"; `aggregate_status`). Klíč CHYBÍ
       do prvního plného cyklu — „nevíme" není „žádná pipeline" (verdikt dne, #1595). */
   symbols?: string

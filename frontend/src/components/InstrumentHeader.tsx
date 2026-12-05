@@ -6,6 +6,7 @@ import { expiryCountdown, expiryIsoDate, expiryKind, expirySettleUtc } from '../
 import { isFutures, pinnedContract, symbolRoot } from '../instrument/ticker'
 import { MAGNET_SOURCE_LABELS, magnetChipText, magnetGlyph } from '../instrument/magnet'
 import { mapStateLabel, mapStateTooltip } from '../instrument/mapstate'
+import { staleOiParts, staleOiTooltip } from '../instrument/oipublication'
 import { outsideUsRth } from '../instrument/marketclock'
 import { formatSettleWatch } from '../instrument/settlewatch'
 import { REGIME_HINTS, REGIME_LABELS } from '../instrument/regime'
@@ -179,6 +180,7 @@ export function InstrumentHeader({
   const { account: paperAccount, refresh: refreshPaper } = usePaperAccount()
   const [alertsOpen, setAlertsOpen] = useState(false)
   const live = status.engine === 'online'
+  const staleOi = staleOiParts(status, symbol)
   // Odpočet do expirace se obnovuje po minutě (velké expirace = velké OI)
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
@@ -298,6 +300,18 @@ export function InstrumentHeader({
             title={mapStateTooltip(status.map_state[symbol])}
           >
             ◌ {mapStateLabel(status.map_state[symbol])}
+          </span>
+        )}
+        {/* OI z předchozí publikace (#1952 C): archiv OI dne po okně CME nenese novou
+        publikaci (obálka IBKR nebo křídla z tasty) — GEX, zdi a Max Pain stojí na OI
+        o den starším. Chip jen v tom stavu; „OI čerstvé" by byl šum. */}
+        {staleOi && (
+          <span
+            className="fallback-chip fallback-chip--stale"
+            data-testid="stale-oi-chip"
+            title={staleOiTooltip(staleOi)}
+          >
+            OI z předchozí publikace
           </span>
         )}
         {/* Magnet úrovně (#1223): kam positioning tlačí/lepí cenu a kdy tlak zmizí */}
