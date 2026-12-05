@@ -26,8 +26,8 @@ Režimy:
   manifestu se zálohou (bitová shoda obsahu, kodek). Je podmínkou smazání zálohy.
 
 Přechod souboru při `--apply`: bajty → SHA-256 proti manifestu → přepis v paměti
-→ bitová shoda a kodek → dočasný soubor vedle originálu → jeho bajty = ověřený
-přepis → originál se mezitím nezměnil (mtime a velikost) → mtime originálu na
+→ bitová shoda a kodek → dočasný soubor vedle originálu s fsync → jeho bajty =
+ověřený přepis → originál se mezitím nezměnil (mtime a velikost) → mtime originálu na
 nový soubor → `os.replace`. Chyba = hlášení, dočasný soubor pryč, originál beze
 změny, návratový kód 1.
 
@@ -276,15 +276,20 @@ def recompress(path: Path, expected_sha256: str) -> Outcome:
     """Přepíše jednu partici. RecompressError = originál zůstal beze změny."""
     stat = path.stat()
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != expected_sha256:
-        return Outcome(SKIP_CHANGED, len(raw))
     reason = skip_reason(pq.read_metadata(pa.BufferReader(raw)))
     if reason is not None:
         return Outcome(reason, len(raw))
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        return Outcome(SKIP_CHANGED, len(raw))
     encoded = encode(raw)
     tmp = path.with_name(f"{path.name}.{TMP_TAG}-{os.getpid()}.tmp")
     try:
-        tmp.write_bytes(encoded)
+        # Data na disk před `os.replace`: bez fsync může pád stroje nechat pod
+        # jménem partice soubor plný nul (trades 7. 9. 2026, #1954)
+        with tmp.open("wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
         if tmp.read_bytes() != encoded:
             raise RecompressError("dočasný soubor se nepřečetl tak, jak se zapsal")
         current = path.stat()

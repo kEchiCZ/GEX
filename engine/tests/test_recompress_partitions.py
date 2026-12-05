@@ -378,17 +378,23 @@ def test_volby_zapisu_jsou_volby_enginu(mod: Any, tree: Path, tmp_path: Path) ->
     assert split_paths(tree / LEGACY) == set(options["use_byte_stream_split"])
 
 
-def test_druhy_beh_nic_nezmeni(mod: Any, tree: Path, tmp_path: Path) -> None:
+def test_druhy_beh_nic_nezmeni(
+    mod: Any, tree: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     candidates = dry_run(mod, tree, tmp_path)
-    assert apply(mod, tree, backup(tree, candidates, tmp_path / "z1"), fixed(SATURDAY)) == 0
+    first = backup(tree, candidates, tmp_path / "z1")
+    assert apply(mod, tree, first, fixed(SATURDAY)) == mod.EXIT_OK
     after_first = state(tree)
+    capsys.readouterr()
 
     assert dry_run(mod, tree, tmp_path) == []
-    # Manifest nových bajtů: všechno se přeskočí jako už zstd
+    # Týž manifest i manifest nových bajtů: všechno se přeskočí jako už zstd
+    assert apply(mod, tree, first, fixed(SATURDAY)) == mod.EXIT_OK
     again = backup(tree, candidates, tmp_path / "z2")
     assert apply(mod, tree, again, fixed(SATURDAY)) == mod.EXIT_OK
 
     assert state(tree) == after_first
+    assert "změněn od zálohy" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -508,6 +514,30 @@ def test_chyba_zapisu_necha_original(
     assert state(tree) == before
     assert not list(tree.rglob("*.tmp"))
     assert f"CHYBA {LEGACY.as_posix()}: zápis selhal" in capsys.readouterr().err
+
+
+def test_prepis_je_na_disku_pred_replace(
+    mod: Any, tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fsync dočasného souboru před `os.replace`: pád stroje nenechá partici plnou nul."""
+    manifest = backup(tree, [LEGACY], tmp_path / "zaloha")
+    calls: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        calls.append("fsync")
+        real_fsync(fd)
+
+    def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        calls.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "fsync", fsync)
+    monkeypatch.setattr(mod.os, "replace", replace)
+
+    assert apply(mod, tree, manifest, fixed(SATURDAY)) == mod.EXIT_OK
+
+    assert calls == ["fsync", "replace"]
 
 
 def test_neshodny_prepis_necha_original(
