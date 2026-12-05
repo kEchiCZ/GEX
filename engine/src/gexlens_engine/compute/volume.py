@@ -134,7 +134,7 @@ class SessionVolumes:
         """Maximum kumulativu kontraktu viděné v seanci (reference); None = bez objemu.
 
         Objem strany za seanci pro FA odhad pod v6 (ADR-0061 bod 1): pokles
-        a návrat feedu ho nezvětší, restart ho převezme z prvního kumulativu.
+        a návrat feedu ho nezvětší, restart ho naváže z partic seance (#1944).
         """
         return self._reference.get(key)
 

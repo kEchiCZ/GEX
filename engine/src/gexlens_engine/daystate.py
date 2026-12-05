@@ -93,7 +93,9 @@ def pipeline_window(now: dt.datetime) -> PipelineWindow:
     Pipeline aktivní expirace běží od začátku seance; po settle seance je
     aktivní nová expirace, a to od minuty po settle (roll až po cyklu minuty
     settle, `backtest_setups.active_window`). Do té doby její řady psal jen
-    sekundární runtime.
+    sekundární runtime. Limit: řetěz vypořádaný v SOQ 9:30 ET (pinovaný kvartální
+    kontrakt, #1366) roluje dopoledne; restart mezi rollem a settle seance by
+    vzal i minuty sekundáru nové expirace z doby před rollem.
     """
     session = trading_session_date(now)
     session_start, _ = session_bounds(session)
@@ -245,7 +247,8 @@ def _map_samples(
     """
     rth_open, settle = _rth_minutes(window.session)
     start = max(rth_open, window.start)
-    end = min(settle, window.end)
+    # Minuta startu se nenaváže: počítá ji živý cyklus, jinak by šla do vzorků dvakrát
+    end = min(settle, window.end.replace(second=0, microsecond=0))
     if start >= end:
         return None
     derived = data_dir / "derived"
@@ -285,12 +288,19 @@ def read_day_state(
     derived = data_dir / "derived"
     levels = _read_levels(derived, symbol, expiry, window)
     minutes = [row.ts for row in levels]
-    iv_minutes = minutes[-(IV_LOOKBACK_MIN + 1) :]
+    minute = now.replace(second=0, microsecond=0)
+    # Okna 30 min jen z minut, které by živá deque (31 záznamů) ještě držela: po výpadku
+    # delším než okno zůstanou prázdná a hodnota „před 30 min“ nevznikne z doby před ním
+    recent = [
+        row for row in levels if row.ts >= minute - dt.timedelta(minutes=WALL_LOOKBACK_MIN + 1)
+    ]
+    iv_minutes = [ts for ts in minutes if ts >= minute - dt.timedelta(minutes=IV_LOOKBACK_MIN + 1)][
+        -(IV_LOOKBACK_MIN + 1) :
+    ]
     volume_max, quotes = _read_snapshots(
         data_dir / "snapshots", symbol, expiry, window, minutes, set(iv_minutes)
     )
     # Okno 10 min: tok a cena symbolu, přes roll spojité; o minutu víc na hraniční minutu
-    minute = now.replace(second=0, microsecond=0)
     since = max(window.session_start, minute - dt.timedelta(minutes=SLOPE_LOOKBACK_MIN + 1))
     flow_rows = _read_flow_rows(derived, symbol, window, since, flow_sources)
     # Cena minuty t = close baru t − 1: týž bar, jehož close nese feature log minuty t
@@ -305,7 +315,7 @@ def read_day_state(
         if value is not None:
             ivs.append((ts, value))
     walls = tuple(
-        (row.ts, row.call_wall, row.put_wall) for row in levels[-(WALL_LOOKBACK_MIN + 1) :]
+        (row.ts, row.call_wall, row.put_wall) for row in recent[-(WALL_LOOKBACK_MIN + 1) :]
     )
     return DayState(
         window=window,

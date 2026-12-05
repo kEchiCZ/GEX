@@ -14,6 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import create_engine
+from test_setups import RecordingPublisher
 
 from gexlens_engine.compute.cumdelta import SOURCE_AGGRESSOR, CumDeltaTracker, FlowRow
 from gexlens_engine.compute.levels import GexLevels
@@ -26,8 +27,11 @@ from gexlens_engine.compute.tendency import (
 from gexlens_engine.daystate import pipeline_window, read_day_state, restore_day_state
 from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.mapstate import MapStateCollector
+from gexlens_engine.probes import T9ProbeCollector
 from gexlens_engine.runtime import EngineRuntime
+from gexlens_engine.setups import SetupEngine
 from gexlens_engine.storage.mapstate_store import MapStateRepository
+from gexlens_engine.storage.oi_archive import OIEodRepository
 from gexlens_engine.storage.parquet_store import (
     BARS_SCHEMA,
     FEATURES_SCHEMA,
@@ -37,6 +41,8 @@ from gexlens_engine.storage.parquet_store import (
     SNAPSHOT_SCHEMA,
     WALLDOM_SCHEMA,
 )
+from gexlens_engine.storage.probes_store import ProbeRepository
+from gexlens_engine.storage.setups_store import SetupsRepository
 from gexlens_engine.storage.tendency_store import TendencyRepository
 from gexlens_engine.tendency import TendencyEngine, TendencySeed
 
@@ -220,6 +226,19 @@ def test_restart_1510_et_navaze_maximum_okna_a_vzorky(tmp_path: Path) -> None:
     assert len(samples.thin_flags) == 39 and sum(samples.thin_flags) == 19
 
 
+def test_vypadek_delsi_nez_okno_zdi_a_iv_nenavaze(tmp_path: Path) -> None:
+    """Pipeline běžela 16:00–16:30 UTC, pak výpadek do 20:10: hodnota „před 30 min“
+    nesmí vzniknout ze zdí a IV z doby před výpadkem (živě by deque držela jiné minuty)."""
+    minutes = span(at(16, 0), at(16, 30))
+    write_chain(tmp_path, EXPIRY, SESSION, minutes, lambda i: 100.0 + i)
+    write_bars(tmp_path, SESSION, span(at(15, 58), at(16, 30)))
+    state = read_day_state(
+        tmp_path, "ES", EXPIRY, RESTART, flow_sources=frozenset({SOURCE_AGGRESSOR})
+    )
+    assert state.walls == () and state.ivs == ()
+    assert state.volume_max[(7000.0, "C")] == 129.0  # maximum seance platí dál
+
+
 def test_roll_bere_jen_minuty_pipeline_ne_sekundar(tmp_path: Path) -> None:
     """Po settle je aktivní nová expirace; její minuty před rollem psal sekundár (kadence 3)."""
     secondary = span(at(20, 0), at(21, 1), step=3)  # do minuty settle včetně
@@ -401,10 +420,36 @@ def spec(strike: float, right: str) -> OptionContractSpec:
     return OptionContractSpec("ES", "FOP", EXPIRY, strike, right, "CME", "E3A", "50")
 
 
-async def test_restore_day_state_naplni_tri_konzumenty_a_hysterezi(
+async def test_restore_day_state_naplni_konzumenty_a_hysterezi(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     write_session_day(tmp_path)
+    setups_repo = SetupsRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 's.db'}"))
+    setups_repo.ensure_schema()
+    setup_engine = SetupEngine(
+        symbol="ES",
+        repository=setups_repo,
+        oi_repository=OIEodRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 'o.db'}")),
+        publisher=RecordingPublisher(),
+        cumdelta_prints=True,
+    )
+    map_repo = MapStateRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 'm.db'}"))
+    map_repo.ensure_schema()
+    map_state = MapStateCollector(symbol="ES", repository=map_repo, data_dir=tmp_path)
+    probe_repo = ProbeRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 'p.db'}"))
+    probe_repo.ensure_schema()
+    probe_repo.insert(
+        template="t9_ceiling",
+        symbol="ES",
+        session_date=SESSION,
+        created_ts=at(19, 45),
+        direction="long",
+        entry=7000.0,
+        target=7010.0,
+        stop=6995.0,
+        context={"expiry": EXPIRY, "entry_bar_ts": at(19, 44).isoformat()},
+    )
+    probes = T9ProbeCollector(symbol="ES", repository=probe_repo)
     tendency_repo = TendencyRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 't.db'}"))
     tendency_repo.ensure_schema()
     engine = tendency_engine()
@@ -425,11 +470,17 @@ async def test_restore_day_state_naplni_tri_konzumenty_a_hysterezi(
             RESTART,
             tmp_path,
             cast(EngineRuntime, runtime),
+            setup_engine=setup_engine,
             tendency_engine=engine,
             tendency_repository=tendency_repo,
+            map_state=map_state,
+            t9_probes=probes,
         )
     assert tracker.session_volume(call) == 3039.0
+    assert setup_engine._volumes.maximum(call) == 3039.0
     assert engine._volumes.maximum(call) == 3039.0
+    assert map_state._samples_for == SESSION and len(map_state._gex_abs) == 40
+    assert [probe.probe_id for probe in probes._active] == [1]
     # Propad feedu po restartu (#1602): první hodnota jen založí stav, návrat pod maximum 0
     assert engine._volumes.add(call, 150.0).increment is None
     assert engine._volumes.add(call, 3000.0).increment == 0.0
@@ -447,12 +498,27 @@ async def test_restore_day_state_chyba_cteni_start_nezastavi(
     tracker = CumDeltaTracker(multiplier=50.0, source=SOURCE_AGGRESSOR)
     runtime = SimpleNamespace(symbol="ES", expiry=EXPIRY, cum_delta=tracker, contracts=[])
     engine = tendency_engine()
+
+    class Broken:
+        def session_scores(self, *args: object) -> list[object]:
+            raise OSError("PG nedostupná")
+
+        def active_for(self, symbol: str) -> list[object]:
+            raise OSError("PG nedostupná")
+
     with caplog.at_level(logging.ERROR, logger="gexlens_engine.daystate"):
         await restore_day_state(
-            RESTART, tmp_path, cast(EngineRuntime, runtime), tendency_engine=engine
+            RESTART,
+            tmp_path,
+            cast(EngineRuntime, runtime),
+            tendency_engine=engine,
+            tendency_repository=cast(TendencyRepository, Broken()),
+            t9_probes=T9ProbeCollector(symbol="ES", repository=cast(ProbeRepository, Broken())),
         )
-    assert "nejde přečíst" in caplog.text
-    assert engine._seed is not None and engine._seed.walls == ()
+    assert "denní stav z partic seance nejde přečíst" in caplog.text
+    assert "tendence seance nejde přečíst" in caplog.text
+    assert "aktivní sondy nejde převzít" in caplog.text
+    assert engine._seed is not None and engine._seed.walls == () and engine._seed.scores == ()
 
 
 def test_tracker_navazane_maximum_drzi_seanci() -> None:
