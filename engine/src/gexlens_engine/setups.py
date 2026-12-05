@@ -15,7 +15,7 @@ import datetime as dt
 import logging
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -75,6 +75,7 @@ from gexlens_engine.compute.setups import (
 )
 from gexlens_engine.compute.volume import SessionVolumes
 from gexlens_engine.config import Settings
+from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.runtime import EngineRuntime, PublisherLike
 from gexlens_engine.storage.oi_archive import ArchiveVersion, OIEodRepository
@@ -570,6 +571,17 @@ class SetupEngine:
         if self.cumdelta_prints:
             self._volumes.end_cycle()
         return call_flow, put_flow, raw
+
+    def restore_volumes(self, session: dt.date, maxima: Mapping[OptionContractSpec, float]) -> None:
+        """Maximum objemu seance z partic při založení pipeline uprostřed seance (#1944).
+
+        Jen pod v6 (maximum seance, #1602); první hodnota kontraktu po navázání
+        jen založí stav. Stav patří seanci `session`: `_flows` jiné seance ho smaže.
+        """
+        if not self.cumdelta_prints:
+            return
+        self._volumes.roll(session)
+        self._volumes.restore(maxima)
 
     def _increment(self, spec: object, volume: float) -> float | None:
         """Přírůstek kontraktu; None = neměřený (první výskyt, pod v6 i minuta po mezeře)."""

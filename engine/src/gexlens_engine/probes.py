@@ -27,9 +27,11 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from gexlens_engine.compute.bandregime import BAND_METRICS_VERSION, band_metrics, band_zone
+from gexlens_engine.compute.settle import expiry_settle
 from gexlens_engine.compute.setups import (
     PATH_GAP_WAIT,
     TRADING_CLASS_KEY,
+    Direction,
     PathBar,
     PathState,
     ProbeMinute,
@@ -38,13 +40,15 @@ from gexlens_engine.compute.setups import (
     born_after_settle,
     detect_damping_ceiling,
     missing_minutes,
+    path_start,
     r_result,
     walk_setup_path,
 )
 from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.runtime import EngineRuntime
 from gexlens_engine.setups import STORED_BAR_LAG, BarReader
-from gexlens_engine.storage.probes_store import ProbeRepository
+from gexlens_engine.storage.probes_store import STATUS_VOID, ProbeRepository, StoredProbe
+from gexlens_engine.storage.setups_store import entry_bar_ts
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +151,8 @@ class T9ProbeCollector:
         entry_bar: Bar,
     ) -> None:
         expiry = runtime.expiry
-        context = {**occurrence.context, "expiry": expiry}
+        # Bar vstupu: odtud začíná cesta ceny i po restartu (#1944, vzor setupů #1320)
+        context = {**occurrence.context, "expiry": expiry, "entry_bar_ts": entry_bar.ts.isoformat()}
         if runtime.trading_class is not None:
             context[TRADING_CLASS_KEY] = runtime.trading_class
         if "band_depth" in context:
@@ -185,6 +190,77 @@ class T9ProbeCollector:
             occurrence.stop,
         )
 
+    def restore_active(self, now: dt.datetime) -> None:
+        """Převezme aktivní sondy symbolu z PG při založení pipeline (F17c #1944).
+
+        Sonda žila jen v paměti, restart ji osiřel a zůstala `active` navždy.
+        Rozhodnuto 5. 12. A v #1094: převzít jako otevřené setupy po restartu
+        (#1320). Cesta ceny jde od baru vstupu (`entry_bar_ts` v kontextu, starší
+        sondy minutou před vznikem) týmž `walk_setup_path` z barů v particích, do
+        zásahu nebo timeoutu v settle expirace sondy. Sonda bez čitelné expirace
+        nemá settle ani timeout: uzavře se stavem `closed_void` bez výsledku.
+        Blokující čtení DB — volat přes to_thread; chybu ohlásí volající.
+        """
+        known = {probe.probe_id for probe in self._active}
+        taken = 0
+        for stored in self.repository.active_for(self.symbol):
+            if stored.id in known:
+                continue
+            probe = self._restored(stored)
+            if probe is None:
+                self.repository.close(
+                    stored.id, status=STATUS_VOID, closed_ts=now, outcome_r=None, mfe=None, mae=None
+                )
+                logger.warning(
+                    "Sondy T9 %s: sonda %d bez čitelné expirace %r — uzavřena %s (#1944)",
+                    self.symbol,
+                    stored.id,
+                    stored.context.get("expiry"),
+                    STATUS_VOID,
+                )
+                continue
+            self._active.append(probe)
+            taken += 1
+        if taken:
+            logger.info(
+                "Sondy T9 %s: převzato %d aktivních sond z DB — dohodnotí se z barů (#1944)",
+                self.symbol,
+                taken,
+            )
+
+    def _restored(self, stored: StoredProbe) -> _ActiveProbe | None:
+        expiry = stored.context.get("expiry")
+        trading_class = stored.context.get(TRADING_CLASS_KEY)
+        if not isinstance(expiry, str):
+            return None
+        settle = expiry_settle(
+            expiry, trading_class if isinstance(trading_class, str) else None, self.symbol
+        )
+        try:
+            direction = Direction(stored.direction)
+        except ValueError:
+            return None
+        if settle is None:
+            return None
+        entry_ts = entry_bar_ts(stored.context)
+        path = (
+            path_start(stored.created_ts)
+            if entry_ts is None
+            else PathState(last_ts=entry_ts, last_close=stored.entry)
+        )
+        occurrence = ProbeOccurrence(
+            template=stored.template,
+            direction=direction,
+            ts=stored.created_ts,
+            entry=stored.entry,
+            target=stored.target,
+            stop=stored.stop,
+            context=dict(stored.context),
+        )
+        return _ActiveProbe(
+            probe_id=stored.id, occurrence=occurrence, expiry=expiry, settle=settle, path=path
+        )
+
     async def _stored_bars(self, now: dt.datetime, live: list[Bar]) -> list[PathBar]:
         """Bary z partic, když živá dávka na cestu některé sondy nenavazuje.
 
@@ -194,7 +270,7 @@ class T9ProbeCollector:
         if self.bar_reader is None or not self._active:
             return []
         horizon = now.replace(second=0, microsecond=0) - STORED_BAR_LAG
-        behind: list[dt.datetime] = []
+        behind: list[_ActiveProbe] = []
         for probe in self._active:
             last_ts = probe.path.last_ts
             if last_ts >= horizon or missing_minutes(last_ts, horizon + _MINUTE) is None:
@@ -202,11 +278,15 @@ class T9ProbeCollector:
             following = next((bar for bar in live if bar.ts > last_ts), None)
             if following is not None and missing_minutes(last_ts, following.ts) is None:
                 continue
-            behind.append(last_ts)
+            behind.append(probe)
         if not behind:
             return []
+        # Bary po settle se nehodnotí: převzatá sonda staré expirace (#1944) čte
+        # jen dny své cesty, ne všechny partice do dneška
+        until = min(horizon, max(probe.settle for probe in behind))
+        since = min(probe.path.last_ts for probe in behind)
         try:
-            return list(await asyncio.to_thread(self.bar_reader, min(behind), horizon))
+            return list(await asyncio.to_thread(self.bar_reader, since, until))
         except Exception:
             logger.exception("Sondy T9 %s: čtení barů z partic selhalo — čeká se", self.symbol)
             return []

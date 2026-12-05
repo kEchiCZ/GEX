@@ -38,6 +38,7 @@ from gexlens_engine.compute.settle import session_bounds, trading_session_date
 from gexlens_engine.compute.setups import CUMDELTA_PRINTS, SetupParams
 from gexlens_engine.compute.spot import PriceAt, SpotReading, bar_close_at, resolve_spot
 from gexlens_engine.config import ConfigError, Settings, load_settings
+from gexlens_engine.daystate import restore_day_state
 from gexlens_engine.diagnostics import install_stack_dump
 from gexlens_engine.discovery_cache import (
     CACHE_FILENAME,
@@ -1810,6 +1811,18 @@ async def create_pipeline(
         ),
         news_ticks=news_ticks,
         read_news_ticks=(lambda: list(ib.newsTicks())) if news_ticks else None,
+    )
+    # Start, přepojení i roll uprostřed seance (#1944): maximum objemu seance,
+    # okna a hystereze tendence, vzorky stavu mapy a aktivní sondy T9
+    await restore_day_state(
+        dt.datetime.now(dt.UTC),
+        settings.data_dir,
+        runtime,
+        setup_engine=setup_engine,
+        tendency_engine=pipeline.tendency_engine,
+        tendency_repository=tendency_repository,
+        map_state=pipeline.map_state,
+        t9_probes=pipeline.t9_probes,
     )
 
     async def resubscribe() -> None:

@@ -106,3 +106,33 @@ class TendencyRepository:
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).fetchall()
         return [dict(row._mapping) for row in rows]
+
+    def session_scores(
+        self, symbol: str, start: dt.datetime, end: dt.datetime, weights_version: int
+    ) -> list[tuple[dt.datetime, float, str]]:
+        """(ts_min, score, band) minut v okně [start, end) jedné verze vah, vzestupně.
+
+        Navázání hystereze pásma po restartu uprostřed seance (#1944): okno je
+        seance (`session_bounds`, obě UTC partice); `series_for` čte jen UTC den.
+        Naivní čas (sqlite) je UTC.
+        """
+        stmt = (
+            select(tendency_table.c.ts_min, tendency_table.c.score, tendency_table.c.band)
+            .where(
+                tendency_table.c.symbol == symbol,
+                tendency_table.c.ts_min >= start,
+                tendency_table.c.ts_min < end,
+                tendency_table.c.weights_version == weights_version,
+            )
+            .order_by(tendency_table.c.ts_min)
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).fetchall()
+        return [
+            (
+                ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.UTC),
+                float(score),
+                str(band),
+            )
+            for ts, score, band in rows
+        ]

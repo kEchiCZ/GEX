@@ -30,8 +30,11 @@ replay `scripts/backtest_setups.py option_flows` je jeho vektorové zrcadlo.
 """
 
 import datetime as dt
-from collections.abc import Hashable
-from typing import NamedTuple
+from collections.abc import Hashable, Mapping
+from typing import NamedTuple, TypeVar
+
+#: Klíč kontraktu konzumenta (spec kontraktu, v replayi strike a strana)
+Key = TypeVar("Key", bound=Hashable)
 
 #: Krok štítků minutového cyklu; větší skok = časová díra (#1774)
 CYCLE_STEP = dt.timedelta(minutes=1)
@@ -71,9 +74,10 @@ class SessionVolumes:
 
     Konzument s cyklem (tracker, setupy, tendence) volá `add` pro kontrakty
     s objemem a `end_cycle` na konci cyklu: kontrakt se stavem, který v cyklu
-    objem nenesl, má v dalším `add` mezeru. Restart začíná prázdný (první bar
-    jen založí stav), nová seance stav maže — kumulativ IBKR začíná od ~0
-    (Σ prvních hodnot u startu seance 0–558, ES a NQ 1.–20. 10.).
+    objem nenesl, má v dalším `add` mezeru. Restart naváže maximum seance
+    z partic (`restore`, #1944) a první bar po něm jen založí stav; nová seance
+    stav maže — kumulativ IBKR začíná od ~0 (Σ prvních hodnot u startu seance
+    0–558, ES a NQ 1.–20. 10.).
 
     Konzument s minutovými štítky (setupy, tendence) volá navíc `cycle` na
     začátku každé minuty, i bez barů a za zavřeného trhu: přeskočený štítek je
@@ -81,7 +85,8 @@ class SessionVolumes:
     ní, si zapamatují tu hodnotu jako kotvu a zůstanou v mezeře, dokud objem
     kotvu nepřeroste — první sweep po probuzení nese objem z cache, čerstvý
     přijde až dalším sweepem ATM a křídel. Kontrakt bez objemu v tom cyklu
-    kotvu nemá a jde jako po mezeře. Restart štítky nezná (začíná prázdný).
+    kotvu nemá a jde jako po mezeře. Restart štítky ani kotvy nezná: nový
+    proces má čerstvé kotace, ne cache z doby před dírou.
     """
 
     def __init__(self) -> None:
@@ -138,6 +143,19 @@ class SessionVolumes:
         self._after_gap |= self._reference.keys() - self._fed
         self._fed.clear()
         self._armed = False
+
+    def restore(self, maxima: Mapping[Key, float]) -> None:
+        """Navázání maxima seance po založení konzumenta uprostřed seance (#1944).
+
+        Restart je jen mezera: reference = max(dosavadní, navázaná) a první
+        hodnota kontraktu po navázání přírůstek neměří, jen založí stav. Pokles
+        feedu pod maximum z doby před restartem a návrat k němu tok nedají
+        (#1602). Seanci hlídá konzument (`roll`, `CumDeltaTracker.roll_session`).
+        """
+        for key, value in maxima.items():
+            current = self._reference.get(key)
+            self._reference[key] = value if current is None else max(current, value)
+            self._after_gap.add(key)
 
     def gap_all(self) -> None:
         """Hranice uvnitř seance (předání v rollu): maximum zůstává, první bar jen založí stav."""

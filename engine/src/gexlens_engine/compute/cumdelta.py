@@ -27,7 +27,7 @@ nevyprázdní (#1460).
 
 import datetime as dt
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
@@ -425,6 +425,24 @@ class CumDeltaTracker:
         """
         for spec, net in values.items():
             self._net_volume[spec] = self._net_volume.get(spec, 0.0) + net
+
+    def restore_volumes(
+        self, session_date: dt.date, maxima: Mapping[OptionContractSpec, float]
+    ) -> None:
+        """Naváže maximum denního kumulativu kontraktů z partic seance (#1944).
+
+        Jen pod tisky (pod midpointem je reference poslední hodnota, ADR-0057
+        bod 11). Tracker procesu bez seance si ji zafixuje, takže první
+        `roll_session` jiné seance (start těsně před 17:00 CT) navázaný stav
+        smaže; tracker jiné seance (předaný sekundár) se nemění.
+        """
+        if not self.prints or not maxima:
+            return
+        if self._session_date is None:
+            self._session_date = session_date
+        elif self._session_date != session_date:
+            return
+        self._volumes.restore(maxima)
 
     def reset(self) -> None:
         """Reset na začátku obchodního dne (SPEC 4.5; volá `roll_session`, #638).

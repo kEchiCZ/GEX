@@ -10,6 +10,7 @@ Selhání čehokoli tady nesmí shodit sběr dat — volající balí do try/exc
 import datetime as dt
 import logging
 from collections import deque
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,8 +25,10 @@ from gexlens_engine.compute.tendency import (
     BandHysteresis,
     TendencyInputs,
     evaluate_tendency,
+    restore_hysteresis,
 )
 from gexlens_engine.compute.volume import SessionVolumes
+from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.runtime import EngineRuntime, PublisherLike
 from gexlens_engine.storage.oi_archive import ArchiveVersion, OIEodRepository
 from gexlens_engine.storage.parquet_store import FlowRowLike
@@ -44,6 +47,51 @@ SENTIMENT_MISSING_WARN_MIN = 30
 IV_LOOKBACK_MIN = 30
 #: Okno pro posun zdí (#1241): mapa jde za cenou
 WALL_LOOKBACK_MIN = 30
+
+
+def atm_iv(quotes: Iterable[tuple[float, float | None]], spot: float) -> float | None:
+    """Průměrná IV kotací strike nejblíž `spot` (obě strany); `quotes` = (strike, iv).
+
+    Strike se vybírá ze všech kotací, průměr jen z IV > 0. Sdílí živý cyklus
+    (`TendencyEngine._atm_iv`) i navázání okna po restartu (#1944).
+    """
+    rows = list(quotes)
+    best_diff: float | None = None
+    for strike, _ in rows:
+        diff = abs(strike - spot)
+        if best_diff is None or diff < best_diff - 1e-9:
+            best_diff = diff
+    if best_diff is None:
+        return None
+    ivs = [
+        float(iv)
+        for strike, iv in rows
+        if abs(strike - spot) <= best_diff + 1e-9 and iv is not None and iv > 0
+    ]
+    if not ivs:
+        return None
+    return sum(ivs) / len(ivs)
+
+
+@dataclass(frozen=True)
+class TendencySeed:
+    """Stav tendence seance z dnešních partic a PG pro navázání (F17c #1944).
+
+    Čte se při založení pipeline (`daystate`), aplikuje v první minutě
+    `on_minute`: jen minuty před ní a jen v téže seanci. Řady jsou vzestupně.
+    """
+
+    session: dt.date
+    #: (ts_min, score, band) z tabulky `tendency`, verze vah instance
+    scores: tuple[tuple[dt.datetime, float, str], ...] = ()
+    #: (ts_min, flow_delta) z flow partic symbolu
+    flow_rows: tuple[tuple[dt.datetime, float | None], ...] = ()
+    #: (ts_min, cena minuty) — close baru minuty před ní (Rozhodnuto 5. 12. A)
+    prices: tuple[tuple[dt.datetime, float], ...] = ()
+    #: (ts_min, call_wall, put_wall) z levels aktivní expirace
+    walls: tuple[tuple[dt.datetime, float | None, float | None], ...] = ()
+    #: (ts_min, ATM IV) ze snímků aktivní expirace
+    ivs: tuple[tuple[dt.datetime, float], ...] = ()
 
 
 @dataclass
@@ -91,6 +139,8 @@ class TendencyEngine:
         # reset v 17:00 CT, minuty pauzy patří končící seanci (#1584)
         self._hysteresis = BandHysteresis()
         self._hysteresis_day: dt.date | None = None
+        # Navázání seance po založení pipeline (#1944), aplikuje první minuta
+        self._seed: TendencySeed | None = None
 
     @property
     def version(self) -> int:
@@ -164,6 +214,17 @@ class TendencyEngine:
             return None, None
         return call_flow, put_flow
 
+    def restore_volumes(self, session: dt.date, maxima: Mapping[OptionContractSpec, float]) -> None:
+        """Maximum objemu seance z partic při založení pipeline uprostřed seance (#1944).
+
+        Jen pod v6 (maximum seance, #1602); první hodnota kontraktu po navázání
+        jen založí stav. Stav patří seanci `session`: `_flows` jiné seance ho smaže.
+        """
+        if not self.cumdelta_prints:
+            return
+        self._volumes.roll(session)
+        self._volumes.restore(maxima)
+
     def _increment(self, spec: object, volume: float) -> float | None:
         """Přírůstek kontraktu; None = neměřený (první výskyt, pod v5 i minuta po mezeře)."""
         if self.cumdelta_prints:
@@ -174,23 +235,33 @@ class TendencyEngine:
 
     def _atm_iv(self, runtime: EngineRuntime, spot: float) -> float | None:
         """Průměrná IV kotací nejblíž spotu (obě strany) — trend řady čte vanna hlas."""
-        best_diff: float | None = None
-        ivs: list[float] = []
         quotes = runtime.scheduler.quotes()
-        for spec in quotes:
-            diff = abs(spec.strike - spot)
-            if best_diff is None or diff < best_diff - 1e-9:
-                best_diff = diff
-        if best_diff is None:
-            return None
-        for spec, cached in quotes.items():
-            if abs(spec.strike - spot) <= best_diff + 1e-9:
-                iv = cached.snapshot.iv
-                if iv is not None and iv > 0:
-                    ivs.append(float(iv))
-        if not ivs:
-            return None
-        return sum(ivs) / len(ivs)
+        return atm_iv(((spec.strike, cached.snapshot.iv) for spec, cached in quotes.items()), spot)
+
+    def seed(self, seed: TendencySeed) -> None:
+        """Stav seance k navázání v první minutě (#1944); pod v4 se nenavazuje."""
+        if self.version >= TENDENCY_RULES_V5:
+            self._seed = seed
+
+    def _apply_seed(self, now: dt.datetime) -> None:
+        """Naváže hysterezi a okna 10 a 30 min z minut seance před `now` (#1944).
+
+        Minuta, kterou starý proces zapsal a nový počítá znovu (restart v téže
+        minutě), se nenaváže: živá ji nahradí jako upsert řádku tendence.
+        Jiná seance než ta, ze které se četlo (start těsně před 17:00 CT),
+        se nenavazuje vůbec.
+        """
+        seed, self._seed = self._seed, None
+        if seed is None or seed.session != trading_session_date(now):
+            return
+        self._hysteresis = restore_hysteresis(
+            (score, band) for ts, score, band in seed.scores if ts < now
+        )
+        self._hysteresis_day = seed.session
+        self._flow_rows.extend(row for row in seed.flow_rows if row[0] < now)
+        self._price_history.extend(row for row in seed.prices if row[0] < now)
+        self._wall_history.extend(row for row in seed.walls if row[0] < now)
+        self._iv_history.extend(row for row in seed.ivs if row[0] < now)
 
     @staticmethod
     def _minutes_to_close(now: dt.datetime) -> float:
@@ -332,6 +403,8 @@ class TendencyEngine:
         (#1622): v sobotu se pásmo měnilo bez obchodu (charm rampa podle hodin)
         a řádky míchaly tabulku kalibrace vah. v4 beze změny.
         """
+        if self._seed is not None:
+            self._apply_seed(now)
         if self.cumdelta_prints:
             # Štítek každé minuty, i za zavřeného trhu: přeskočený = časová díra (#1774)
             self._volumes.cycle(now)

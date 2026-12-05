@@ -10,6 +10,7 @@ nekalibrovaná šablona by zanesla jedinou věc, podle které se kalibruje
 
 import datetime as dt
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import (
@@ -52,6 +53,24 @@ setup_probes = Table(
     # Kontext výskytu (band metriky, geometrie zóny) — surovina fáze 2
     Column("context", JSON, nullable=False, default=dict),
 )
+
+
+#: Stav sondy bez výsledku: nečitelná expirace, settle nejde určit (#1944)
+STATUS_VOID = "closed_void"
+
+
+@dataclass(frozen=True)
+class StoredProbe:
+    """Aktivní sonda z DB pro převzetí po restartu (#1944)."""
+
+    id: int
+    template: str
+    created_ts: dt.datetime
+    direction: str
+    entry: float
+    target: float
+    stop: float
+    context: dict[str, Any]
 
 
 class ProbeRepository:
@@ -101,7 +120,7 @@ class ProbeRepository:
         *,
         status: str,
         closed_ts: dt.datetime,
-        outcome_r: float,
+        outcome_r: float | None,
         mfe: float | None,
         mae: float | None,
     ) -> None:
@@ -111,6 +130,36 @@ class ProbeRepository:
                 .where(setup_probes.c.id == probe_id)
                 .values(status=status, closed_ts=closed_ts, outcome_r=outcome_r, mfe=mfe, mae=mae)
             )
+
+    def active_for(self, symbol: str) -> list[StoredProbe]:
+        """Sondy symbolu ve stavu `active`, vzestupně podle vzniku (převzetí po restartu, #1944).
+
+        Naivní čas (sqlite) je UTC.
+        """
+        stmt = (
+            select(setup_probes)
+            .where(setup_probes.c.symbol == symbol, setup_probes.c.status == "active")
+            .order_by(setup_probes.c.created_ts, setup_probes.c.id)
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).fetchall()
+        return [
+            StoredProbe(
+                id=int(row.id),
+                template=str(row.template),
+                created_ts=(
+                    row.created_ts
+                    if row.created_ts.tzinfo is not None
+                    else row.created_ts.replace(tzinfo=dt.UTC)
+                ),
+                direction=str(row.direction),
+                entry=float(row.entry),
+                target=float(row.target),
+                stop=float(row.stop),
+                context=dict(row.context) if isinstance(row.context, dict) else {},
+            )
+            for row in rows
+        ]
 
     def count(self, symbol: str, template: str) -> int:
         """Počet výskytů — práh fáze 2 je ≥ 30 na instrument (#577)."""
