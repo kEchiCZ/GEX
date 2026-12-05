@@ -480,6 +480,12 @@ class InstrumentPipeline:
     _wide_oi_compared: tuple[tuple[dt.date, dt.datetime], bool | None] | None = field(
         default=None, repr=False
     )
+    #: Nese IBKR archiv aktivní expirace dnešní publikaci? (#1952) None = nevíme
+    ibkr_oi_published: bool | None = field(default=None, repr=False)
+    #: Poslední srovnání: ((den, expirace, poslední IBKR čtení), výsledek) — znovu jen po čtení
+    _ibkr_oi_compared: tuple[tuple[dt.date, str, dt.datetime], bool | None] | None = field(
+        default=None, repr=False
+    )
     # Stav rozvrhu CME z minulého cyklu (#1307) — z něj hrana otevření trhu.
     # None před prvním cyklem: start v zavřeném trhu (víkend, pauza Globexu =
     # okno nasazení) není hrana zavření a první archiv nezahodí (#1674)
@@ -672,6 +678,36 @@ class InstrumentPipeline:
             self.oi_repository.wings_changed_vs, self.symbol, expiry, day, previous
         )
         return None if common == 0 else changed > 0
+
+    async def _watch_ibkr_oi(self, now: dt.datetime) -> None:
+        """Nese IBKR archiv aktivní expirace dnešní publikaci CME? (#1952) Stav pro /status.
+
+        Protějšek `_watch_wide_oi` pro strany uvnitř obálky, na kterých stojí GEX,
+        flip a zdi. Finalita „dvě shodná čtení" (#463) nepozná, že CME OI nevydalo
+        (ES 4. 12. 2026 celý den na OI z 2. 12.). „Nese“ = liší se od téže
+        expirace předchozího obchodního dne aspoň na jedné straně s IBKR měřením.
+        None = publikaci dne nečekáme (`_oi_published`), po okně ještě nebylo IBKR
+        čtení (čtení z 00:00 UTC nese z principu předchozí publikaci) nebo není
+        s čím srovnat. Srovnání jen po novém čtení, jinak jen dotaz na verzi
+        archivu. Bez alertu (Rozhodnuto 5. 12.: #1952 A + C), značku nese UI.
+        """
+        self.ibkr_oi_published = None
+        if not self._oi_published(now):
+            return
+        day, expiry = now.date(), self.runtime.expiry
+        captured, _ = await asyncio.to_thread(
+            self.oi_repository.archive_version, self.symbol, expiry, day
+        )
+        if captured is None or captured < self.settings.oi_publication_utc(day):
+            return
+        key = (day, expiry, captured)
+        if self._ibkr_oi_compared is None or self._ibkr_oi_compared[0] != key:
+            check = await asyncio.to_thread(
+                self.oi_repository.ibkr_vs_previous_day, self.symbol, expiry, day
+            )
+            fresh = None if check is None or check[1] == 0 else check[2] > 0
+            self._ibkr_oi_compared = (key, fresh)
+        self.ibkr_oi_published = self._ibkr_oi_compared[1]
 
     def _oi_refresh_due(self, now: dt.datetime) -> bool:
         """Má se existující snímek dne přečíst znovu? (#463)
@@ -1614,6 +1650,11 @@ class InstrumentPipeline:
         except Exception:
             self.wide_oi_state = None  # neměří se — ne stará čísla bez stáří
             logger.exception("Stáří tasty křídel %s se nepodařilo zjistit", self.symbol)
+        try:
+            await self._watch_ibkr_oi(now)
+        except Exception:
+            self.ibkr_oi_published = None
+            logger.exception("Publikace OI v archivu IBKR %s se nepodařilo ověřit", self.symbol)
 
         # Stav mapy (#1245) — PŘED detektorem, ať feature log nese stav téže
         # minuty; max pain sdílí s tendencí (obnova jen při novém snímku OI).

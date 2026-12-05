@@ -3331,6 +3331,111 @@ def test_wide_oi_status_serializuje_stav_per_symbol(
     }
 
 
+def _ibkr_rows(
+    repository: OIEodRepository, expiry: str, day: dt.date, read: dt.datetime, oi: float
+) -> None:
+    """IBKR strany expirace uvnitř obálky přečtené v `read`."""
+    repository.upsert_many(
+        [
+            OIRecord("ES", expiry, strike, right, day, oi)
+            for strike in (7600.0, 7610.0)
+            for right in "CP"
+        ],
+        read,
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "now", "previous", "previous_oi", "expected"),
+    [
+        ("po čtení po okně, jiné než včera", (2026, 7, 16, 14), (2026, 7, 15), 800.0, True),
+        ("po čtení po okně, stejné jako včera", (2026, 7, 16, 14), (2026, 7, 15), 900.0, False),
+        ("pondělí proti pátku (víkend se přeskočí)", (2026, 7, 13, 14), (2026, 7, 10), 800.0, True),
+        ("před publikačním oknem", (2026, 7, 16, 9), (2026, 7, 15), 900.0, None),
+        ("sobota", (2026, 7, 18, 14), (2026, 7, 17), 900.0, None),
+        ("svátek NYSE (pá 3. 7.)", (2026, 7, 3, 14), (2026, 7, 2), 900.0, None),
+    ],
+)
+async def test_publikace_oi_v_archivu_ibkr_ve_statusu(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+    label: str,
+    now: tuple[int, int, int, int],
+    previous: tuple[int, int, int],
+    previous_oi: float,
+    expected: bool | None,
+) -> None:
+    """#1952 C: `ibkr_oi_published` = strany s IBKR měřením aktivní expirace se liší
+    od předchozího obchodního dne. Bez tasty, bez alertu (Rozhodnuto 5. 12.: A + C)."""
+    settings, writer, repository, publisher = env
+    at = dt.datetime(*now, 30, tzinfo=dt.UTC)
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    pipeline.runtime.expiry = expiry = "20260720"
+    before = dt.date(*previous)
+    _ibkr_rows(repository, expiry, before, settings.oi_publication_utc(before), previous_oi)
+    if label.startswith("pondělí"):
+        for weekend in (dt.date(2026, 7, 11), dt.date(2026, 7, 12)):
+            _ibkr_rows(
+                repository,
+                expiry,
+                weekend,
+                dt.datetime.combine(weekend, dt.time(0, 1), tzinfo=dt.UTC),
+                900.0,
+            )
+    _ibkr_rows(repository, expiry, at.date(), at - dt.timedelta(minutes=20), 900.0)
+    await pipeline._watch_ibkr_oi(at)
+    assert pipeline.ibkr_oi_published is expected, label
+    assert _alerts(publisher) == [], label
+
+
+async def test_publikace_oi_ibkr_az_po_cteni_po_okne_a_srovnani_jen_po_cteni(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Čtení z 00:00 UTC nese z principu předchozí publikaci — do prvního čtení po
+    okně stav None, ne falešné „předchozí publikace“. Srovnání s předchozím dnem
+    jen po novém čtení (jako #1611), jinak jen dotaz na verzi archivu."""
+    settings, writer, repository, publisher = env
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    pipeline.runtime.expiry = expiry = "20260720"
+    day = dt.date(2026, 7, 16)
+    publication = settings.oi_publication_utc(day)
+    _ibkr_rows(repository, expiry, dt.date(2026, 7, 15), publication - dt.timedelta(days=1), 900.0)
+    _ibkr_rows(repository, expiry, day, dt.datetime(2026, 7, 16, 0, 1, tzinfo=dt.UTC), 900.0)
+    calls: list[dt.date] = []
+    original = repository.ibkr_vs_previous_day
+
+    def counting(symbol: str, expiry: str, day: dt.date) -> tuple[dt.date, int, int] | None:
+        calls.append(day)
+        return original(symbol, expiry, day)
+
+    monkeypatch.setattr(repository, "ibkr_vs_previous_day", counting)
+    await pipeline._watch_ibkr_oi(publication + dt.timedelta(minutes=5))
+    assert pipeline.ibkr_oi_published is None and calls == []
+    _ibkr_rows(repository, expiry, day, publication + dt.timedelta(minutes=10), 900.0)
+    for minute in range(11, 15):
+        await pipeline._watch_ibkr_oi(publication + dt.timedelta(minutes=minute))
+    assert pipeline.ibkr_oi_published is False and len(calls) == 1
+    _ibkr_rows(
+        repository, expiry, day, publication + dt.timedelta(minutes=40), 950.0
+    )  # pozdní publikace
+    await pipeline._watch_ibkr_oi(publication + dt.timedelta(minutes=41))
+    assert pipeline.ibkr_oi_published is True and len(calls) == 2
+
+
+def test_ibkr_oi_status_serializuje_stav_per_symbol(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+) -> None:
+    """`/status.ibkr_oi_published` per symbol včetně null (nevíme); bez pipeline nic."""
+    from gexlens_engine.__main__ import _ibkr_oi_status
+
+    settings, writer, repository, publisher = env
+    es = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    nq = make_pipeline("NQ", 24000.0, settings, writer, repository, publisher)
+    assert _ibkr_oi_status([]) == {}
+    es.ibkr_oi_published = False
+    assert _ibkr_oi_status([es, nq]) == {"ibkr_oi_published": {"ES": False, "NQ": None}}
+
+
 # ── Sběrače jednou po settle mimo minutový cyklus (#1701) ─────────
 
 
