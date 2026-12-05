@@ -254,6 +254,8 @@ def _map_samples(
     gex_abs = [
         abs(row.total_gex) for row in levels if row.total_gex is not None and start <= row.ts < end
     ]
+    if not gex_abs:
+        return None  # agregát seance bez |GEX| nevzniká (`session_stats`)
     dominance = _read_dominance(expiry_dir / "walldom" / f"{day}.parquet", start, end)
     gamma_abs = _read_gamma_abs(
         expiry_dir / "gexprofile" / f"{day}.parquet",
@@ -288,7 +290,8 @@ def read_day_state(
         data_dir / "snapshots", symbol, expiry, window, minutes, set(iv_minutes)
     )
     # Okno 10 min: tok a cena symbolu, přes roll spojité; o minutu víc na hraniční minutu
-    since = max(window.session_start, now - dt.timedelta(minutes=SLOPE_LOOKBACK_MIN + 1))
+    minute = now.replace(second=0, microsecond=0)
+    since = max(window.session_start, minute - dt.timedelta(minutes=SLOPE_LOOKBACK_MIN + 1))
     flow_rows = _read_flow_rows(derived, symbol, window, since, flow_sources)
     # Cena minuty t = close baru t − 1: týž bar, jehož close nese feature log minuty t
     earliest = min([since, *iv_minutes])

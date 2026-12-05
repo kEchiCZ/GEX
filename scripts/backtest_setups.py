@@ -151,9 +151,12 @@ def option_flows(
       seance — živý `on_minute` ji pozná ze štítků. Cyklus po ní nic neměří
       a kontrakt zůstane v mezeře, dokud objem nepřeroste hodnotu z toho
       cyklu (kotva); první změna jen založí stav. Restart procesu (catch-up
-      minuta #518) živý engine začíná s prázdným stavem: replay po něm
-      zahodí maximum i kotvy kontraktu a první objem jen založí stav.
+      minuta #518) je jen mezera: živý engine naváže maximum seance z partic
+      (#1944, Rozhodnuto 5. 12. A v #1094), kotvy ne. Replay po něm drží
+      maximum, zahodí kotvy a první objem kontraktu jen založí stav.
       Limit: cyklus = minuta s barem v partici, včetně baru z backfillu.
+      Živý engine naváže maximum ze všech minut pipeline, replay jen z cyklů;
+      liší se jen kontrakt, jehož objem v minutě bez baru přerostl další cykly.
       Živý engine bar dávky po probuzení ještě nemusel mít (minuta bez baru,
       #1346), kotvu pak založí až další minuta s bary a o minutu objemu
       přijde navíc.
@@ -315,26 +318,31 @@ def _flows_session_max(
         if "anchor" not in fed:
             fed = fed.assign(anchor=float("nan"))
         fed = fed.sort_values([*_CONTRACT, "session", "ts_min"], kind="stable")
-        # Stav kontraktu = seance a život procesu (restart začíná prázdný: bez
-        # maxima i kotev, jako nový `SessionVolumes`)
-        seance = [*_CONTRACT, "session", "life"]
+        # Maximum kontraktu patří seanci, i přes restart (#1944: nový proces ho
+        # naváže z partic); kotvy časové díry patří životu procesu
+        seance = [*_CONTRACT, "session"]
+        life = [*seance, "life"]
         fed = fed.assign(maximum=fed.groupby(seance, sort=False)["volume"].cummax())
         by_seance = fed.groupby(seance, sort=False)
         reference = by_seance["maximum"].shift()
         # Kontrakt bez objemu v předchozím cyklu = mezera; první výskyt v seanci
-        # a po restartu referenci nemá — oba jen založí stav (`volume_increment`).
-        # Cyklus po časové díře nic neměří.
+        # referenci nemá, první objem po restartu je mezera (`SessionVolumes.restore`)
+        # — oba jen založí stav (`volume_increment`). Cyklus po časové díře nic neměří.
         anchor_here = fed["anchor_here"].astype(bool)
+        first_of_life = fed.groupby(life, sort=False).cumcount().eq(0)
         measured = (
-            reference.notna() & by_seance["ts_min"].shift().eq(fed["previous_cycle"]) & ~anchor_here
+            reference.notna()
+            & by_seance["ts_min"].shift().eq(fed["previous_cycle"])
+            & ~anchor_here
+            & ~first_of_life
         )
         # A+ (#1774): úsek od cyklu po díře (nebo přenesené kotvy) čeká, dokud
         # objem kotvu nepřeroste; první změna jen založí stav. Přenesený řádek
         # nese maximum, ne surový objem — změnu nedává.
         start = fed["volume"].where(anchor_here, fed["anchor"])
         boundary = start.notna()
-        fed = fed.assign(segment=boundary.groupby([fed[key] for key in seance]).cumsum())
-        segment = [*seance, "segment"]
+        fed = fed.assign(segment=boundary.groupby([fed[key] for key in life]).cumsum())
+        segment = [*life, "segment"]
         anchor = start.groupby([fed[key] for key in segment]).transform("first")
         changed = fed["volume"].gt(anchor) & ~fed["carried"].astype(bool)
         changes_before = changed.groupby([fed[key] for key in segment]).cumsum() - changed
