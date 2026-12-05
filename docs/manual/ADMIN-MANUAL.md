@@ -471,7 +471,7 @@ vlastníka přepíše na `active` s epochou o 1 vyšší: s API z #1848 přes `P
 (viz výše), jinak celý soubor najednou přes dočasný soubor a `mv` jako uid 10001. Jinak
 engine na serveru po nasazení přestane sbírat a hrozí nečinnost instance Oracle.
 
-### Řádné zastavení a navázání denního stavu (#1849, #1943, dodatky ADR-0024 2026-12-03 a 2026-12-04)
+### Řádné zastavení a navázání denního stavu (#1849, #1943, #1944, dodatky ADR-0024 2026-12-03 až 2026-12-05)
 
 **SIGTERM** (`docker stop`, nasazení, `docker compose up -d` se změnou služby) je řádné
 zastavení aktivního běhu:
@@ -535,14 +535,38 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
   historie detektorů začíná prázdná“, „…cooldowny, série stopů a blokace směru začínají
   prázdné“, „…upozornění na brzdu se po startu může zopakovat“). Dotčená část pak začne
   prázdná jako před #1943 a pipeline běží dál.
+- **maximum objemu seance, tendenci, stav mapy a sondy T9** (#1944, `daystate.restore_day_state`),
+  jednou při založení pipeline mimo minutový cyklus. Řady expirace se berou jen z minut
+  pipeline: po settle od minuty po settle, protože před rollem novou expiraci psal sekundár.
+  - Maximum denního kumulativu objemu per kontrakt (#1602) ze `snapshots` minut s `levels`
+    dostanou tracker CumΔ, setupy i tendence. Restart je mezera: první hodnota kontraktu jen
+    založí stav a propad feedu pod maximum z doby před restartem tok nedá. Přehrání backtestu
+    počítá totéž (Rozhodnuto 5. 12. A v #1094).
+  - Tendence (pravidla v5): hystereze pásma z PG `tendency` téže seance i v rollu, okno
+    10 min z `flow` a cen minut, okno 30 min (zdi, ATM IV) z `levels` a `snapshots`. Cena
+    minuty je close baru minuty před ní (Rozhodnuto 5. 12. A). Sklon CumΔ po restartu
+    uprostřed seance dál 10 minut chybí, protože CumΔ přes restart je mezera.
+  - Stav mapy: start uprostřed US RTH dostane vzorky minut RTH před startem, takže agregát
+    po settle nese celý den.
+  - Sondy T9: aktivní sondy z PG `setup_probes` se dohodnotí z barů v particích do zásahu
+    nebo timeoutu v settle své expirace. Sonda bez čitelné expirace se uzavře stavem
+    `closed_void` bez výsledku (Rozhodnuto 5. 12. A). Log INFO „Sondy T9 ES: převzato
+    3 aktivních sond z DB“ a WARNING „sonda 10 bez čitelné expirace … uzavřena closed_void“.
+
+  Log INFO „ES 20261204: stav seance 2026-12-04 navázán z partic a PG (#1944) — maximum
+  objemu 202 kontraktů, okna tendence 12/12/31/31 minut (tok/cena/zdi/IV), hystereze …
+  minut, vzorky stavu mapy 341, okno expirace od 2026-12-03 23:00 UTC, čtení … ms“.
+  Čtení trvá v kontejneru 0,3–0,6 s, první v procesu ~2,4 s (`scripts/measure_day_restore_1944.py`).
+  Chyba čtení partic nebo PG je ERROR s tracebackem („…denní stav z partic seance nejde
+  přečíst“, „…tendence seance nejde přečíst“, „…aktivní sondy nejde převzít z DB“). Dotčená
+  část začne prázdná a pipeline běží dál.
 
 Díra zůstává dírou: minuty mezi poslední zapsanou a první novou se nedokreslují a první
 minuta po startu nese `catch_up` (popisek „od HH:MM“ v UI). Nenavazuje se deduplikace hranových
 alertů (po restartu nejvýš jeden alert navíc na druh) a rozpracovaný průchod OI archivu (start
-ho přečte znovu, zápis je idempotentní). Tendenci, maximum objemu seance, stav mapy a sondy
-T9 navazuje F17c #1944; do té doby začínají po startu prázdné. Proto má první živá minuta po
-startu toky opcí 0, stejně jako minuta po živé díře (#1774). Celá inventura je v dodatcích
-ADR-0024 2026-12-03 a 2026-12-04.
+ho přečte znovu, zápis je idempotentní). První živá minuta po startu má toky opcí 0, protože
+restart je mezera i s navázaným maximem objemu (#1602, #1774). Celá inventura je v dodatcích
+ADR-0024 2026-12-03 až 2026-12-05.
 
 ### Provozní upozornění při zavřeném trhu (#1307)
 
