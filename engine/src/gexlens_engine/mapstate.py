@@ -243,6 +243,26 @@ class MapStateCollector:
                     f"{record.thin_share:.0%}" if record.thin_share is not None else "—",
                 )
 
+    def seed(
+        self,
+        session: dt.date,
+        gex_abs: list[float],
+        gamma_abs: list[float],
+        dominance: list[float],
+        thin_flags: list[bool],
+    ) -> None:
+        """Vzorky seance z minut US RTH před startem (F17c #1944).
+
+        Start uprostřed RTH (pád, přepojení, nasazení) by jinak zapsal po settle
+        agregát jen z minut od startu. První minuta jiné seance vzorky smaže
+        (`_samples_for`), takže stav jiné seance se nepřenese.
+        """
+        self._samples_for = session
+        self._gex_abs = list(gex_abs)
+        self._gamma_abs = list(gamma_abs)
+        self._dominance = list(dominance)
+        self._thin_flags = list(thin_flags)
+
     def _load_history(self, session: dt.date) -> MapHistory:
         rows = self.repository.history_before(self.symbol, session, window=WINDOW_SESSIONS)
         return history_thresholds(

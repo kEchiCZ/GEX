@@ -280,7 +280,7 @@ Minutový cyklus (`runtime.EngineRuntime.run_cycle`):
 1. **Sweep** — `SubscriptionScheduler` projede řetězec v dávkách (ATM±30 každý cyklus, křídla každý 3.), nekompletní kontrakty přes repair frontu, výsledek do in-memory cache. Dávky jdou od ATM. **Když první dávka nedodá ani jednu kotaci** (Error 1100, souběh s mobilem, Gateway dolů), sweep skončí po ní: zbytek dávek a repair se přeskočí a kontrakty zůstanou stale se stářím (#1710). Při výpadku tak sweep stojí jeden `BATCH_TIMEOUT_S`, ne 8–36 s, a kolo ES, NQ a sekundárů se vejde do minuty. Ticho je stav feedu, ne vada kontraktu: backoff se neeskaluje a do kol `strikes_stalled` se nepočítá, takže po návratu IBKR je ATM čerstvé hned v prvním sweepu. Úplný výpadek hlásí `greeks_stalled` a fallback řetězu. Hlášení jde hranově: `Sweep ES 20261110: první dávka bez jediné kotace — IBKR mlčí; …` jako varování, při zavřeném trhu jen INFO (při restartu Gateway „API spojení není (Not connected u N kontraktů)“ místo tracebacku u každého kontraktu), a při návratu `… první dávka zase dodává kotace — sweep znovu celý`. **Zamrznutí procesu** (#1784): stáří kotace (`stale_age`) měří monotónní hodiny, které ve VM WSL2 přes spánek hostitele stojí. Sweep proto porovná, o kolik od minulého sweepu pokročily nástěnné a monotónní hodiny. Když nástěnné utečou o víc než 30 s (`CLOCK_FREEZE_THRESHOLD_S` ve `scheduler.py`), sweep zahodí cache kotací a ten cyklus nic nestáhne: minuta zůstane mezerou ve snapshotu. **Minuta bez jediné použitelné kotace** (prázdná cache po zamrznutí nebo samé prošlé kotace) nezapíše ani nepublikuje `levels`, `levels2`, `walldom`, `ladder` a FA vrstvu a `last_levels` pipeline je v ní prázdné, takže setupy, mapa i verdikt ji vidí jako chybějící levels. Dřív se z prázdného vstupu zapsal řádek `levels` s `total_gex` 0 a bez zdí (nález 30. 11. v #1784). Řady z tisků a z archivu OI (`flow`, `netflow`, `oiwalls`, bary) na kotacích nestojí a píšou se dál. V logu `žádná použitelná kotace (N řádků snapshotu, M prošlých) — levels, zdi, žebřík ani FA se nepíšou, minuta je mezerou (#1784)`. Další sweep jde celý i s křídly, jako po startu. V logu: `Proces stál: od minulého sweepu utekly nástěnné hodiny monotónním o N s (spánek hostitele?) — zahazuji M kotací z cache, minuta zůstane mezerou (#1784)`. Bez opravy nesla 6. 11. první minuta po spánku kotace z doby před ním se stářím 2,7–14 s.
 2. **Snapshot** — cache → `SnapshotRow` (OI z ranního archivu) → atomický zápis Parquet.
 3. **Výpočty** — GEX per strike (naivní dealer model, vyměnitelná strategie) → levels (flip interpolovaně, walls, centroid) → zápis do `derived/levels`.
-4. **Cum Δ** — `begin_cycle` jednou za cyklus zafixuje verdikt minuty (ADR-0057 bod 3: běží trade větev, nebo mezera). Bar větev rozkládá přírůstek objemu (printvol, pokrytí). Od v6 je přírůstek objemu (tracker, Δ Flow C/P a `opt_vol` setupů, hlas `delta_flow` tendence, replay) proti **maximu seance** (`compute/volume.py`, #1602, ADR-0057 doplněk 22. 10.). Pokles i návrat k maximu dají 0 a pokles zaloguje varování jednou za kontrakt a seanci. Kontrakt po cyklu bez objemu jen založí stav s referencí max(reference, hodnota). Setupy a tendence navíc volají `SessionVolumes.cycle` se štítkem každé minuty, i bez barů a za zavřeného trhu. Po přeskočené minutě (časová díra: zamrzlý proces, ztracená minuta; #1774, ADR-0057 doplněk 12. 11.) zůstane každý kontrakt v mezeře, dokud objem nepřeroste hodnotu z prvního cyklu po díře, a první změna jen založí stav (A+). Restart díru nedává, engine začíná prázdný. Pod v5 se přírůstek počítá proti poslední hodnotě. Znaménko toku pod mechanikou v5 (zdroj `midpoint`) dává minutový midpoint test, od v6 (zdroj `aggressor`) jen tisky dxFeed `TimeAndSale` se stranou (`add_dx_trade`, aktivní i sekundární řetěz přes trasy tisků). Od v6 se tisky řežou v okamžiku vzorku trade větve (`seal`), takže řádek minuty nese tisky mezi dvěma vzorky. Interval od minulého vzorku delší než práh ticha (180 s v RTH, 600 s v Globexu) je mezera stejně jako pád streamu: zamrzlý proces tisky z té doby nedostal (#1774). Tisky nové seance přijaté před rollem trackeru čekají stranou a nese je první řádek seance. Minuta v mezeře má pod v6 CumΔ NULL. `close_minute` → `derived/flow` (sekundární řetěz minutu uzavře kvůli netu a řádek zahodí).
+4. **Cum Δ** — `begin_cycle` jednou za cyklus zafixuje verdikt minuty (ADR-0057 bod 3: běží trade větev, nebo mezera). Bar větev rozkládá přírůstek objemu (printvol, pokrytí). Od v6 je přírůstek objemu (tracker, Δ Flow C/P a `opt_vol` setupů, hlas `delta_flow` tendence, replay) proti **maximu seance** (`compute/volume.py`, #1602, ADR-0057 doplněk 22. 10.). Pokles i návrat k maximu dají 0 a pokles zaloguje varování jednou za kontrakt a seanci. Kontrakt po cyklu bez objemu jen založí stav s referencí max(reference, hodnota). Setupy a tendence navíc volají `SessionVolumes.cycle` se štítkem každé minuty, i bez barů a za zavřeného trhu. Po přeskočené minutě (časová díra: zamrzlý proces, ztracená minuta; #1774, ADR-0057 doplněk 12. 11.) zůstane každý kontrakt v mezeře, dokud objem nepřeroste hodnotu z prvního cyklu po díře, a první změna jen založí stav (A+). Restart díru nedává: je mezera, maximum seance engine naváže z partic (#1944, kap. 5 Řádné zastavení a navázání). Pod v5 se přírůstek počítá proti poslední hodnotě. Znaménko toku pod mechanikou v5 (zdroj `midpoint`) dává minutový midpoint test, od v6 (zdroj `aggressor`) jen tisky dxFeed `TimeAndSale` se stranou (`add_dx_trade`, aktivní i sekundární řetěz přes trasy tisků). Od v6 se tisky řežou v okamžiku vzorku trade větve (`seal`), takže řádek minuty nese tisky mezi dvěma vzorky. Interval od minulého vzorku delší než práh ticha (180 s v RTH, 600 s v Globexu) je mezera stejně jako pád streamu: zamrzlý proces tisky z té doby nedostal (#1774). Tisky nové seance přijaté před rollem trackeru čekají stranou a nese je první řádek seance. Minuta v mezeře má pod v6 CumΔ NULL. `close_minute` → `derived/flow` (sekundární řetěz minutu uzavře kvůli netu a řádek zahodí).
 5. **Bary podkladu** — 5s reqRealTimeBars agregované na 1min → `derived/bars`.
 6. **Push do API** — `/internal/status` + kanály `levels.*`, `flow.*`, `price.*`.
 
@@ -471,7 +471,7 @@ vlastníka přepíše na `active` s epochou o 1 vyšší: s API z #1848 přes `P
 (viz výše), jinak celý soubor najednou přes dočasný soubor a `mv` jako uid 10001. Jinak
 engine na serveru po nasazení přestane sbírat a hrozí nečinnost instance Oracle.
 
-### Řádné zastavení a navázání denního stavu (#1849, #1943, dodatky ADR-0024 2026-12-03 a 2026-12-04)
+### Řádné zastavení a navázání denního stavu (#1849, #1943, #1944, dodatky ADR-0024 2026-12-03 až 2026-12-05)
 
 **SIGTERM** (`docker stop`, nasazení, `docker compose up -d` se změnou služby) je řádné
 zastavení aktivního běhu:
@@ -535,14 +535,38 @@ z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
   historie detektorů začíná prázdná“, „…cooldowny, série stopů a blokace směru začínají
   prázdné“, „…upozornění na brzdu se po startu může zopakovat“). Dotčená část pak začne
   prázdná jako před #1943 a pipeline běží dál.
+- **maximum objemu seance, tendenci, stav mapy a sondy T9** (#1944, `daystate.restore_day_state`),
+  jednou při založení pipeline mimo minutový cyklus. Řady expirace se berou jen z minut
+  pipeline: po settle od minuty po settle, protože před rollem novou expiraci psal sekundár.
+  - Maximum denního kumulativu objemu per kontrakt (#1602) ze `snapshots` minut s `levels`
+    dostanou tracker CumΔ, setupy i tendence. Restart je mezera: první hodnota kontraktu jen
+    založí stav a propad feedu pod maximum z doby před restartem tok nedá. Přehrání backtestu
+    počítá totéž (Rozhodnuto 5. 12. A v #1094).
+  - Tendence (pravidla v5): hystereze pásma z PG `tendency` téže seance i v rollu, okno
+    10 min z `flow` a cen minut, okno 30 min (zdi, ATM IV) z `levels` a `snapshots`. Cena
+    minuty je close baru minuty před ní (Rozhodnuto 5. 12. A). Sklon CumΔ po restartu
+    uprostřed seance dál 10 minut chybí, protože CumΔ přes restart je mezera.
+  - Stav mapy: start uprostřed US RTH dostane vzorky minut RTH před startem, takže agregát
+    po settle nese celý den.
+  - Sondy T9: aktivní sondy z PG `setup_probes` se dohodnotí z barů v particích do zásahu
+    nebo timeoutu v settle své expirace. Sonda bez čitelné expirace se uzavře stavem
+    `closed_void` bez výsledku (Rozhodnuto 5. 12. A). Log INFO „Sondy T9 ES: převzato
+    3 aktivních sond z DB“ a WARNING „sonda 10 bez čitelné expirace … uzavřena closed_void“.
+
+  Log INFO „ES 20261204: stav seance 2026-12-04 navázán z partic a PG (#1944) — maximum
+  objemu 202 kontraktů, okna tendence 12/12/31/31 minut (tok/cena/zdi/IV), hystereze …
+  minut, vzorky stavu mapy 340, okno expirace od 2026-12-03 23:00 UTC, čtení … ms“.
+  Čtení trvá v kontejneru 0,3–0,6 s, první v procesu ~2,4 s (`scripts/measure_day_restore_1944.py`).
+  Chyba čtení partic nebo PG je ERROR s tracebackem („…denní stav z partic seance nejde
+  přečíst“, „…tendence seance nejde přečíst“, „…aktivní sondy nejde převzít z DB“). Dotčená
+  část začne prázdná a pipeline běží dál.
 
 Díra zůstává dírou: minuty mezi poslední zapsanou a první novou se nedokreslují a první
 minuta po startu nese `catch_up` (popisek „od HH:MM“ v UI). Nenavazuje se deduplikace hranových
 alertů (po restartu nejvýš jeden alert navíc na druh) a rozpracovaný průchod OI archivu (start
-ho přečte znovu, zápis je idempotentní). Tendenci, maximum objemu seance, stav mapy a sondy
-T9 navazuje F17c #1944; do té doby začínají po startu prázdné. Proto má první živá minuta po
-startu toky opcí 0, stejně jako minuta po živé díře (#1774). Celá inventura je v dodatcích
-ADR-0024 2026-12-03 a 2026-12-04.
+ho přečte znovu, zápis je idempotentní). První živá minuta po startu má toky opcí 0, protože
+restart je mezera i s navázaným maximem objemu (#1602, #1774). Celá inventura je v dodatcích
+ADR-0024 2026-12-03 až 2026-12-05.
 
 ### Provozní upozornění při zavřeném trhu (#1307)
 

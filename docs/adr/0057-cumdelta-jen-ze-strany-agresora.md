@@ -460,7 +460,8 @@ variantou B, tedy s bumpem v6 (20. 10.), a minuta po mezeře v objemu je B, i v 
   - Mezera = kontrakt v minulém cyklu objem nenesl (NULL z tasty fallbacku, chybějící nebo
     stará kotace). Jinak by celý objem výpadku spadl do jedné minuty: ES 2. 10. 19:18 UTC
     C 44 243 / P 49 343.
-  - Nová seance (17:00 CT) stav maže, restart začíná prázdný.
+  - Nová seance (17:00 CT) stav maže. Restart od #1944 naváže maximum seance z partic a je
+    jen mezerou (dodatek ADR-0024 2026-12-05); do té doby začínal prázdný.
   - Totéž počítají API a frontend od #1630 a #1636. Daily ale minutu po mezeře započte.
 - **Kde pravidlo platí (jen pod v6):**
   - bar větev trackeru pod tisky (`CumDeltaTracker.add_volume`: `printvol`, pokrytí):
@@ -572,7 +573,8 @@ díru a bod 3 (verdikt minuty) o interval mezi vzorky. Platí jen pod v6.
 
 - **Časová díra** = přeskočená minuta cyklu (štítek − předchozí > 1 min). Vzniká při zamrzlém
   procesu (spánek notebooku 6. 11. 08:55–15:11 UTC) a při ztracené minutě přetaženého kola.
-  Restart procesu časovou dírou není: engine začíná prázdný a minuta je catch-up (#518).
+  Restart procesu časovou dírou není: minuta je catch-up (#518) a engine od #1944 naváže
+  maximum seance z partic, kotvy ne (dodatek ADR-0024 2026-12-05).
 - **Objem po časové díře (A+)**, `SessionVolumes.cycle`:
   - Proč: první sweep po probuzení nesl u 208 z 318 kontraktů ES objem z doby před spánkem
     (z cache), a to se `stale_age` 0–14 s. Čerstvý objem přinesl u ATM až další sweep (15:12,
@@ -591,7 +593,9 @@ díru a bod 3 (verdikt minuty) o interval mezi vzorky. Platí jen pod v6.
       barů a za zavřeného trhu;
     - replay `option_flows` bere díru ze zapsaných minut partice (přeskočená minuta mezi cykly
       téže seance) a restart z partice `catchup`;
-    - restart dělí v replayi stav kontraktu jako nový proces: zahodí se maximum i kotvy.
+    - restart dělí v replayi stav kontraktu jako nový proces: zahodí se kotvy, první objem
+      jen založí stav a maximum seance od #1944 zůstává (Rozhodnuto 5. 12. A v #1094; do té
+      doby se zahodilo i maximum).
       Díra se nepočítá do prvního cyklu nového procesu, protože jeho první `roll` stav
       i rozpracovanou díru smaže. Limit replaye z doplňku 22. 10. tím pro restart s catch-up
       minutou padá. Restart bez catch-up minuty (start na začátku dne UTC) replay dál nepozná;

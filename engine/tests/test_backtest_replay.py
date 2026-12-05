@@ -490,7 +490,8 @@ def _live_flows(
 
     Štítek `on_minute` (`SessionVolumes.cycle`, #1774) dostane každý cyklus
     a minuty bez baru v `labels`; v minutě z `restarts` začne nový proces
-    (nový engine s prázdným stavem, catch-up #518).
+    (catch-up #518): nový engine, který naváže maximum seance z kotací
+    zapsaných před restartem (`restore_volumes`, #1944).
     """
     repository = SetupsRepository(create_engine(f"sqlite+pysqlite:///{tmp_path / 's.db'}"))
     repository.ensure_schema()
@@ -512,6 +513,16 @@ def _live_flows(
     for ts in sorted({*by_ts, *labels}):
         if ts in restart_set:
             engine = new_engine()
+            session = trading_session_date(ts)
+            maxima: dict[Any, float] = {}
+            for before, quotes in cycles:
+                if before >= ts or trading_session_date(before) != session:
+                    continue
+                for contract, cached in quotes.items():
+                    if cached.snapshot.volume is not None:
+                        volume = float(cached.snapshot.volume)
+                        maxima[contract] = max(maxima.get(contract, volume), volume)
+            engine.restore_volumes(session, maxima)
         engine._volumes.cycle(ts)
         if ts not in by_ts:
             continue
@@ -644,8 +655,8 @@ def test_option_flows_v6_casova_dira_spanek_a_ztracena_minuta_parita(tmp_path: P
 
 
 def test_option_flows_v6_restart_s_catch_up_jen_zalozi_stav_parita(tmp_path: Path) -> None:
-    """Restart procesu (catch-up #518): živý engine začíná prázdný — cyklus po restartu
-    nic neměří, další už ano (bez kotvy A+). Dřív replay započetl objem výpadku."""
+    """Restart procesu (catch-up #518) je mezera — cyklus po restartu nic neměří, další
+    už ano (bez kotvy A+). Dřív replay započetl objem výpadku."""
     module = _load()
     module.set_data_root(str(tmp_path))
     call = next(iter(VOLUME_PLAN))
@@ -682,10 +693,11 @@ def test_option_flows_v6_prenesena_kotva_pod_maximem_parita(tmp_path: Path) -> N
 
 
 def test_option_flows_v6_restart_pak_ztracena_minuta_a_propad_parita(tmp_path: Path) -> None:
-    """Nový proces začíná prázdný: bez maxima, kotev i rozpracované díry.
+    """Nový proces naváže maximum seance (#1944), kotvy ani rozpracovanou díru ne.
 
     Catch-up 17:30 bez baru, 17:31 ztracená: 17:32 je první cyklus procesu a jen založí
-    stav (první `roll` díru smaže), 17:33 se měří. Maximum před restartem (500) neplatí."""
+    stav (první `roll` díru smaže). Maximum před restartem (500) platí dál: propad feedu
+    400 → 405 → 410 pod ním tok nedá (#1602), dřív replay i engine započetly 5 + 5."""
     module = _load()
     module.set_data_root(str(tmp_path))
     call = next(iter(VOLUME_PLAN))
@@ -704,7 +716,7 @@ def test_option_flows_v6_restart_pak_ztracena_minuta_a_propad_parita(tmp_path: P
         pd.DataFrame({"ts_min": [restart]}),
     )
     replayed = _replay_flows(module, cycles)
-    assert [row[2] for row in replayed] == [0.0, 400.0, 0.0, 5.0, 5.0]
+    assert [row[2] for row in replayed] == [0.0, 400.0, 0.0, 0.0, 0.0]
     live = _live_flows(tmp_path, cycles, labels=[restart], restarts=[restart])
     assert replayed == [pytest.approx(row) for row in live]
 

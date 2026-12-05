@@ -167,10 +167,10 @@ další start navazuje, jsou tak úplné.
 | Živá upozornění plánu QQQ | PG `option_plans.live_alerts` | PG, přechody z celého dne | restart je neposílá znovu (F3b #1757) |
 | `catch_up` první minuty | runtime | z návrhu | první sweep po startu (bod 3) |
 | Historie detektorů setupů (až 400 min), cooldown šablon, série stopů, blokace směru, deduplikace brzdy | `SetupEngine` | `features`, PG `setups` | **navazuje se od F17b** (#1943, dodatek 2026-12-04) |
-| Hystereze a okna tendence | `tendency.py` | PG `tendency`, `flow` | F17c #1944 |
-| Maximum objemu seance per kontrakt (3 instance) | `SessionVolumes` | `snapshots.volume` | F17c #1944 |
-| Vzorky stavu mapy | `mapstate.py` | `read_session_stats`, `features` | F17c #1944 |
-| Aktivní sondy T9 | PG `setup_probes` | PG | F17c #1944 |
+| Hystereze a okna tendence | `tendency.py` | PG `tendency`, `flow`, `bars`, `levels`, `snapshots` | **navazuje se od F17c** (#1944, dodatek 2026-12-05) |
+| Maximum objemu seance per kontrakt (3 instance) | `SessionVolumes` | `snapshots.volume` minut s `levels` | **navazuje se od F17c** (#1944, dodatek 2026-12-05) |
+| Vzorky stavu mapy | `mapstate.py` | `levels`, `walldom`, `gexprofile` × `bars`, `features.thin_map` | **navazuje se od F17c** (#1944, dodatek 2026-12-05) |
+| Aktivní sondy T9 | PG `setup_probes` | PG, cesta ceny z `bars` | **převzetí od F17c** (#1944, dodatek 2026-12-05) |
 | Deduplikace hranových alertů (`oi_missing`, `oi_refresh_failed`, `wide_oi_stale`, `vol_concentration`) | pipeline | nejde, alerty se neukládají | nenavazuje se: po restartu nejvýš jeden alert navíc na druh (dedup Telegramu 10 min v API) |
 | Rozpracovaný průchod OI archivu | pipeline (`_oi_pass`) | nejde | nenavazuje se: start ho přečte znovu (ES ~1 400 kontraktů), zápis je idempotentní |
 | Hlídače, cooldowny a cache procesu (blízkost úrovní, BS fallback, disk, cooldown založení pipeline, poslední hodnoty minuty) | proces | — | nenavazují se, startují ve výchozím stavu |
@@ -255,3 +255,82 @@ pyarrow. Dobu čtení v kontejneru (bind mount) uvádí log navázání historie
 * **Mimo F17b:** první živá minuta po startu má toky opcí 0, protože maxima objemu seance
   (`SessionVolumes`) se zakládají stejně jako po živé díře (#1774). Navazuje je F17c #1944
   spolu s tendencí, stavem mapy a sondami T9.
+
+## Dodatek 2026-12-05 (#1944): maximum objemu, tendence, stav mapy a sondy T9
+
+Zbytek inventury dodatku 2026-12-03 navazuje F17c. Po založení pipeline (start, pád, přepojení
+IBKR, roll v settle) zavolá `create_pipeline` před první minutou `daystate.restore_day_state`.
+Partice se čtou jednou přes `asyncio.to_thread` (`read_day_state`), PG zvlášť. Okno je seance
+okamžiku startu (`session_bounds`, obě UTC partice): stav včerejší, sobotní ani nedělní seance
+se nenačte a nedělní otevření v 17:00 CT začíná od nuly. Řady expirace (`levels`, `snapshots`)
+se berou jen z **minut pipeline**: od začátku seance, po settle seance od minuty po settle.
+Snímky a levels nové expirace před rollem psal sekundární runtime, ty živá pipeline neviděla.
+Tok a cena patří symbolu a přes roll jdou spojitě. Golden testy jsou beze změny: mění se
+navázání stavu, ne vzorce, prahy ani váhy.
+
+* **Maximum objemu seance** (#1602) per kontrakt je maximum `snapshots.volume` minut pipeline
+  aktivní expirace. Dostanou ho všechny tři instance `SessionVolumes` (tracker CumΔ, setupy,
+  tendence) přes `SessionVolumes.restore`. Restart je jen mezera: reference = max(dosavadní,
+  navázaná) a první hodnota kontraktu po startu přírůstek neměří, jen založí stav. Kotvy
+  časové díry (#1774) se nenavazují, protože nový proces má čerstvé kotace, ne cache z doby
+  před dírou. Propad feedu po restartu proto už tok nedá. Dřív nový proces začínal bez maxima
+  a návrat feedu k hodnotě před restartem započetl znovu. Tracker procesu si seanci navázání
+  zafixuje, takže první cyklus jiné seance (start těsně před 17:00 CT) stav smaže. Tracker
+  předaný sekundárem v rollu má vyšší referenci a zůstane mu. Maximum trackeru je i objem
+  strany za seanci FA odhadu (ADR-0061 bod 1): `oiest`, `levelsfa` a `gexprofilefa` po
+  restartu počítají s navázaným maximem, dřív s prvním kumulativem po startu.
+* **Přehrání backtestu zrcadlí maximum přes restart** (Rozhodnuto 5. 12. A v #1094):
+  `scripts/backtest_setups.py option_flows` drží maximum kontraktu přes catch-up minutu
+  v rámci seance, první objem po ní je mezera a kotvy se zahodí. Testy parity restartu se
+  změnily: maximum 500 před restartem a feed 400 → 405 → 410 po něm dají tok 0 + 0 místo
+  5 + 5. Limit: živý engine bere maximum ze všech minut pipeline, přehrání jen z cyklů
+  (minut s barem). Liší se jen kontrakt, jehož objem v minutě bez baru přerostl další cykly.
+* **Tendence** (jen pravidla v5, mechanika v6). Stav se načte při založení pipeline
+  (`TendencySeed`) a aplikuje se v první minutě `on_minute`, jen z minut před ní a jen ve
+  stejné seanci. Minutu, kterou starý proces zapsal a nový počítá znovu, tak živý výpočet
+  nahradí.
+  * Hystereze pásma se navazuje z PG `tendency` téže seance a verze vah
+    (`TendencyRepository.session_scores`). Uložená skóre se přehrají týmž `BandHysteresis.update`
+    (`restore_hysteresis`), takže pásmo, rozpracované přepnutí i dwell navážou přesně. Kde se
+    výsledek rozejde s uloženým pásmem (dřívější restart bez navázání), platí uložené. Navazuje
+    se i v rollu: hystereze patří seanci (#1584) a roll ji dřív nuloval.
+  * Okno 10 min: řádky `flow` zdroje běžícího trackeru a cena minuty.
+  * Okno 30 min: zdi z `levels` a ATM IV ze `snapshots` aktivní expirace, jen z minut,
+    které by živá deque (31 záznamů) ještě držela. Po výpadku delším než okno zůstane
+    prázdné, takže hodnota „před 30 min“ nevznikne z doby před výpadkem (nález ověřovatele).
+  * Cena minuty je close baru minuty před ní (Rozhodnuto 5. 12. A v #1094). Živý spot se
+    neukládá a týž bar nese feature log minuty. Volba strike pro ATM IV jde týmž `atm_iv`
+    jako živě.
+  * CumΔ přes restart je mezera, takže sklon po restartu uprostřed seance dál 10 minut chybí.
+    Navázané okno 10 min pomůže v rollu, kde tok jde spojitě a sklon v 16:00–16:10 ET dřív
+    chyběl zbytečně.
+* **Stav mapy** (#1245). Při startu uprostřed US RTH dostane kolektor vzorky minut RTH před
+  startem: |GEX| z `levels`, dominanci z `walldom`, gammu z `gexprofile` × close baru téže
+  minuty (stejné čtení jako backfill `read_session_stats`) a tenkou mapu z `features.thin_map`
+  aktivní expirace. Agregát po settle tak nese celý den. Minuta startu se nenaváže, počítá ji
+  živý cyklus. Navázané minuty mohly být bez živé ceny, kterou živý sběr vyžaduje; dopad na
+  medián seance je zanedbatelný. Start mimo RTH nic nenačte.
+* **Sondy T9** (Rozhodnuto 5. 12. A v #1094). Aktivní sondy symbolu se z PG převezmou jako
+  otevřené setupy po restartu (#1320, `T9ProbeCollector.restore_active`). Cesta ceny jde od
+  baru vstupu, který nové sondy ukládají do kontextu (`entry_bar_ts`), starší od minuty před
+  vznikem. Krok je týž `walk_setup_path` nad bary z partic, do zásahu nebo do timeoutu
+  v settle expirace sondy. Bary se čtou jen do settle, takže osiřelá sonda staré expirace
+  nečte partice až do dneška. Sonda bez čitelné expirace nemá settle ani timeout: uzavře se
+  stavem `closed_void` bez výsledku (WARNING). Zamítnuto uzavírat sondy při startu bez
+  výsledku: ve vzorku T9 by systematicky chyběly dlouhé sondy. 5. 12. visely v produkční PG
+  4 sondy ES: id 34, 35 a 37 z 19. 10. dostanou výsledek z barů 19. 10., id 10 z 3. 9. bez
+  expirace se uzavře `closed_void`.
+* **Doba čtení** byla změřena na kopii dat 4. 12. skriptem `scripts/measure_day_restore_1944.py`,
+  ES start v 15:10 ET: 202 kontraktů, 340 vzorků mapy, okna 31 minut.
+  * Hostitel: ~0,25 s, první čtení procesu ~1,1 s.
+  * Kontejner (image produkce s kódem větve, 1 CPU, 1 GB, bind mount): 0,3–0,6 s, první
+    čtení ~2,4 s.
+  * Roll (okno od settle): kontejner 0,25–0,75 s.
+  * Polovinu doby berou snímky (dvě partice, filtr na minuty pipeline), druhou vzorky gammy
+    stavu mapy.
+  * Log INFO „ES 20261204: stav seance 2026-12-04 navázán z partic a PG (#1944) — maximum
+    objemu 202 kontraktů, okna tendence 12/12/31/31 minut (tok/cena/zdi/IV), hystereze …
+    minut, vzorky stavu mapy 340, okno expirace od … UTC, čtení … ms“.
+* **Chyba čtení** partic, PG `tendency` nebo `setup_probes` se ohlásí jako ERROR
+  s tracebackem. Dotčená část začne prázdná jako před #1944 a start pipeline se nezastaví.
+

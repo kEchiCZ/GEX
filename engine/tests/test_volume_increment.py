@@ -255,3 +255,24 @@ def test_nula_misto_neznameho_objemu_je_duchovy_prirustek() -> None:
     day = dt.date(2026, 11, 17)
     cycles = [(at("18:13", day), {"C": 0.0}), (at("18:14", day), {"C": 4392.0})]
     assert labelled(cycles, day)["C"] == [None, 4392.0]
+
+
+def test_restore_restart_je_mezera_a_maximum_seance_plati() -> None:
+    """F17c #1944: nový proces naváže maximum seance z partic, první hodnota jen založí
+    stav a propad feedu pod maximum z doby před restartem tok nedá (#1602)."""
+    session = dt.date(2026, 12, 3)
+    volumes = SessionVolumes()
+    volumes.roll(session)
+    volumes.restore({"c": 500.0})
+    assert volumes.maximum("c") == 500.0
+    assert volumes.add("c", 400.0).increment is None
+    assert volumes.add("c", 405.0) == VolumeStep(0.0, 500.0, True)
+    assert volumes.add("c", 510.0).increment == 10.0
+    # Vyšší reference konzumenta (předaný tracker sekundáru) zůstává
+    running = SessionVolumes()
+    running.add("c", 600.0)
+    running.restore({"c": 500.0})
+    assert running.maximum("c") == 600.0
+    # Nová seance navázaný stav smaže
+    volumes.roll(session + dt.timedelta(days=1))
+    assert volumes.maximum("c") is None

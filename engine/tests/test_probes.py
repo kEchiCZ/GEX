@@ -16,11 +16,11 @@ from sqlalchemy import create_engine, select
 from gexlens_engine.compute.bandregime import BAND_METRICS_VERSION, band_zone
 from gexlens_engine.compute.gexfield import GexProfile
 from gexlens_engine.compute.settle import expiry_settle
-from gexlens_engine.compute.setups import ProbeParams, band_position
+from gexlens_engine.compute.setups import ProbeParams, band_position, path_start
 from gexlens_engine.ibkr.underlying import Bar
 from gexlens_engine.probes import T9ProbeCollector
 from gexlens_engine.runtime import EngineRuntime
-from gexlens_engine.storage.probes_store import ProbeRepository, setup_probes
+from gexlens_engine.storage.probes_store import STATUS_VOID, ProbeRepository, setup_probes
 
 # Poledne UTC — bezpečně před settle (20:00/21:00 UTC), timeout nezasahuje
 NOON = dt.datetime(2026, 8, 27, 12, 0, tzinfo=dt.UTC)
@@ -398,3 +398,88 @@ async def test_kvartalni_patek_sonda_tydenni_serie_zije_do_odpoledne() -> None:
     standard = runtime_with_profile(expiry="20260918", trading_class="ES")
     await settle_below_then_enter(collector, standard, start=late_morning)
     assert rows(repository) == []
+
+
+async def test_restart_prevezme_aktivni_sondu_a_dohodnoti_ji_z_partic() -> None:
+    """F17c #1944 (Rozhodnuto 5. 12. A): sonda žila jen v paměti — nový proces ji
+    převezme z DB a dohodnotí od baru vstupu týmž krokem jako živě."""
+    partition = flat_partition(NOON - dt.timedelta(minutes=30), NOON.replace(hour=21), 139.5)
+    collector, repository = make_collector(partition)
+    runtime = runtime_with_profile(expiry="20260827")
+    minute = await settle_below_then_enter(collector, runtime)
+    context = cast(dict[str, object], rows(repository)[0]["context"])
+    assert context["entry_bar_ts"] == (minute - dt.timedelta(minutes=1)).isoformat()
+
+    fresh, _ = make_collector(partition)
+    fresh.repository = repository
+    fresh.restore_active(minute + dt.timedelta(minutes=5))
+    fresh.restore_active(minute + dt.timedelta(minutes=5))  # druhé převzetí nezdvojí
+    assert len(fresh._active) == 1
+    assert fresh._active[0].path.last_ts == minute - dt.timedelta(minutes=1)
+    evening = NOON.replace(hour=21, minute=30)
+    await fresh.on_minute(evening, 139.0, [bar(139.0, at=evening)], runtime)
+    closed = rows(repository)[0]
+    assert closed["status"] == "closed_timeout"
+    assert closed_at(closed) == expiry_settle("20260827")
+
+
+async def test_osirela_sonda_stare_expirace_cte_jen_dny_sve_cesty() -> None:
+    """Sonda 19. 10. bez `entry_bar_ts` (před #1944): cesta od minuty před vznikem,
+    bary jen do settle její expirace, ne všechny partice do dneška."""
+    repository = ProbeRepository(create_engine("sqlite+pysqlite:///:memory:"))
+    repository.ensure_schema()
+    created = dt.datetime(2026, 10, 19, 15, 0, tzinfo=dt.UTC)
+    settle = expiry_settle("20261019")
+    assert settle is not None
+    repository.insert(
+        template="t9_ceiling",
+        symbol="ES",
+        session_date=created.date(),
+        created_ts=created,
+        direction="long",
+        entry=100.0,
+        target=110.0,
+        stop=95.0,
+        context={"expiry": "20261019"},
+    )
+    partition = flat_partition(created, settle, 101.0)
+    reads: list[tuple[dt.datetime, dt.datetime]] = []
+
+    def reader(since: dt.datetime, until: dt.datetime) -> list[Bar]:
+        reads.append((since, until))
+        return [b for ts, b in sorted(partition.items()) if since < ts <= until]
+
+    collector = T9ProbeCollector(symbol="ES", repository=repository, bar_reader=reader)
+    now = dt.datetime(2026, 12, 3, 20, 10, tzinfo=dt.UTC)
+    collector.restore_active(now)
+    await collector.on_minute(now, 7000.0, [], runtime_with_profile())
+    closed = rows(repository)[0]
+    assert closed["status"] == "closed_timeout"
+    assert closed_at(closed) == settle
+    assert float(cast(float, closed["outcome_r"])) == pytest.approx(0.2)  # (101 − 100) / 5
+    assert reads == [(path_start(created).last_ts, settle)]
+    assert collector._active == []
+
+
+async def test_sonda_bez_expirace_se_uzavre_bez_vysledku() -> None:
+    """Sonda bez expirace v kontextu (v PG id 10 z 3. 9.) nemá settle ani timeout."""
+    repository = ProbeRepository(create_engine("sqlite+pysqlite:///:memory:"))
+    repository.ensure_schema()
+    repository.insert(
+        template="t9_ceiling",
+        symbol="ES",
+        session_date=dt.date(2026, 9, 3),
+        created_ts=dt.datetime(2026, 9, 3, 14, 0, tzinfo=dt.UTC),
+        direction="long",
+        entry=100.0,
+        target=110.0,
+        stop=95.0,
+        context={},
+    )
+    collector = T9ProbeCollector(symbol="ES", repository=repository)
+    now = dt.datetime(2026, 12, 3, 20, 10, tzinfo=dt.UTC)
+    collector.restore_active(now)
+    row = rows(repository)[0]
+    assert row["status"] == STATUS_VOID
+    assert row["outcome_r"] is None and closed_at(row) == now
+    assert collector._active == []

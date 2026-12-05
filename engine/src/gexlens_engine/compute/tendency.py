@@ -18,6 +18,7 @@ Není to doporučení k obchodu — popisuje positioning a tok, ne co dělat.
 """
 
 import datetime as dt
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from gexlens_engine.compute.setups import CUMDELTA_PRINTS
@@ -425,6 +426,24 @@ class BandHysteresis:
         assert self.band is not None
         low, high = _BAND_BOUNDS[self.band]
         return score < low - self.margin or score > high + self.margin
+
+
+def restore_hysteresis(rows: Iterable[tuple[float, str]]) -> BandHysteresis:
+    """Hystereze pásma po založení pipeline uprostřed seance (#1944).
+
+    `rows` = skóre a uložené pásmo minut seance v pořadí (tabulka `tendency`,
+    táž verze vah). Skóre se přehrají týmž `update`, takže pásmo, rozpracované
+    přepnutí i dwell navážou přesně. Kde se výsledek rozejde s uloženým pásmem
+    (dřívější restart bez navázání, roll před #1944), platí uložené pásmo
+    a rozpracované přepnutí se zahodí: uložené pásmo engine ohlásil.
+    """
+    hysteresis = BandHysteresis()
+    for score, band in rows:
+        if hysteresis.update(score) != band:
+            hysteresis.band = band
+            hysteresis._pending = None
+            hysteresis._pending_count = 0
+    return hysteresis
 
 
 def evaluate_tendency(
