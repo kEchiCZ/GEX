@@ -157,6 +157,13 @@ export const LEGEND_SECTIONS: LegendSection[] = [
         what: 'Úsek, kde dominance klesla pod 15 % — síla strany je roztříštěná mezi víc strikes.',
         how: 'Odraz tady nečekej a nestav na ni vstup. Cena přes takovou úroveň obvykle projde, jako by tam nebyla.',
       },
+      {
+        name: '⚠ u okraje',
+        swatch: { kind: 'line', color: LEVEL_COLORS.call_wall },
+        where: 'Hlavní graf, přípona v popisku zdi nebo flipu.',
+        what: 'Zeď nebo flip leží do 25 bodů od krajního striku obálky, nad kterou se úrovně počítají (#1940). Zeď tam může být největší jen proto, že obálka useknula větší striky za ní, a flip může být artefakt useknutého profilu.',
+        how: 'Ber úroveň jako nejistou: skutečná zeď může ležet dál za okrajem. Odraz od ní nestav jako hlavní argument vstupu, dokud se obálka nerozšíří a značka nezmizí.',
+      },
     ],
   },
   {

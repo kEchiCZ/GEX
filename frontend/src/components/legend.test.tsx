@@ -42,7 +42,7 @@ describe('obsah legendy', () => {
     // Cílem legendy je, aby šlo vyčíst, kdy cena nejspíš poroste a kdy klesne
     for (const title of ['Úrovně v hlavním grafu', 'Panely pod grafem']) {
       for (const item of section(title).items) {
-        if (item.name === 'Slabá zeď') continue // výslovné varování, ne směr
+        if (item.name === 'Slabá zeď' || item.name === '⚠ u okraje') continue // varování, ne směr
         expect(item.up, `${item.name} nemá popsaný růst`).toBeTruthy()
         expect(item.down, `${item.name} nemá popsaný pokles`).toBeTruthy()
       }

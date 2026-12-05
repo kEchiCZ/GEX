@@ -528,6 +528,18 @@ WALLDOM_SCHEMA = pa.schema(
 )
 
 
+# Obálka striků levels (#1940) — vlastní řada ze stejného důvodu jako levels2:
+# nejnižší a nejvyšší strike profilu, nad kterým minuta spočítala flip a zdi.
+# UI podle ní značí zeď nebo flip u okraje obálky.
+LEVELSBAND_SCHEMA = pa.schema(
+    [
+        ("ts_min", pa.timestamp("us", tz="UTC")),
+        ("band_lo", pa.float64()),
+        ("band_hi", pa.float64()),
+    ]
+)
+
+
 # OI zdi (#851) — vlastní řada, protože LEVELS_SCHEMA se rozšiřovat nesmí
 # (ADR-0008 bod 2). Je to jiná veličina než gamma zdi: maximum otevřeného
 # zájmu, ne maximum NetGEX profilu.
@@ -677,6 +689,15 @@ class LevelsRow:
     put_wall: float | None
     centroid: float | None
     total_gex: float
+
+
+@dataclass(frozen=True)
+class LevelsBandRow:
+    """Obálka striků levels jedné minuty (#1940)."""
+
+    ts_min: dt.datetime
+    band_lo: float | None
+    band_hi: float | None
 
 
 @dataclass(frozen=True)
@@ -1215,6 +1236,20 @@ class SnapshotWriter:
             self._settings.derived_dir / symbol / expiry / "levels2" / f"{day.isoformat()}.parquet"
         )
         buffer = self._buffer(path, LEVELS2_SCHEMA)
+        return buffer.append_and_write([asdict(row) for row in rows])
+
+    def write_levelsband(
+        self, symbol: str, expiry: str, day: dt.date, rows: Sequence[LevelsBandRow]
+    ) -> Path:
+        """Přidá obálku striků minuty do partice derived/{sym}/{exp}/levelsband (#1940)."""
+        path = (
+            self._settings.derived_dir
+            / symbol
+            / expiry
+            / "levelsband"
+            / f"{day.isoformat()}.parquet"
+        )
+        buffer = self._buffer(path, LEVELSBAND_SCHEMA)
         return buffer.append_and_write([asdict(row) for row in rows])
 
     def write_oi_missing(

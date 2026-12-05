@@ -12,6 +12,9 @@
   celé strany (0–1]. Argmax existuje i nad plochým profilem — dominance
   odlišuje skutečnou koncentraci od šumu (plochý profil ~1/N).
 - Centroid (HVL): Σ(K·|NetGEX|) / Σ|NetGEX|.
+- Obálka (#1940): nejnižší a nejvyšší strike profilu. Flip i zdi existují jen
+  uvnitř ní, takže zeď nebo flip u jejího okraje může být největší jen proto,
+  že obálka useknula striky za ním. Značku „u okraje“ kreslí UI.
 """
 
 import itertools
@@ -40,6 +43,9 @@ class GexLevels:
     put_wall_dom: float | None = field(default=None, kw_only=True)
     call_wall_2_dom: float | None = field(default=None, kw_only=True)
     put_wall_2_dom: float | None = field(default=None, kw_only=True)
+    # Obálka striků profilu (#1940) — None = prázdný profil
+    band_lo: float | None = field(default=None, kw_only=True)
+    band_hi: float | None = field(default=None, kw_only=True)
 
 
 def compute_levels(net_by_strike: Mapping[float, float], spot: float) -> GexLevels:
@@ -64,6 +70,8 @@ def compute_levels(net_by_strike: Mapping[float, float], spot: float) -> GexLeve
         put_wall_dom=_dominance(put_region, put_wall),
         call_wall_2_dom=_dominance(call_region, call_wall_2),
         put_wall_2_dom=_dominance(put_region, put_wall_2),
+        band_lo=strikes[0] if strikes else None,
+        band_hi=strikes[-1] if strikes else None,
     )
 
 

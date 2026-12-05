@@ -427,6 +427,16 @@ async def test_one_cycle_produces_full_day_artifacts(
     )
     assert "call_wall_2" in levels_data
     assert "put_wall_2" in levels_data
+    # … a obálku striků, nad kterou se flip a zdi spočítaly (#1940)
+    band = pd.read_parquet(
+        settings.derived_dir / "ES" / "20260716" / "levelsband" / f"{day}.parquet"
+    )
+    assert (levels_data["band_lo"], levels_data["band_hi"]) == (
+        band["band_lo"].iloc[0],
+        band["band_hi"].iloc[0],
+    )
+    band_lo, band_hi = levels_data["band_lo"], levels_data["band_hi"]
+    assert isinstance(band_lo, float) and isinstance(band_hi, float) and band_lo < band_hi
 
     # snapshot kanál nese per-strike řez minuty (#127)
     snap_data = next(
@@ -1317,7 +1327,7 @@ def _partial_runtime(
 
 
 #: Řady odvozené z kotací, které minuta bez kotace nesmí zapsat (#1784)
-QUOTE_DERIVED = ("levels", "levels2", "walldom", "ladder")
+QUOTE_DERIVED = ("levels", "levels2", "walldom", "levelsband", "ladder")
 
 
 def _derived_minutes(settings: Settings, series: str) -> list[dt.datetime]:
