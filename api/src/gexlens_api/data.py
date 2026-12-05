@@ -124,6 +124,17 @@ class DataRepository:
         )
         return self._read(path)
 
+    def levelsband(self, symbol: str, expiry: str, day: dt.date) -> pd.DataFrame:
+        """Obálka striků levels (#1940) — vlastní řada vedle levels; dny před ní ji nemají."""
+        path = (
+            self._settings.derived_dir
+            / symbol
+            / expiry
+            / "levelsband"
+            / f"{day.isoformat()}.parquet"
+        )
+        return self._read(path)
+
     def oi_missing(self, symbol: str, expiry: str, day: dt.date) -> pd.DataFrame:
         """Striky bez OI (#465) — v běžný den řada neexistuje a čtení skončí prázdné."""
         path = (

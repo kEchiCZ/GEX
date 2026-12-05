@@ -580,6 +580,9 @@ export function useDayData(
         put_wall_dom: numOrNull(data.put_wall_dom),
         call_wall_2_dom: numOrNull(data.call_wall_2_dom),
         put_wall_2_dom: numOrNull(data.put_wall_2_dom),
+        // Obálka striků (#1940) — starší engine pole neposílá → null
+        band_lo: numOrNull(data.band_lo),
+        band_hi: numOrNull(data.band_hi),
       }
       scheduleFlush()
     }

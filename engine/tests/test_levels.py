@@ -12,6 +12,7 @@ from gexlens_engine.compute.levels import compute_ladder, compute_levels
 from gexlens_engine.config import Settings
 from gexlens_engine.storage.parquet_store import (
     Levels2Row,
+    LevelsBandRow,
     LevelsRow,
     SnapshotWriter,
     WallDomRow,
@@ -42,6 +43,8 @@ def test_golden_levels() -> None:
     assert levels.put_wall == expected["put_wall"]
     assert levels.centroid == pytest.approx(expected["centroid"])
     assert levels.total_gex == pytest.approx(expected["total_gex"])
+    # Obálka striků profilu (#1940): flip i zdi existují jen uvnitř ní
+    assert (levels.band_lo, levels.band_hi) == (expected["band_lo"], expected["band_hi"])
 
 
 def test_golden_edge_all_positive_no_flip() -> None:
@@ -194,6 +197,36 @@ def test_secondary_wall_dominance() -> None:
     assert levels.call_wall_2 == 7520.0
     assert levels.call_wall_dom == pytest.approx(100.0 / 200.0)
     assert levels.call_wall_2_dom == pytest.approx(90.0 / 200.0)
+
+
+def test_band_prazdny_profil_bez_obalky() -> None:
+    """#1940: prázdný profil obálku nemá; zeď na krajním striku leží na okraji obálky."""
+    empty = compute_levels({}, spot=7600.0)
+    assert (empty.band_lo, empty.band_hi) == (None, None)
+    edge = compute_levels({7500.0: -10.0, 7550.0: 5.0, 7600.0: 50.0}, spot=7520.0)
+    assert edge.call_wall == edge.band_hi == 7600.0
+    assert edge.band_lo == 7500.0
+
+
+def test_levelsband_series_persisted_to_derived(tmp_path: Path) -> None:
+    """#1940: obálka striků jde do vlastní řady levelsband — LEVELS_SCHEMA se nemění."""
+    writer = SnapshotWriter(Settings(data_dir=tmp_path))
+    day = dt.date(2026, 7, 16)
+    rows = [
+        LevelsBandRow(
+            ts_min=dt.datetime(2026, 7, 16, 15, minute, tzinfo=dt.UTC),
+            band_lo=7215.0,
+            band_hi=7615.0 + 5 * minute,
+        )
+        for minute in range(2)
+    ]
+
+    path = writer.write_levelsband("ES", "20260716", day, rows)
+
+    assert path == tmp_path / "derived" / "ES" / "20260716" / "levelsband" / "2026-07-16.parquet"
+    frame = pd.read_parquet(path)
+    assert list(frame.columns) == ["ts_min", "band_lo", "band_hi"]
+    assert frame["band_hi"].tolist() == [7615.0, 7620.0]
 
 
 def test_levels2_series_persisted_to_derived(tmp_path: Path) -> None:

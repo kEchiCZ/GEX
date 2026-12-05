@@ -604,6 +604,20 @@ def test_replay_bundle_oiest(settings: Settings) -> None:
     assert payload["gexprofilefa"][0]["values"] == [1.0, 2.0]
 
 
+def test_replay_bundle_levelsband(settings: Settings, client: TestClient) -> None:
+    """Obálka striků (#1940): /replay nese řadu levelsband; den bez ní má prázdný seznam."""
+    from gexlens_engine.storage.parquet_store import LevelsBandRow
+
+    assert client.get(f"/replay/ES/20260716/{DAY.isoformat()}").json()["levelsband"] == []
+    SnapshotWriter(settings).write_levelsband(
+        "ES", "20260716", DAY, [LevelsBandRow(ts_min=ts(1), band_lo=7215.0, band_hi=7615.0)]
+    )
+    payload = TestClient(create_app(settings)).get(f"/replay/ES/20260716/{DAY.isoformat()}").json()
+    assert payload["levelsband"] == [
+        {"ts_min": ts(1).isoformat(), "band_lo": 7215.0, "band_hi": 7615.0}
+    ]
+
+
 def test_replay_bundle_catchup(settings: Settings) -> None:
     """Catch-up minuty (#518, ADR-0024): /replay nese minutu prvního sweepu po startu."""
     from gexlens_engine.storage.parquet_store import CatchUpRow

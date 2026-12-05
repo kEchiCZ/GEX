@@ -1391,6 +1391,7 @@ tendence hlásila short a v RTH nevznikl jediný long setup na NQ.
 | vyšší TF trend | Briefing → Trend | týden/den rostoucí | bias LONG |
 | gap-and-hold | Graf: cena vs. PDC a flip | +210 b nad pátečním settle, nad flipem, 2,5 h komprese těsně pod call zdí 30 300 | připravený průraz |
 | dominance zdi | Graf: cenovka zdi („Call zeď 30300 · 18 %") | 18 % (běžně 35–56 %) | slabá zeď = průraz, ne odraz |
+| zeď u okraje obálky | Graf: cenovka zdi nebo flipu s „⚠ u okraje“ (#1940) | call wall ES 3. 12. 2026 v 133 minutách RTH | skutečná zeď může ležet dál za okrajem, odraz od ní není opora |
 | mapa se hýbe | Graf: čára call zdi po openu | 30 300 → 30 450 → 30 500 → 30 650 za 60 min | momentum, ne pin — pullbacky jsou vstupy, ne důvod k fade |
 
 **Co aplikace řekla špatně (a co je od v1.18 jinak)**
@@ -2712,7 +2713,7 @@ podkladu**, ne absolutní čísla.
 | **PDC** (previous day close) | Včerejší close = **RTH close předchozí obchodní seance**: close poslední minuty před settle 16:00 ET (zkrácená seance 13:00 ET), v pondělí pátek — ne poslední minuta Globexu. Z něj hlasuje overnight ve verdiktu dne a je to úroveň PDC v cílech automatického scénáře (#1241, #1595), v kartě Včera a overnight, v gapu Ranního checklistu, v Úrovních obratu a v kontextu deníku (#1596; graf kreslí jen PDH/PDL). |
 | **Gamma crunch** | Růst ATM gammy s blížící se expirací — zajišťovací toky mají večer největší sílu (pin, nebo akcelerace). |
 | **Δ-vážení** | Pruhy profilu × delta opce = kolik futures dealer reálně drží. Večer polarizuje (OTM→0, ITM→1), proto strana pruhů „mizí". |
-| **Call wall / Put wall** | Strike s největší koncentrací NetGEX nad/pod spotem. Pravděpodobnostní úroveň, ne bariéra — tržní význam má jen při dostatečné dominanci vůči zbytku profilu (viz cenovka zdi s %); úrovně se během dne přelévají, u 0DTE výrazně. |
+| **Call wall / Put wall** | Strike s největší koncentrací NetGEX nad/pod spotem. Pravděpodobnostní úroveň, ne bariéra — tržní význam má jen při dostatečné dominanci vůči zbytku profilu (viz cenovka zdi s %); úrovně se během dne přelévají, u 0DTE výrazně. Zdi i flip se počítají jen nad **obálkou striků**, které aplikace sleduje (od otevření seance cena ± 200 b, rozšiřuje se, když se cena přiblíží k okraji). Cenovka s **„⚠ u okraje“** (#1940) značí zeď nebo flip do 25 b od krajního striku obálky: zeď tam může být největší jen proto, že obálka useknula větší striky za ní. V měření 2. 11.–4. 12. 2026 to bylo u call wall ES 5,8 % minut RTH, u NQ 4–8 %. |
 | **OI zeď** | Strike s největším otevřeným zájmem na své straně (call nad spotem, put pod ním) z denního OI archivu přes celý řetěz — magnet k expiraci, ne hedging teď. Kreslí se jen při podílu ≥ 20 % OI strany; nic se nedopočítává (kap. 5). |
 | **Centroid (HVL)** | Vážené těžiště |NetGEX| profilu. |
 | **Max Pain** | Strike, kde by při expiraci vypršelo nejméně hodnoty opcí — trh k němu v expiracích často „přišpendlí" (pinning). |
