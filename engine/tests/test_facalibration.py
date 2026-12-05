@@ -986,6 +986,89 @@ def test_v6_pondeli_proti_patku_a_vikend(tmp_path: Path) -> None:
     assert result.point.ratio_median == pytest.approx(0.4)
 
 
+@pytest.mark.parametrize("previous_oi", [1000.0, 990.0])
+def test_v6_archiv_seance_bez_nove_publikace_bod_neda(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, previous_oi: float
+) -> None:
+    """#1952 (ES 4. 12. 2026): archiv seance D je kopií předchozího obchodního dne,
+    protože CME OI za D−1 nevydalo. ΔOI do D+1 by neslo tok dvou seancí proti objemu
+    jedné, proto seance bod nedá. Archiv D s novou publikací (jiné OI) bod dá."""
+    settings, oi_repo, alpha_repo = _repos(tmp_path)
+    before = dt.date(2026, 8, 4)  # předchozí obchodní den seance PREV (st 5. 8.)
+    _seed_rho(settings, oi_repo, doi=40.0)
+    oi_repo.upsert_many(
+        [OIRecord("ES", EXPIRY_D1, strike, "C", before, previous_oi) for strike in STRIKES],
+        _after_pub(settings, before),
+    )
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.fa_calibration"):
+        result = _collect_v6(settings, oi_repo, alpha_repo)
+    if previous_oi == 1000.0:
+        assert result is None
+        assert "archiv 2026-08-05 nenese novou publikaci OI" in caplog.text
+        assert "shodné s 2026-08-04 ve 5/5" in caplog.text
+        assert not alpha_repo.history_exists("ES", PREV)
+    else:
+        assert result is not None and result.day == PREV
+        assert result.point.ratio_median == pytest.approx(0.4)
+
+
+def test_v6_bez_publikace_rozhoduji_jen_strany_s_ibkr_merenim(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1952: křídla z tasty v archivu seance stráž nerozhodují (hlídá je #1611)
+    a víkendový archiv se jako „předchozí den" nebere (#1309) — pondělí proti
+    pátku, ne proti neděli."""
+    settings, oi_repo, alpha_repo = _repos(tmp_path)
+    before = dt.date(2026, 8, 4)
+    wings = [7600.0 + 10 * i for i in range(3)]
+    _seed_rho(settings, oi_repo, doi=40.0)
+    oi_repo.upsert_many(
+        [OIRecord("ES", EXPIRY_D1, strike, "C", before, 1000.0) for strike in STRIKES]
+        + [OIRecord("ES", EXPIRY_D1, strike, "C", before, 900.0) for strike in wings],
+        _after_pub(settings, before),
+    )
+    oi_repo.upsert_many(
+        [OIRecord("ES", EXPIRY_D1, strike, "C", PREV, 950.0) for strike in wings],
+        tasty_captured_ts=_after_pub(settings, PREV),
+    )  # křídla se změnila, strany IBKR ne → archiv bez publikace
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.fa_calibration"):
+        assert _collect_v6(settings, oi_repo, alpha_repo) is None
+    assert "shodné s 2026-08-04 ve 5/5" in caplog.text
+
+    (tmp_path / "b").mkdir()
+    settings, oi_repo, alpha_repo = _repos(tmp_path / "b")
+    friday, sunday, monday = dt.date(2026, 8, 7), dt.date(2026, 8, 9), dt.date(2026, 8, 10)
+    expiry = "20260811"
+    _seed_rho(settings, oi_repo, expiry, monday, dt.date(2026, 8, 11), doi=40.0)
+    oi_repo.upsert_many(
+        [OIRecord("ES", expiry, strike, "C", sunday, 1000.0) for strike in STRIKES],
+        _after_pub(settings, sunday),
+    )  # neděle nese pondělní stav — srovnání ji přeskočí
+    oi_repo.upsert_many(
+        [OIRecord("ES", expiry, strike, "C", friday, 990.0) for strike in STRIKES],
+        _after_pub(settings, friday),
+    )
+    result = _collect_v6(settings, oi_repo, alpha_repo, dt.date(2026, 8, 11))
+    assert result is not None and result.day == monday
+
+
+def test_v5_archiv_dne_netflow_bez_nove_publikace_bod_neda(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1952 i pro α (v5, návrat pinem): den netflow, jehož archiv nenese publikaci."""
+    settings, oi_repo, alpha_repo = _repos(tmp_path)
+    _seed_day(settings, oi_repo, doi=40.0)
+    before = dt.date(2026, 8, 4)
+    oi_repo.upsert_many(
+        [OIRecord("ES", EXPIRY, 7500.0 + 10 * i, "C", before, 1000.0) for i in range(5)],
+        _after_pub(settings, before),
+    )
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.fa_calibration"):
+        assert _collect(settings, oi_repo, alpha_repo) is None
+    assert "Kalibrace α ES 20260807 2026-08-05: archiv 2026-08-05 nenese" in caplog.text
+    assert alpha_repo.get("ES") is None
+
+
 def test_live_alpha_brana_fa_pod_v6() -> None:
     """v5: uložená α (bez stavu konfigurace); v6: jen ρ z objemu s ≥ FA_MIN_DAYS, jinak 0."""
     now = dt.datetime(2026, 11, 2, 12, 0, tzinfo=dt.UTC)

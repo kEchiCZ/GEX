@@ -406,6 +406,31 @@ def next_session(day: dt.date) -> dt.date:
     return day
 
 
+def archive_without_publication(
+    oi_repository: OIEodRepository, symbol: str, expiry: str, day: dt.date
+) -> str | None:
+    """Důvod vyřadit seanci `day` z kalibrace ρ i α, když archiv dne nenese publikaci (#1952).
+
+    ΔOI seance D je archiv D+1 − archiv D. Když CME OI za D−1 nevydá, archiv D
+    nese stav předchozího archivu a ΔOI pak sčítá tok dvou seancí proti objemu
+    nebo toku jedné (ES 4. 12. 2026: archiv 12-04 = 12-03 ve 2 032 z 2 032
+    řádků). Stráž „shodné archivy" níž hlídá jen dvojici D a D+1. Rozhodují
+    strany řetězu s IBKR měřením v archivu D proti týmž kontraktům předchozího
+    obchodního dne: žádná změna při nenulovém průniku = archiv bez publikace.
+    Bez předchozího dne nebo bez průniku se nerozhoduje (None).
+    """
+    check = oi_repository.ibkr_vs_previous_day(symbol, expiry, day)
+    if check is None:
+        return None
+    previous, common, changed = check
+    if common == 0 or changed > 0:
+        return None
+    return (
+        f"archiv {day} nenese novou publikaci OI (IBKR strany shodné s {previous} "
+        f"ve {common}/{common}, #1952)"
+    )
+
+
 def pending_rho_sessions(
     last_point: dt.date | None, today: dt.date, *, limit: int = CATCH_UP_SESSIONS
 ) -> list[dt.date]:
@@ -446,7 +471,8 @@ def _collect_rho(
     s mediánem ≤ 0 jde do historie, ρ nemění. Stav jiného zdroje (α
     z midpointu) se bere jako nekalibrovaný — první bod ρ začíná znovu.
     Den bez stran změřených po publikaci se neukládá a zkusí se znovu, dokud
-    ho nepředběhne bod pozdější seance.
+    ho nepředběhne bod pozdější seance. Seance, jejíž archiv nenese publikaci
+    (`archive_without_publication`, #1952), bod nedá.
     """
     base = snapshots_dir / symbol
     if not is_trading_session(today) or not base.is_dir():
@@ -489,6 +515,10 @@ def _rho_point(
             next_day,
             previous,
         )
+        return None
+    stale = archive_without_publication(oi_repository, symbol, expiry, session)
+    if stale is not None:
+        logger.info("Kalibrace ρ %s %s %s: %s — bod se neukládá", symbol, expiry, session, stale)
         return None
     oi_before, oi_after, before_tasty = measured_oi_pair(
         oi_repository, symbol, expiry, next_day, session, publication_utc
@@ -670,6 +700,12 @@ def collect_alpha_calibration(
             continue
         netflow_path = netflow_dir / f"{previous.isoformat()}.parquet"
         if not netflow_path.exists():
+            continue
+        stale = archive_without_publication(oi_repository, symbol, expiry, previous)
+        if stale is not None:
+            logger.info(
+                "Kalibrace α %s %s %s: %s — bod se neukládá", symbol, expiry, previous, stale
+            )
             continue
         oi_before, oi_after, before_tasty = measured_oi_pair(
             oi_repository, symbol, expiry, today, previous, publication_utc
