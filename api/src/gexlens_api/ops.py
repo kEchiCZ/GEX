@@ -9,7 +9,8 @@ na serveru časovač (F7b #1805). Stálý proces není; snímek z aplikace přib
 
 Snímek restic má kořen v rodiči `GEXLENS_DATA_DIR` (`/snapshot`) s rozložením
 balíčku F2: meta (dump, config, RESTORE.md, manifest) nahoře a `data/` pod ním.
-`restic restore latest:/snapshot --target <adresář>` tak dá přímo vstup obnovy F3.
+`restic restore --insecure-no-password latest:/snapshot --path /snapshot --target <adresář>`
+tak dá přímo vstup obnovy F3 (repo je bez hesla, `--path` vynechá pojistné dumpy).
 
 Kdy se nezálohuje, rozhoduje tento modul, ne úloha hostitele (testovatelné):
 - stroj v prohlížení → „přeskočeno — prohlížení“ (ADR-0063 bod 2), bez upozornění;

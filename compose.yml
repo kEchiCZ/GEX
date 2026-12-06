@@ -166,8 +166,8 @@ services:
   # ho pouští přes `docker compose run --rm --no-deps ops` v revizi image běžícího
   # API (GEXLENS_OPS_IMAGE = ID image z `docker inspect`, lokální `latest` může být
   # jiný, #1939). Bez `build:`: na produkčním daemonu se kvůli němu nic nestaví.
-  # Repo restic a heslo připojuje JEN compose.backup-repo.yml, a to jen když repo
-  # existuje — stálé služby ani tahle bez něj T7 nevidí.
+  # Repo restic (bez hesla, Rozhodnuto 6. 12. B) připojuje JEN compose.backup-repo.yml,
+  # a to jen když repo existuje — stálé služby ani tahle bez něj T7 nevidí.
   ops:
     profiles: ["ops"]
     image: ${GEXLENS_OPS_IMAGE:-ghcr.io/kechicz/gex-python:${GEXLENS_IMAGE_TAG:-latest}}
