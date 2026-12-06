@@ -206,3 +206,65 @@ endpointy. Ověřeno týž den (#1338, issuecomment-7411808690).
 - **`disk_limit_gb` 40:** default je v `config.py`, `.env.example` a v záložní
   hodnotě Nastavení. Hodnota uložená v Nastavení (PG `settings`) přebíjí `.env`
   (#438), takže kde je uložená 20, mění se při nasazení i v Nastavení.
+
+## Dodatek 2026-12-06 (#1338 C5): rekomprese starých partic
+
+**Stav dodatku:** přijato 2026-12-06. Vlastník v chatu zvolil 1 A, 2 A a 3 A
+(Rozhodnuto 6. 12. v #1094).
+
+- **Skript** `scripts/recompress_partitions.py` (postup v ADMIN-MANUAL kap. 6
+  „Rekomprese starých partic“) bere volby zápisu z
+  `parquet_store.partition_write_options` podle schématu souboru, stejně jako
+  engine. Vlastní kopii voleb nemá.
+  - Rozsah: partice enginu v `snapshots/`, `trades/` a `derived/` kromě
+    `derived/sentiment/`, který píše news-engine snappy.
+  - Vynechávají se partice UTC dne ≥ dni začátku poslední nebo běžící seance.
+    O víkendu to jsou čtvrtek až neděle, protože engine i o víkendu přepisuje
+    partici dneška.
+  - Přepisují se jen soubory, jejichž bajty sedí s manifestem zálohy
+    (SHA-256).
+- **Bod 2 dodatku 2026-11-24 v provedení:** originál se nemaže, ale nahradí.
+  Jeho bajty zůstávají v záloze, dokud ji vlastník po ověření nedovolí smazat.
+  - Před `os.replace` skript ověří tři věci: přepis v paměti je bitově shodný
+    s originálem, dočasný soubor po `fsync` se čte tak, jak se zapsal, a
+    originál se mezitím nezměnil (mtime a velikost).
+  - `fsync` přibyl kvůli nálezu #1954: partice `trades/ES` a `trades/NQ`
+    ze 7. 9. 2026 jsou celé nulové, data se tehdy nedostala na disk. Skript je
+    hlásí jako nečitelné a nepřepisuje je.
+- **Rozhodnutí 6. 12.:**
+  - **1 A:** první běh na PC o víkendu 5.–6. 12. před společným nasazením C1.
+    Po nasazení následuje druhý průchod. Ten dorovná partice zapsané do
+    nasazení snappy a bary 14denního okna, které starý engine přepíše při
+    startu nebo rollu.
+  - **2 A:** data serveru stejným skriptem o prvním víkendu po společném
+    nasazení, se zálohou v domovském adresáři serveru.
+  - **3 A:** mtime přepsaného souboru zůstává čas posledního zápisu enginem.
+    Úplná záloha (`LIVE_WINDOW` 24 h) jinak bere soubory za živé. Přes bind
+    mount Docker Desktop se mtime zachová jen na sekundu.
+- **Běh na PC 6. 12. 2026** (1:29–1:55 UTC, image produkce `sha-43e39c6`
+  s kódem větve, 1 CPU, 1 GB, bez sítě):
+  - záloha 15 710 souborů na `D:\Downloads`, kontrola `sha256sum -c` prošla;
+  - přepsáno všech 15 710 souborů za 25,1 min, bez chyby.
+
+  | | souborů | snappy | zstd + BSS | změna |
+  |---|---:|---:|---:|---:|
+  | `snapshots/` | 3 392 | 13,66 GB | 10,25 GB | −24,9 % |
+  | `derived/` | 12 146 | 1,18 GB | 0,62 GB | −46,9 % |
+  | `trades/` | 172 | 0,05 GB | 0,05 GB | −12,3 % |
+  | celkem | 15 710 | 14,89 GB | 10,92 GB | −26,6 % |
+
+  - Uvolnilo se 3,96 GB. Dodatek 2026-11-24 odhadl ~3,2 GB z dat k 24. 11.
+  - Dry-run 5. 12. odhadl ze vzorku každého 50. souboru 10,84 GB.
+- **Ověření 6. 12.:**
+  - `--verify-backup`: všech 15 710 souborů je obsahem bitově shodných se
+    zálohou (tabulka, schéma s metadaty, plovoucí čísla podle bitů) a zstd,
+    0 chyb, 16 min;
+  - metadata všech 15 710 souborů jen čtením na hostiteli: zstd ve všech
+    sloupcích a BYTE_STREAM_SPLIT přesně na cestách
+    `partition_write_options`, 0 odchylek;
+  - backtest setupů (`scripts/backtest_setups.py`, ES a NQ, PG jen čtením)
+    nad kopií týdne 23.–27. 11. (814 partic) dal před rekompresí i po ní
+    bajtově shodný výstup;
+  - kontrolní dry-run po běhu: žádný kandidát, `už zstd` 15 710. Všech 437
+    partic od 3. 12. zůstalo snappy, v záloze nejsou, takže běh na ně nesáhl;
+  - mtime přepsaných souborů je čas zápisu enginem, zkrácený na sekundu.
