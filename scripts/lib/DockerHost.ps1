@@ -255,7 +255,7 @@ function Resolve-RoleAction {
 # Smí noční záloha (#1804) připojit repo restic do kontejneru ops? Čistá funkce kvůli
 # testům; '' = ano, jinak důvod pro GEXLENS_BACKUP_SKIP_REASON (rozhoduje o něm Python,
 # gexlens_api.ops). Docker Desktop chybějící zdroj bind mountu založí i s
-# create_host_path: false (dodatek ADR-0063 bod 7, ověřeno 6. 12. 2026), takže jedinou
+# create_host_path: false (dodatek ADR-0063 bod 13, ověřeno 6. 12. 2026), takže jedinou
 # pojistkou proti zápisu na jiný disk s týmž písmenem je kontrola tady, těsně před
 # `docker compose run`: repo musí už nést soubor `config`, který zapíše jen `restic init`
 # vlastníka. Kořen disku se nepřipojuje nikdy (Rozhodnuto 19. 11. v #1094).

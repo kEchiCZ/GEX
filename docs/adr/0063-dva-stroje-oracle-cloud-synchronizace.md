@@ -420,7 +420,9 @@ téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` běží a kdy se př
   a k tomu úloha hostitele na PC (dvě cesty k témuž, proces bez práce do #1851).
 - **Záloha serveru s F7b (2 A).** Časovač, práva repa pro uid 10001 a `restic init` na serveru
   řeší F7b #1805 spolu s rozporem cesty repa (`/srv/gexlens/restic` v #1804 × `/srv/restic/repo`
-  v ADMIN-MANUAL kap. 14). Do té doby server hlásí „nenastaveno“.
+  v ADMIN-MANUAL kap. 14). Do té doby server hlásí „nenastaveno“. Repo na T7 tak vzniká
+  první, takže F7b zakládá repo serveru se stejným heslem a s `restic init --from-repo <T7>
+  --copy-chunker-params` (obráceně, než předpokládal #1804), ať `restic copy` deduplikuje.
 - **Cache hashů `--meta-dir` (3 A, #1893):** podle cesty, velikosti a `mtime_ns`
   v `data/local/`; změřeno na PC v kontejneru s 1 CPU 16 539 souborů / 11,30 GB, hashování
   všeho 418 s. Zamítnuto B (cache až v #1851) a C (manifest bez hashů dat).

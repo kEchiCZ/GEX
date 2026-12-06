@@ -424,7 +424,7 @@ def test_repo_zalohy_bez_nastaveni_a_s_neplatnou_cestou(tmp_path: Path) -> None:
 
 
 def test_chybejici_repo_se_nepripoji_ani_nezalozi(tmp_path: Path) -> None:
-    # Docker Desktop by chybějící zdroj bind mountu založil (dodatek ADR-0063 bod 7);
+    # Docker Desktop by chybějící zdroj bind mountu založil (dodatek ADR-0063 bod 13);
     # repo bez souboru `config` proto úloha do compose vůbec nepřidá
     password = tmp_path / "restic_password"
     password.write_text("x", encoding="utf-8")

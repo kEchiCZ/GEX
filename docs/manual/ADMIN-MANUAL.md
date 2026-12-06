@@ -1668,6 +1668,7 @@ Interaktivní dokumentace: `http://127.0.0.1:8010/docs` (OpenAPI; dev stack `:80
 | `GET /backup/postgres` | Stream `pg_dump -Fc` — vyžaduje `X-GEXLens-Token` (#542) |
 | `GET /backup/full` | Úplná záloha jedním balíčkem jako tar s přesným `Content-Length` (#1799, kap. 6 a 14): celá PG, `data/` bez `ticks/`, `logs/`, `local/`, `backup/tmp/`, `*.tmp`, konfigurace bez tajemství, manifest, `RESTORE.md`. Vyžaduje `X-GEXLens-Token`, nebo `?ticket=` z lístku níže; 409 při běžící záloze |
 | `POST /backup/full/ticket` | Jednorázový lístek pro `GET /backup/full?ticket=…` (#1801): `{ticket, filename}`, platí 5 min a jednou, jen s `X-GEXLens-Token`; neplatný, použitý nebo prošlý lístek = 401 |
+| `GET /backup/status` | Stav noční zálohy restic tohoto stroje (#1804, kap. 14 „Noční záloha restic“), bez tokenu: `machine`, `result` (`ok` / `skipped` / `error`, `null` = zatím žádný běh), `reason`, `last_run`, `duration_s`, `since`, `last_success`, `snapshot_id`, `added_bytes`, `total_bytes`, `warning`, `stale` (víc než 72 h bez snapshotu); 503 = poškozený `data/local/backup_status.json` |
 
 ### WebSocket `/ws/live`
 
@@ -2867,6 +2868,10 @@ API (`GEXLENS_OPS_IMAGE` = `docker inspect -f '{{.Image}}' gex-api-1`). Kontejne
 | chyba (špatné heslo, plný disk, pg_dump…) | `error` / text chyby | hned |
 | `gex-api-1` neběží | stav se nemění, jen log úlohy | ne (výpadek hlásí hlídač Dockeru) |
 
+V týdnech posunu letního času USA vs. EU (kap. 3) padne 23:15 do otevřeného trhu: záloha běží
+vedle sběru (`cpus: 1.0`, pg_dump sběr nezastaví) a dnešní partice mohou být neúplné, další
+noc je doplní. Neblokuje se to.
+
 72 h se počítá od posledního snapshotu, nejdřív ale od první noci, kdy se zálohovat mělo
 (`since`): přechod z prohlížení nebo z „nenastaveno“ tak starý snapshot nehlásí hned.
 `GET /backup/status` (bez tokenu, jen čtení) vrací `machine`, `result`, `reason`, `last_run`,
@@ -2897,7 +2902,8 @@ chybou). Stálé služby T7 nevidí, stack naběhne bez disku. Repo kód nikdy n
    `pwsh -NoProfile -File scripts/backup-nightly.ps1 -DryRun` (vypíše důvod a příkaz) a pak
    `Start-ScheduledTask -TaskName 'GEXLens backup-nightly'`; stav `curl -s http://127.0.0.1:8010/backup/status`.
 
-**Obnova ze snapshotu:** `restic restore latest:/snapshot --target <adresář>` (v kontejneru
+**Obnova ze snapshotu:** `restic restore latest:/snapshot --path /snapshot --target <adresář>`
+(`--path`: nejnovější snapshot repa může být pojistný dump `pred-obnovou` s cestou `/<db>.dump`; v kontejneru
 `ops` s `compose.backup-repo.yml` a připojeným cílovým adresářem) dá rozložení balíčku F2:
 meta nahoře a `data/` pod ním. To je vstup `restore.ps1 -Source <adresář>` (výš).
 

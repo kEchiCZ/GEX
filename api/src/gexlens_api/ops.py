@@ -16,7 +16,7 @@ Kdy se nezálohuje, rozhoduje tento modul, ne úloha hostitele (testovatelné):
 - repo nepřipojené → důvod od úlohy hostitele v `GEXLENS_BACKUP_SKIP_REASON`. Úloha
   repo připojí, jen když v něm už je soubor `config` repa restic: Docker Desktop
   chybějící zdroj bind mountu založí i s `create_host_path: false` (dodatek ADR-0063
-  bod 7). Bez `GEXLENS_BACKUP_REPO` je stav „nenastaveno“ bez upozornění, jinak
+  bod 13). Bez `GEXLENS_BACKUP_REPO` je stav „nenastaveno“ bez upozornění, jinak
   upozornění až po 72 h bez snapshotu;
 - selhání → upozornění a chyba ve stavu.
 
@@ -396,8 +396,13 @@ def run_nightly(
     clock: Callable[[], float] = time.monotonic,
 ) -> Outcome:
     started = clock()
-    previous = read_status(data_dir)
     alerts: list[str] = []
+    try:
+        previous = read_status(data_dir)
+    except InstanceError as exc:
+        # Poškozený stav nesmí zálohu zastavit; přepíše ho tento běh
+        alerts.append(f"Noční záloha: stav {STATUS_FILE} nejde přečíst ({exc}); zapisuje se znovu.")
+        previous = {}
 
     def finish(result: str, reason: str | None, **extra: Any) -> Outcome:
         status = _next_status(
@@ -433,6 +438,16 @@ def run_nightly(
         alerts.append(f"Noční záloha restic: {reason}.")
         return finish(RESULT_ERROR, reason)
 
+    def failed(exc: Exception, summary: Mapping[str, Any] | None = None) -> Outcome:
+        if isinstance(exc, OpsError):
+            text = str(exc)
+        else:
+            logger.exception("Noční záloha selhala")
+            text = f"{type(exc).__name__}: {exc}"
+        alerts.append(f"Noční záloha restic selhala: {text}")
+        # Snapshot, který už vznikl, platí dál i při chybě retence nebo kontroly
+        return finish(RESULT_ERROR, text, summary=summary)
+
     try:
         if not environ.get(REPOSITORY_ENV):
             raise OpsError(f"{REPOSITORY_ENV} chybí — repo připojuje compose.backup-repo.yml")
@@ -441,17 +456,15 @@ def run_nightly(
         make_meta(root)
         logger.info("Noční záloha: restic backup %s", root)
         summary = repository.backup(root, NIGHTLY_TAG)
+    except (OSError, ValueError, RuntimeError, SQLAlchemyError) as exc:
+        return failed(exc)
+    try:
         sunday = now.astimezone(LOCAL_TZ).weekday() == 6
         repository.forget(prune=sunday)
         if sunday:
             repository.check()
-    except OpsError as exc:
-        alerts.append(f"Noční záloha restic selhala: {exc}")
-        return finish(RESULT_ERROR, str(exc))
-    except (OSError, ValueError, RuntimeError, SQLAlchemyError) as exc:
-        logger.exception("Noční záloha selhala")
-        alerts.append(f"Noční záloha restic selhala: {type(exc).__name__}: {exc}")
-        return finish(RESULT_ERROR, f"{type(exc).__name__}: {exc}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        return failed(exc, summary)
 
     warning = None
     try:

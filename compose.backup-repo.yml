@@ -1,4 +1,4 @@
-# Repo restic a jeho heslo pro službu ops (F7a #1804, ADR-0063 bod 7 a dodatek 2026-12-06).
+# Repo restic a jeho heslo pro službu ops (F7a #1804, ADR-0063 bod 7 a dodatek bod 13).
 #
 # Přidává ho jen úloha hostitele (`scripts/backup-nightly.ps1`) k `docker compose run`,
 # a to až po kontrole, že v GEXLENS_BACKUP_REPO už je soubor `config` repa restic

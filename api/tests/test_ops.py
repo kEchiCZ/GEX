@@ -260,6 +260,43 @@ def test_neocekavana_chyba_metadat_je_chyba_ne_pad(data_dir: Path) -> None:
     assert "OSError: pg_dump nedoběhl" in outcome.alerts[0]
 
 
+def test_chyba_retence_po_zaloze_drzi_novy_snapshot(data_dir: Path) -> None:
+    class ForgetFails(FakeRepository):
+        def forget(self, *, prune: bool) -> None:
+            raise ops.OpsError("repo restic je zamčené jiným během: lock")
+
+    outcome, _, _ = _run(data_dir, repository=ForgetFails())
+    assert outcome.exit_code == 1 and outcome.status["result"] == "error"
+    # Snapshot vznikl: 72 h ani `stale` ho nesmí přehlédnout
+    assert outcome.status["snapshot_id"] == SUMMARY["snapshot_id"]
+    assert outcome.status["last_success"] == "2026-12-02T22:15:00Z"
+    assert "zamčené" in outcome.alerts[0]
+
+
+def test_poskozeny_stav_zalohu_nezastavi(data_dir: Path) -> None:
+    (data_dir / "local" / ops.STATUS_FILE).write_text("{", encoding="utf-8")
+    outcome, repo, _ = _run(data_dir)
+    assert outcome.status["result"] == "ok" and repo.calls[0][0] == "backup"
+    assert "nejde přečíst" in outcome.alerts[0]
+    assert _status(data_dir)["result"] == "ok"  # přepsaný platným stavem
+
+
+def test_snimek_jen_na_aktivnim_stroji_s_repem(data_dir: Path) -> None:
+    repo = FakeRepository()
+    metas: list[PurePosixPath] = []
+    env = {ops.REPOSITORY_ENV: "/repo"}
+    snapshot_id = ops.run_snapshot(data_dir, env, repository=repo, make_meta=metas.append)
+    assert snapshot_id == SUMMARY["snapshot_id"]
+    assert repo.calls == [("backup", data_dir.parent.as_posix(), "snapshot")]
+    with pytest.raises(ops.OpsError, match="RESTIC_REPOSITORY"):
+        ops.run_snapshot(data_dir, {}, repository=repo, make_meta=metas.append)
+    _set_role(data_dir, "viewer")
+    with pytest.raises(ops.OpsError, match="jen aktivní stroj"):
+        ops.run_snapshot(data_dir, env, repository=repo, make_meta=metas.append)
+    assert len(metas) == 1  # odmítnutý snímek nic nezapsal
+    assert not (data_dir / "local" / ops.STATUS_FILE).exists()  # stav je jen noční zálohy
+
+
 def test_koren_snimku_musi_byt_rodic_data(tmp_path: Path) -> None:
     assert ops.snapshot_root(Path("/snapshot/data")) == PurePosixPath("/snapshot")
     with pytest.raises(ops.OpsError):

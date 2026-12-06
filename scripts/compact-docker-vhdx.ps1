@@ -74,7 +74,7 @@ if ($IfNeeded) {
 # otevření trhu), walk-forward a záloha PG čtou Postgres. Aktualizaci WSL a Docker
 # Desktopu (elevovaná, příkazový řádek nejde vždy přečíst) hlídá zámek údržby —
 # drží ho i kompaktace, takže ji pozná hlídač Dockeru a aktualizace na ni počká.
-$busyPattern = 'deploy-engine-offhours|walkforward-nightly|backup-postgres'
+$busyPattern = 'deploy-engine-offhours|walkforward-nightly|backup-postgres|backup-nightly'
 if ($DryRun) {
     $busy = @(Get-BusyJobs $busyPattern) + @(Get-MaintenanceLockHolder | Where-Object { $_ })
     if ($busy.Count -gt 0) { Write-Step "DryRun: běží $($busy -join ', ') — kompaktace by počkala." }
