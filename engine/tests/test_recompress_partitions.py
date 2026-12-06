@@ -586,19 +586,46 @@ def test_bitova_shoda_prvku_seznamu_a_metadat(mod: Any) -> None:
     assert mod.table_difference(original, tagged) == "schéma se liší"
 
 
-def test_overeni_proti_zaloze(mod: Any, tree: Path, tmp_path: Path) -> None:
+def test_overeni_proti_zaloze(
+    mod: Any, tree: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     candidates = dry_run(mod, tree, tmp_path)
     manifest = backup(tree, candidates, tmp_path / "zaloha")
-    assert apply(mod, tree, manifest, fixed(SATURDAY)) == mod.EXIT_OK
     verify = ["--data", str(tree), "--verify-backup", str(tmp_path / "zaloha" / "data")]
     verify += ["--manifest", str(manifest)]
 
+    # Před ostrým během mají soubory bajty zálohy → nehotovo, ne úspěch
+    capsys.readouterr()
+    assert mod.main(verify) == mod.EXIT_FAILED
+    assert f"NEHOTOVO: {len(candidates)} souborů" in capsys.readouterr().out
+
+    assert apply(mod, tree, manifest, fixed(SATURDAY)) == mod.EXIT_OK
     assert mod.main(verify) == mod.EXIT_OK
 
     # Obsah v data/ se liší od zálohy → chyba
     table = pq.read_table(tree / LEGACY).slice(1)
     pq.write_table(table, tree / LEGACY, **partition_write_options(table.schema))
     assert mod.main(verify) == mod.EXIT_FAILED
+
+
+def test_soubor_plny_nul_se_ohlasi_a_neprepise(
+    mod: Any, tree: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Partice plná nul (trades 7. 9. 2026, #1954): CHYBA, mezi kandidáty není, bajty zůstanou."""
+    zeros = Path("trades/ES/2026-11-20.parquet")
+    (tree / zeros).write_bytes(bytes(4096))
+    listing = tmp_path / "kandidati.txt"
+    argv = ["--data", str(tree), "--list-out", str(listing), "--sample-every", "0"]
+
+    assert mod.main(argv, clock=fixed(SATURDAY)) == mod.EXIT_FAILED
+    assert f"CHYBA {zeros.as_posix()}: metadata nejdou přečíst" in capsys.readouterr().err
+    assert zeros.as_posix() not in listing.read_text(encoding="utf-8").splitlines()
+
+    manifest = backup(tree, [zeros], tmp_path / "zaloha")
+    before = state(tree)
+    assert apply(mod, tree, manifest, fixed(SATURDAY)) == mod.EXIT_FAILED
+    assert f"CHYBA {zeros.as_posix()}" in capsys.readouterr().err
+    assert state(tree) == before
 
 
 def test_vlastni_osirely_tmp_se_uklidi_cizi_ne(mod: Any, tree: Path, tmp_path: Path) -> None:

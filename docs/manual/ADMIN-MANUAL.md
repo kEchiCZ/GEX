@@ -1486,7 +1486,7 @@ bitově shodný. Výsledek běhů je v dodatku ADR-0029 2026-12-06.
 - **Režimy:**
   - bez přepínače **dry-run**: jen čte a vypíše hranici dne, stav brány trhu, kandidáty po kořenech a odhad po rekompresi ze vzorku (`--sample-every`, 0 = bez vzorku). `--list-out` uloží seznam kandidátů;
   - `--apply --manifest SHA256SUMS`: přepíše jen soubory ze zálohy, jejichž bajty sedí s hashem manifestu. Soubor změněný od zálohy přeskočí;
-  - `--verify-backup DIR --manifest SHA256SUMS`: porovná každý soubor manifestu se zálohou bitově (tabulka, schéma s metadaty, plovoucí čísla podle bitů, NaN i −0,0) a zkontroluje, že je soubor zstd. Rozložení BSS kontroluje `--apply` u každého souboru před nahrazením.
+  - `--verify-backup DIR --manifest SHA256SUMS`: porovná každý soubor manifestu se zálohou bitově (tabulka, schéma s metadaty, plovoucí čísla podle bitů, NaN i −0,0) a zkontroluje, že je soubor zstd. Soubor, který má dál bajty zálohy (běh zastavený bránou, soubor vynechaný), je nehotový a ověření skončí kódem 1 (`NEHOTOVO`). Rozložení BSS kontroluje `--apply` u každého souboru před nahrazením.
 - **Přechod souboru:**
   1. bajty se porovnají s hashem SHA-256 v manifestu;
   2. zápis do paměti volbami enginu a bitová kontrola proti originálu;
@@ -1507,8 +1507,11 @@ bitově shodný. Výsledek běhů je v dodatku ADR-0029 2026-12-06.
 - **Po společném nasazení C1** je potřeba druhý průchod. Engine do nasazení píše snappy a při startu
   nebo rollu přepíše bary až 14 dní zpět.
 
-Postup na PC v Git Bash z kořene hlavního checkoutu (na serveru totéž bez `MSYS_NO_PATHCONV`, s cestami
-`/srv/gexlens` a zálohou v domovském adresáři). Před během zkontroluj `wsl -d docker-desktop -e free -m`.
+Postup na PC v Git Bash z kořene hlavního checkoutu. Na serveru totéž bez `MSYS_NO_PATHCONV`, s cestami
+`/srv/gexlens` a zálohou v domovském adresáři. Entrypoint image tam přepne proces na uid 10001, proto
+adresáři `$B/log`, kam kontejner píše seznam kandidátů a log, dej předem `sudo chown 10001:10001 "$B/log"`,
+jinak skončí `Permission denied`; manifest a kopii zálohy píše hostitel. Na PC Docker Desktop vlastnictví neřeší. Před během zkontroluj
+`wsl -d docker-desktop -e free -m` (na serveru `free -m`).
 ```bash
 B=/d/Downloads/gex-c5 ; mkdir -p "$B/data" "$B/log"     # záloha a log mimo data/
 IMG=$(docker inspect gex-engine-1 --format '{{.Image}}')  # image běžícího enginu, ne lokální latest
@@ -1516,10 +1519,10 @@ run() { MSYS_NO_PATHCONV=1 docker run --rm --init --cpus 1 --memory 1g --memory-
   -v "$PWD:/src:ro" -e PYTHONPATH=/src/engine/src -v "D:/Downloads/gex-c5:/c5" "$@"; }
 # 1. dry-run (jen čtení) a seznam kandidátů, ~7 min
 run -v "$PWD/data:/data:ro" "$IMG" python /src/scripts/recompress_partitions.py \
-  --data /data --sample-every 0 --list-out /c5/kandidati.txt
+  --data /data --sample-every 0 --list-out /c5/log/kandidati.txt
 # 2. manifest, kopie, kontrola kopie (PC 15 GB: ~2 + ~6 + ~4 min)
-(cd data && xargs -d '\n' sha256sum < "$B/kandidati.txt" > "$B/SHA256SUMS" \
-  && xargs -d '\n' cp --parents -p -t "$B/data" < "$B/kandidati.txt")
+(cd data && xargs -d '\n' sha256sum < "$B/log/kandidati.txt" > "$B/SHA256SUMS" \
+  && xargs -d '\n' cp --parents -p -t "$B/data" < "$B/log/kandidati.txt")
 (cd "$B/data" && sha256sum -c --quiet ../SHA256SUMS)
 # 3. ostrý běh odpojený od terminálu, průběh v $B/log/apply.log
 run -d -v "$PWD/data:/data" "$IMG" sh -c 'python -u /src/scripts/recompress_partitions.py --data /data \

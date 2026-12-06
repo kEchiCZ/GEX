@@ -20,10 +20,13 @@ Režimy:
 - výchozí `--dry-run` nic nezapisuje: souhrn kandidátů a objemu, vzorek
   (`--sample-every`) přepsaný v paměti a ověřený, z něj odhad objemu a doby
   běhu; `--list-out` uloží seznam kandidátů pro zálohu;
-- `--apply --manifest SHA256SUMS` přepíše jen soubory ze zálohy, jejichž bajty
-  mají v manifestu týž SHA-256, takže se nic nepřepíše bez ověřené zálohy;
+- `--apply --manifest SHA256SUMS` přepíše jen soubory z manifestu zálohy, jejichž
+  bajty mají v manifestu týž SHA-256. Kopii zálohy skript nečte, ověřuje ji
+  předem `sha256sum -c` (ADMIN-MANUAL kap. 6);
 - `--verify-backup DIR --manifest SHA256SUMS` po běhu porovná každý soubor
-  manifestu se zálohou (bitová shoda obsahu, kodek). Je podmínkou smazání zálohy.
+  manifestu se zálohou (bitová shoda obsahu, kodek). Soubor, který má dál bajty
+  zálohy (běh zastavený bránou, soubor vynechaný), je nehotový a dá kód 1.
+  Úspěch je podmínkou smazání zálohy.
 
 Přechod souboru při `--apply`: bajty → SHA-256 proti manifestu → přepis v paměti
 → bitová shoda a kodek → dočasný soubor vedle originálu s fsync → jeho bajty =
@@ -33,9 +36,9 @@ změny, návratový kód 1.
 
 Běží jen při zavřeném trhu s rezervou `OPEN_HEADROOM` do otevření. Brána se
 kontroluje i před každým souborem, takže se běh před otevřením sám zastaví.
-Do `data/` smí zapisovat jen Linux (Řízený přístup ke složkám blokuje Windows
-procesy): `docker run --rm` s image enginu nad bind mountem, postup v ADMIN-MANUAL
-kap. 6.
+Spouští se v image enginu nad bind mountem (`docker run --rm`; na PC Řízený
+přístup ke složkám blokuje zápis pwsh do `data/` a pyarrow hostitele nemusí
+odpovídat image), postup v ADMIN-MANUAL kap. 6.
 """
 
 from __future__ import annotations
@@ -76,7 +79,8 @@ EXCLUDED: tuple[tuple[str, ...], ...] = (("derived", "sentiment"),)
 #: drží běh dál od otevření i s pomalým bind mountem (jako purge retence)
 OPEN_HEADROOM = dt.timedelta(minutes=15)
 #: Značka dočasného souboru `<jméno>.c5-<pid>.tmp`. Engine píše `<jméno>.<pid>.tmp`
-#: a v kontejneru mají engine i skript pid 1, jména se proto lišit musí. Vzor
+#: a každý kontejner má vlastní jmenný prostor PID s malými čísly, takže se pid
+#: enginu a skriptu může shodovat; jména se proto lišit musí. Vzor
 #: `<jméno>.*.tmp` zůstává, takže osiřelý soubor uklidí i engine.
 TMP_TAG = "c5"
 #: Kodek v metadatech Parquetu (`ColumnChunkMetaData.compression`)
@@ -510,8 +514,11 @@ def run_verify(data: Path, backup: Path, manifest: dict[Path, str]) -> int:
             totals.after[kind] += len(current)
     _print_kinds("shodné a zstd", totals)
     _print_skipped(totals)
+    unfinished = sum(totals.skipped.values())
+    if unfinished:
+        print(f"  NEHOTOVO: {unfinished} souborů má dál bajty zálohy; dorovná je další --apply")
     print(f"  chyb {len(totals.errors)}")
-    return EXIT_FAILED if totals.errors else EXIT_OK
+    return EXIT_FAILED if totals.errors or unfinished else EXIT_OK
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
