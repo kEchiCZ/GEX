@@ -1,11 +1,12 @@
-# Repo restic a jeho heslo pro službu ops (F7a #1804, ADR-0063 bod 7 a dodatek bod 13).
+# Repo restic pro službu ops (F7a #1804, ADR-0063 bod 7 a dodatek bod 13). Repo na T7
+# je bez hesla (Rozhodnuto 6. 12. B), `--insecure-no-password` přidává gexlens_api.ops.
 #
 # Přidává ho jen úloha hostitele (`scripts/backup-nightly.ps1`) k `docker compose run`,
-# a to až po kontrole, že v GEXLENS_BACKUP_REPO už je soubor `config` repa restic
-# a že existuje secrets/restic_password. Docker Desktop totiž chybějící zdroj bind
-# mountu založí i s `create_host_path: false` (ověřeno 6. 12. 2026): bez kontroly by
-# na disku s týmž písmenem jednotky vznikl prázdný adresář. Repo zakládá vlastník
-# (`restic init`, ADMIN-MANUAL kap. 14), nikdy tenhle soubor ani kód.
+# a to až po kontrole, že v GEXLENS_BACKUP_REPO už je soubor `config` repa restic.
+# Docker Desktop totiž chybějící zdroj bind mountu založí i s `create_host_path: false`
+# (ověřeno 6. 12. 2026): bez kontroly by na disku s týmž písmenem jednotky vznikl
+# prázdný adresář. Repo zakládá vlastník (`restic init --insecure-no-password`,
+# ADMIN-MANUAL kap. 14), nikdy tenhle soubor ani kód.
 #
 # Zapisuje se jen do adresáře z GEXLENS_BACKUP_REPO: kořen disku ani nic jiného
 # z T7 kontejner nevidí (Rozhodnuto 19. 11. v #1094).
@@ -13,16 +14,9 @@ services:
   ops:
     environment:
       RESTIC_REPOSITORY: /repo
-      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
     volumes:
       - type: bind
         source: ${GEXLENS_BACKUP_REPO:?chybí GEXLENS_BACKUP_REPO — repo restic nastavuje vlastník}
         target: /repo
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./secrets/restic_password
-        target: /run/secrets/restic_password
-        read_only: true
         bind:
           create_host_path: false

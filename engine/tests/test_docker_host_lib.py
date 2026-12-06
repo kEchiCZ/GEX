@@ -410,36 +410,31 @@ def test_hlidac_v_prohlizeni_neceka_na_engine() -> None:
 # ── Noční záloha restic: smí se repo připojit? (#1804) ─────────────────
 
 
-def _repo_state(repo_dir: str, password: Path) -> Any:
-    return _pwsh(f"Get-BackupRepoState '{repo_dir}' '{password}'")
+def _repo_state(repo_dir: str) -> Any:
+    return _pwsh(f"Get-BackupRepoState '{repo_dir}'")
 
 
 def test_repo_zalohy_bez_nastaveni_a_s_neplatnou_cestou(tmp_path: Path) -> None:
-    password = tmp_path / "restic_password"
-    assert _repo_state("", password) == "nenastaveno"
-    assert _repo_state("  ", password) == "nenastaveno"
-    assert _repo_state("relativni/repo", password) == "neplatná cesta"
+    assert _repo_state("") == "nenastaveno"
+    assert _repo_state("  ") == "nenastaveno"
+    assert _repo_state("relativni/repo") == "neplatná cesta"
     # Kořen disku se do kontejneru nepřipojuje nikdy (Rozhodnuto 19. 11. v #1094)
-    assert _repo_state(tmp_path.anchor, password) == "neplatná cesta"
+    assert _repo_state(tmp_path.anchor) == "neplatná cesta"
 
 
 def test_chybejici_repo_se_nepripoji_ani_nezalozi(tmp_path: Path) -> None:
     # Docker Desktop by chybějící zdroj bind mountu založil (dodatek ADR-0063 bod 13);
     # repo bez souboru `config` proto úloha do compose vůbec nepřidá
-    password = tmp_path / "restic_password"
-    password.write_text("x", encoding="utf-8")
     missing = tmp_path / "T7" / "gex-restic"
-    assert _repo_state(str(missing), password) == "nepřipojeno"
+    assert _repo_state(str(missing)) == "nepřipojeno"
     assert not missing.exists() and not missing.parent.exists()
     missing.mkdir(parents=True)  # prázdný adresář není repo
-    assert _repo_state(str(missing), password) == "nepřipojeno"
+    assert _repo_state(str(missing)) == "nepřipojeno"
 
 
-def test_repo_s_configem_a_heslem_se_pripoji(tmp_path: Path) -> None:
+def test_repo_s_configem_se_pripoji_bez_hesla(tmp_path: Path) -> None:
+    # Repo na T7 je bez hesla (Rozhodnuto 6. 12. B): stačí soubor `config` od `restic init`
     repo = tmp_path / "gex-restic"
     repo.mkdir()
     (repo / "config").write_bytes(b"restic")
-    password = tmp_path / "restic_password"
-    assert _repo_state(str(repo), password) == "chybí heslo"
-    password.write_text("x", encoding="utf-8")
-    assert _repo_state(str(repo), password) == ""
+    assert _repo_state(str(repo)) == ""

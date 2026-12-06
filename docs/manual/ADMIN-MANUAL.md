@@ -2337,7 +2337,7 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 | GEXLens docker úklid | rollback tagy (3 image na jméno, #1825), build cache starší 7 dnů, osiřelé image; alert `disk_low` do zvonku (#1127, kap. 13.4) | so 08:00 | obě, role se nečte | `pwsh -File scripts/register-docker-cleanup-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log` | potřeba, ale skript je jen pro Windows (APPDATA, VHDX, Task Scheduler) → úklid a hlídka místa na serveru #1567 |
 | GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}`; předpoklady: pásmo Europe/Prague (timer je v místním čase serveru), `uv sync --all-packages` v `/srv/gexlens` (role a rozvrh trhu z `.venv`; 3. 12. 2026 tam `.venv` ani timer nejsou), `uv` v PATH služby, `pwsh` v `/usr/bin`, uživatel `gex` ve skupině `docker` (#1567) |
 | GEXLens backup-postgres | noční záloha PostgreSQL: `backup-postgres.ps1` (dump, hlavička PGDMP, celé čtení `pg_restore`, rotace 14 dumpů v `D:\Programy\GEX\zalohy-pg`) s limitem 20 min; čeká na zámek údržby (kompaktace, aktualizace), deploy a ruční zálohu; selhání dumpu = upozornění Noční údržba, přeskočení (aplikace vypnutá, Docker neodpovídá) jen při dumpu starším 36 h (#1566) | denně 23:50 | jen aktivní; v prohlížení tichý konec ještě před hlídkou stáří dumpu (PG je kopie ze synchronizace) | `pwsh -File scripts/register-backup-postgres-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-postgres.log` | potřeba: timer systemd s `pg_dump` a kopie mimo server (#1094) |
-| GEXLens backup-nightly | noční záloha restic do repa na T7 (#1804, kap. 14 „Noční záloha restic“): čeká na zámek údržby a deploy, repo připojí jen s hotovým repem a heslem (`Get-BackupRepoState`), spustí kontejner `ops` v revizi image běžícího API; řádky `ALERT:` a selhání = upozornění Noční údržba. Jediný spouštěč bez dohánění zmeškaných nocí (Rozhodnuto 19. 11. v #1094) | denně 23:15 | rozhoduje `ops`: jen aktivní, v prohlížení stav „přeskočeno — prohlížení“ | `pwsh -File scripts/register-backup-nightly-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-nightly.log` | časovač systemd se stejným `docker compose run` (F7b #1805) |
+| GEXLens backup-nightly | noční záloha restic do repa na T7 (#1804, kap. 14 „Noční záloha restic“): čeká na zámek údržby a deploy, repo připojí jen s hotovým repem, tj. se souborem `config` (`Get-BackupRepoState`; repo je bez hesla, Rozhodnuto 6. 12. B), spustí kontejner `ops` v revizi image běžícího API; řádky `ALERT:` a selhání = upozornění Noční údržba. Jediný spouštěč bez dohánění zmeškaných nocí (Rozhodnuto 19. 11. v #1094) | denně 23:15 | rozhoduje `ops`: jen aktivní, v prohlížení stav „přeskočeno — prohlížení“ | `pwsh -File scripts/register-backup-nightly-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-nightly.log` | časovač systemd se stejným `docker compose run` (F7b #1805) |
 
 Jednorázové úlohy `GEXLens-deploy-engine` a `GEXLens-deploy-engine-600` ze srpna 2026 (odložený deploy
 přes `scripts/deploy-engine-offhours.cmd`) už proběhly a vlastník je 15. 10. 2026 smazal; nepřenášejí se. Pravidelnou zálohu PG dělá od #1566
@@ -2863,9 +2863,9 @@ API (`GEXLENS_OPS_IMAGE` = `docker inspect -f '{{.Image}}' gex-api-1`). Kontejne
 | stroj v prohlížení | `skipped` / `prohlížení` | ne |
 | `GEXLENS_BACKUP_REPO` prázdné | `skipped` / `nenastaveno` | ne |
 | T7 odpojený, v adresáři chybí `config` repa | `skipped` / `nepřipojeno` | až po 72 h bez snapshotu, pak každou noc |
-| chybí `secrets/restic_password` | `skipped` / `chybí heslo` | až po 72 h bez snapshotu |
 | relativní cesta nebo kořen disku v `GEXLENS_BACKUP_REPO` | `error` / `neplatná cesta` | hned |
-| chyba (špatné heslo, plný disk, pg_dump…) | `error` / text chyby | hned |
+| repo založené s heslem (restic kód 12) | `error` / `repo restic je založené s heslem…` | hned |
+| chyba (plný disk, zamčené repo, pg_dump…) | `error` / text chyby | hned |
 | `gex-api-1` neběží | stav se nemění, jen log úlohy | ne (výpadek hlásí hlídač Dockeru) |
 
 V týdnech posunu letního času USA vs. EU (kap. 3) padne 23:15 do otevřeného trhu: záloha běží
@@ -2880,29 +2880,32 @@ noc je doplní. Neblokuje se to.
 je #1852.
 
 **T7 a hranice zápisu (Rozhodnuto 19. 11. v #1094, dodatek ADR-0063 2026-12-06).** Repo
-a heslo připojuje jen `compose.backup-repo.yml`, který úloha přidá, až když adresář
-z `GEXLENS_BACKUP_REPO` už obsahuje soubor `config` (zapíše ho jen `restic init`) a existuje
-`secrets/restic_password`. Docker Desktop totiž chybějící zdroj bind mountu založí
+připojuje jen `compose.backup-repo.yml`, který úloha přidá, až když adresář
+z `GEXLENS_BACKUP_REPO` už obsahuje soubor `config` (zapíše ho jen `restic init`). Docker
+Desktop totiž chybějící zdroj bind mountu založí
 i s `create_host_path: false` (ověřeno 6. 12. 2026; chybí-li celé písmeno disku, skončí
 chybou). Stálé služby T7 nevidí, stack naběhne bez disku. Repo kód nikdy nezakládá.
 
+**Repo na T7 je bez hesla** (Rozhodnuto 6. 12. B v #1094, dodatek ADR-0063 bod 13): kdo má
+T7, přečte `data/` i dump PG (deník, anotace, setupy, verdikty); tajemství v záloze nejsou
+(`secrets/` leží mimo `data/`). Každé volání restic nad tímto repem potřebuje
+`--insecure-no-password` (`gexlens_api.ops` ho přidává sám; proměnnou prostředí na to restic
+nemá) a nesmí dostat heslo (`RESTIC_PASSWORD*`), jinak restic skončí chybou. Repo založené
+s heslem záloha odmítne (tabulka výš).
+
 **Založení repa na PC (vlastník, jednou):**
 1. Na T7 založ adresář repa, např. `E:\gex-restic`, a do `.env` (končí-li newline) přidej
-   `GEXLENS_BACKUP_REPO=E:\gex-restic`.
-2. Heslo repa: náhodné, ulož ho do správce hesel (bez něj je záloha nečitelná, restic heslo
-   obnovit neumí) a zapiš ho do `secrets\restic_password` (jeden řádek; adresář `secrets/`
-   je v `.gitignore`). V Git Bash např. `mkdir -p secrets && head -c 24 /dev/urandom | base64 > secrets/restic_password`
-   a obsah zkopírovat do správce hesel. pwsh do složky repa zapisovat nemusí (Řízený
+   `GEXLENS_BACKUP_REPO=E:\gex-restic`. pwsh do složky repa zapisovat nemusí (Řízený
    přístup ke složkám).
-3. `restic init` v image běžícího API (PowerShell v kořeni repa):
-   `$img = docker inspect -f '{{.Image}}' gex-api-1; docker run --rm --mount "type=bind,src=E:\gex-restic,dst=/repo" --mount "type=bind,src=$PWD\secrets\restic_password,dst=/pw,readonly" -e RESTIC_REPOSITORY=/repo -e RESTIC_PASSWORD_FILE=/pw $img restic init`.
-   Repo serveru (F7b #1805) se pak zakládá se stejným heslem a s `--copy-chunker-params`
+2. `restic init` v image běžícího API (PowerShell v kořeni repa):
+   `$img = docker inspect -f '{{.Image}}' gex-api-1; docker run --rm --mount "type=bind,src=E:\gex-restic,dst=/repo" -e RESTIC_REPOSITORY=/repo $img restic init --insecure-no-password`.
+   Repo serveru (F7b #1805, jeho heslo rozhodne F7b) se pak zakládá s `--copy-chunker-params`
    z tohoto repa, ať `restic copy` deduplikuje.
-4. `pwsh -File scripts/register-backup-nightly-task.ps1`, zkouška
+3. `pwsh -File scripts/register-backup-nightly-task.ps1`, zkouška
    `pwsh -NoProfile -File scripts/backup-nightly.ps1 -DryRun` (vypíše důvod a příkaz) a pak
    `Start-ScheduledTask -TaskName 'GEXLens backup-nightly'`; stav `curl -s http://127.0.0.1:8010/backup/status`.
 
-**Obnova ze snapshotu:** `restic restore latest:/snapshot --path /snapshot --target <adresář>`
+**Obnova ze snapshotu:** `restic restore --insecure-no-password latest:/snapshot --path /snapshot --target <adresář>`
 (`--path`: nejnovější snapshot repa může být pojistný dump `pred-obnovou` s cestou `/<db>.dump`; v kontejneru
 `ops` s `compose.backup-repo.yml` a připojeným cílovým adresářem) dá rozložení balíčku F2:
 meta nahoře a `data/` pod ním. To je vstup `restore.ps1 -Source <adresář>` (výš).

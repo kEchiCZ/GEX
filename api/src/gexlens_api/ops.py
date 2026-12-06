@@ -84,13 +84,13 @@ REASON_VIEWER = "prohlížení"
 REASON_UNSET = "nenastaveno"
 # Důvody od úlohy hostitele, které upozorní až po 72 h bez snapshotu; jiný důvod
 # (třeba neplatná cesta repa) je chyba nastavení a hlásí se hned
-WAITING_REASONS = frozenset({"nepřipojeno", "chybí heslo"})
+WAITING_REASONS = frozenset({"nepřipojeno"})
 
 # Kódy restic ≥ 0.17 (dokumentace „Exit codes“)
 RESTIC_EXIT_CODES = {
     10: "repo restic neexistuje",
     11: "repo restic je zamčené jiným během",
-    12: "špatné heslo repa restic",
+    12: "repo restic je založené s heslem (záloha běží bez hesla)",
 }
 
 
@@ -145,14 +145,22 @@ class Repository(Protocol):
 
 @dataclass(frozen=True)
 class Restic:
-    """Repo z `RESTIC_REPOSITORY` a heslo z `RESTIC_PASSWORD_FILE` (prostředí kontejneru)."""
+    """Repo z `RESTIC_REPOSITORY` (prostředí kontejneru), bez hesla.
+
+    Repo na T7 je bez hesla (Rozhodnuto 6. 12. B, dodatek ADR-0063 bod 13). Restic 0.20
+    na to nemá proměnnou prostředí, jen přepínač, který musí nést každé volání; s heslem
+    z prostředí skončí chybou, repo založené s heslem kódem 12.
+    """
 
     environ: Mapping[str, str]
     binary: str = "restic"
 
+    def _argv(self, args: Sequence[str]) -> list[str]:
+        return [self.binary, "--insecure-no-password", *args]
+
     def _run(self, args: Sequence[str], extra_env: Mapping[str, str] | None = None) -> str:
         result = subprocess.run(
-            [self.binary, *args],
+            self._argv(args),
             env={**self.environ, **(extra_env or {})},
             capture_output=True,
             check=False,
@@ -178,7 +186,7 @@ class Restic:
     def verify_dump(self, snapshot_id: str, filename: str) -> None:
         """Celé čtení dumpu ze snapshotu (`pg_restore` do /dev/null jako F3, #1566)."""
         dump = subprocess.Popen(
-            [self.binary, "dump", snapshot_id, f"/{filename}"],
+            self._argv(["dump", snapshot_id, f"/{filename}"]),
             env=dict(self.environ),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

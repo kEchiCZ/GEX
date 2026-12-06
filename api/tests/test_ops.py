@@ -8,6 +8,7 @@ noci, `restic restore latest` a obnova F3) je v #1804.
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -172,9 +173,9 @@ def test_72_h_od_posledniho_snapshotu(data_dir: Path) -> None:
         last_success=last.isoformat().replace("+00:00", "Z"),
         snapshot_id="f" * 64,
     )
-    outcome, _, _ = _run(data_dir, reason="chybí heslo", repo_env=False)
+    outcome, _, _ = _run(data_dir, reason="nepřipojeno", repo_env=False)
     assert len(outcome.alerts) == 1
-    assert "(chybí heslo)" in outcome.alerts[0] and "(80 h)" in outcome.alerts[0]
+    assert "(nepřipojeno)" in outcome.alerts[0] and "(80 h)" in outcome.alerts[0]
     assert outcome.status["snapshot_id"] == "f" * 64  # poslední úspěch zůstává ve stavu
 
 
@@ -230,7 +231,9 @@ def test_v_nedeli_prune_a_kontrola_dat(data_dir: Path) -> None:
     assert repo.calls[1:] == [("forget", True), ("check",)]
 
 
-def test_spatne_heslo_repa_je_chyba_ve_stavu_a_upozorneni(data_dir: Path) -> None:
+def test_repo_s_heslem_je_chyba_ve_stavu_a_upozorneni(data_dir: Path) -> None:
+    # Záloha běží s --insecure-no-password (Rozhodnuto 6. 12. B); repo založené
+    # s heslem restic odmítne kódem 12
     last = "2026-12-01T22:15:00Z"
     _write_status(data_dir, result="ok", since=last, last_success=last)
     failure = ops._restic_failure("backup", 12, b"Fatal: wrong password or no key found\n")
@@ -238,7 +241,7 @@ def test_spatne_heslo_repa_je_chyba_ve_stavu_a_upozorneni(data_dir: Path) -> Non
     assert outcome.exit_code == 1
     status = _status(data_dir)
     assert status["result"] == "error"
-    assert status["reason"].startswith("špatné heslo repa restic")
+    assert status["reason"].startswith("repo restic je založené s heslem")
     assert status["last_success"] == "2026-12-01T22:15:00Z"
     assert outcome.alerts == [f"Noční záloha restic selhala: {status['reason']}"]
     assert ("forget", False) not in repo.calls  # po chybě zálohy se retence nespouští
@@ -364,7 +367,7 @@ def test_restic_backup_argumenty_a_souhrn(monkeypatch: pytest.MonkeyPatch) -> No
     summary = ops.Restic({}).backup(PurePosixPath("/snapshot"), "nightly")
     assert summary["snapshot_id"] == SUMMARY["snapshot_id"]
     args = seen[0]
-    assert args[:3] == ["restic", "backup", "/snapshot"]
+    assert args[:4] == ["restic", "--insecure-no-password", "backup", "/snapshot"]
     assert {"--json", "--ignore-inode"} <= set(args)
     assert args[args.index("--tag") + 1] == "nightly"
     assert "/snapshot/data/local" in args
@@ -373,7 +376,7 @@ def test_restic_backup_argumenty_a_souhrn(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.parametrize(
     ("code", "text"),
     [
-        (12, "špatné heslo repa restic"),
+        (12, "repo restic je založené s heslem"),
         (10, "repo restic neexistuje"),
         (1, "restic backup skončil s kódem 1"),
     ],
@@ -395,6 +398,26 @@ def test_restic_bez_souhrnu_je_chyba(monkeypatch: pytest.MonkeyPatch) -> None:
         ops.Restic({}).backup(PurePosixPath("/snapshot"), "nightly")
 
 
+def test_cteni_dumpu_bez_hesla(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `restic dump` jde mimo _run; přepínač musí nést i on (Rozhodnuto 6. 12. B)
+    seen: list[list[str]] = []
+
+    class FakePopen:
+        def __init__(self, args: list[str], **_kwargs: Any) -> None:
+            seen.append(args)
+            self.stdout = io.BytesIO(b"")
+            self.stderr = io.BytesIO(b"")
+            self.returncode = 0
+
+        def wait(self) -> int:
+            return 0
+
+    monkeypatch.setattr("gexlens_api.ops.subprocess.Popen", FakePopen)
+    monkeypatch.setattr("gexlens_api.ops.subprocess.run", lambda *_a, **_k: _completed(0))
+    ops.Restic({}).verify_dump("abc", "gexlens.dump")
+    assert seen == [["restic", "--insecure-no-password", "dump", "abc", "/gexlens.dump"]]
+
+
 def test_retence_drzi_pojistne_dumpy(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
 
@@ -405,6 +428,7 @@ def test_retence_drzi_pojistne_dumpy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("gexlens_api.ops.subprocess.run", fake_run)
     ops.Restic({}).forget(prune=True)
     args = seen[0]
+    assert args[:3] == ["restic", "--insecure-no-password", "forget"]
     assert args[args.index("--keep-tag") + 1] == "pred-obnovou"
     assert args[args.index("--keep-daily") + 1] == "14" and "--prune" in args
 
@@ -427,18 +451,20 @@ def test_compose_ops_bez_repa_bez_buildu_s_profilem() -> None:
     assert "build:" not in block and "restart:" not in block and "ports:" not in block
     assert "cpus: 1.0" in block
     assert "- ./data:/snapshot/data" in block
-    # T7 ani heslo nevidí žádná služba compose.yml (stack naběhne bez disku)
+    # T7 nevidí žádná služba compose.yml (stack naběhne bez disku)
     assert "BACKUP_REPO" not in compose and "/repo" not in compose
-    assert "restic_password" not in compose
+    assert "RESTIC_" not in compose
 
 
-def test_override_pripojuje_jen_repo_a_heslo() -> None:
+def test_override_pripojuje_jen_repo_bez_hesla() -> None:
+    # Repo na T7 je bez hesla (Rozhodnuto 6. 12. B); heslo z prostředí by restic
+    # s --insecure-no-password odmítl
     override = (REPO_ROOT / "compose.backup-repo.yml").read_text(encoding="utf-8")
     services = override[override.index("services:") :]
-    assert services.count("type: bind") == 2
-    assert "target: /repo" in services and "target: /run/secrets/restic_password" in services
-    assert services.count("create_host_path: false") == 2
+    assert services.count("type: bind") == 1
+    assert "target: /repo" in services and "create_host_path: false" in services
     assert "${GEXLENS_BACKUP_REPO:?" in services
+    assert "RESTIC_PASSWORD" not in services and "secrets" not in services
 
 
 def test_uloha_hostitele_pridava_override_jen_s_hotovym_repem() -> None:
@@ -468,12 +494,12 @@ def test_status_po_chybe_nese_chybu_a_starnuti(data_dir: Path) -> None:
         data_dir,
         machine="PC",
         result="error",
-        reason="špatné heslo repa restic: Fatal: wrong password or no key found",
+        reason="repo restic je založené s heslem (záloha běží bez hesla): Fatal: wrong password",
         since="2026-11-01T22:15:00Z",
         last_success="2026-11-02T22:15:00Z",
     )
     body = _client(data_dir).get("/backup/status").json()
-    assert body["result"] == "error" and body["reason"].startswith("špatné heslo")
+    assert body["result"] == "error" and body["reason"].startswith("repo restic je založené")
     assert body["stale"] is True
 
 

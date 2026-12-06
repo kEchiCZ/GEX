@@ -6,7 +6,8 @@
 # 72 h bez snapshotu, chyby, stav v data/local/backup_status.json. Tahle úloha jen:
 # 1. počká na údržbu Dockeru (kompaktace, aktualizace, deploy) jako backup-postgres;
 # 2. rozhodne, smí-li připojit repo (Get-BackupRepoState): Docker Desktop chybějící
-#    zdroj bind mountu založí, proto jen s hotovým repem (soubor `config`) a heslem;
+#    zdroj bind mountu založí, proto jen s hotovým repem (soubor `config`; repo je
+#    bez hesla, Rozhodnuto 6. 12. B);
 # 3. spustí ops v revizi image běžícího API (docker inspect, ne lokální latest, #1939);
 # 4. řádky `ALERT:` z ops a nečekané selhání pošle Send-OpsAlert tématem Noční údržba.
 # Aplikace vypnutá = není z čeho vzít image a od poslední noci se nic nezměnilo; jen log
@@ -47,8 +48,7 @@ catch {
     exit 0
 }
 
-$password = Join-Path $repo 'secrets\restic_password'
-$state = Get-BackupRepoState (Get-OpsAlertSetting 'GEXLENS_BACKUP_REPO') $password
+$state = Get-BackupRepoState (Get-OpsAlertSetting 'GEXLENS_BACKUP_REPO')
 $files = @('-f', (Join-Path $repo 'compose.yml'))
 if (-not $state) { $files += @('-f', (Join-Path $repo 'compose.backup-repo.yml')) }
 # -T: bez pseudo-TTY, stdout (řádky ALERT) a stderr (log ops) zůstanou oddělené

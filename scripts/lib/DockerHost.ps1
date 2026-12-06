@@ -262,18 +262,14 @@ function Resolve-RoleAction {
 #   nenastaveno      GEXLENS_BACKUP_REPO prázdné — bez upozornění
 #   neplatná cesta   relativní cesta nebo kořen disku — chyba nastavení, upozorní hned
 #   nepřipojeno      adresář nebo `config` chybí (T7 odpojený) — upozorní po 72 h
-#   chybí heslo      secrets/restic_password chybí — upozorní po 72 h
+# Repo je bez hesla (Rozhodnuto 6. 12. B): repo založené s heslem ohlásí až restic (kód 12).
 function Get-BackupRepoState {
-    param(
-        [AllowNull()][AllowEmptyString()][string]$RepoDir,
-        [Parameter(Mandatory)][string]$PasswordFile
-    )
+    param([AllowNull()][AllowEmptyString()][string]$RepoDir)
     $dir = "$RepoDir".Trim()
     if (-not $dir) { return 'nenastaveno' }
     if (-not [IO.Path]::IsPathFullyQualified($dir)) { return 'neplatná cesta' }
     if ($dir.TrimEnd('\', '/') -eq ([IO.Path]::GetPathRoot($dir)).TrimEnd('\', '/')) { return 'neplatná cesta' }
     if (-not (Test-Path -LiteralPath (Join-Path $dir 'config') -PathType Leaf)) { return 'nepřipojeno' }
-    if (-not (Test-Path -LiteralPath $PasswordFile -PathType Leaf)) { return 'chybí heslo' }
     return ''
 }
 

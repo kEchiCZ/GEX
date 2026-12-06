@@ -474,7 +474,7 @@ PUSH_TOPICS: tuple[PushTopic, ...] = (
         (
             "Po kompaktaci VHDX Docker nenaběhl, chybí kontejnery nebo se místo neuvolnilo",
             "Deploy enginu selhal a proběhl rollback",
-            "Noční záloha restic selhala nebo přes 72 h chybí snapshot (T7 odpojený, chybí heslo)",
+            "Noční záloha restic selhala nebo přes 72 h chybí snapshot (T7 odpojený)",
             "Do zvonku nejde, protože API může stát; zůstane záznam v logu skriptu",
         ),
         bell=False,

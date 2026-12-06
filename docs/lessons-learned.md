@@ -24,9 +24,8 @@ chyb**, hlavně diagnostických a provozních.
   - **Vzorec:** volba compose je jen požadavek na engine; Docker Desktop na Windows ji při
     sdílení souborů z hostitele nedodrží. Pojistka zápisu mimo povolené místo musí být mimo
     Docker.
-  - **Prevence:** úloha hostitele připojí repo jen s hotovým repem (soubor `config`)
-    a existujícím heslem (`Get-BackupRepoState`, test v `test_docker_host_lib.py`), dodatek
-    ADR-0063 bod 13. Chování mountu ověřovat pokusem na tomtéž Docker Desktopu, ne z dokumentace.
+  - **Prevence:** úloha hostitele připojí repo jen s hotovým repem (soubor `config`;
+    `Get-BackupRepoState`, test v `test_docker_host_lib.py`), dodatek ADR-0063 bod 13. Chování mountu ověřovat pokusem na tomtéž Docker Desktopu, ne z dokumentace.
 - **2026-12-06 — test s podvrženým `Register-ScheduledTask` zaregistroval skutečnou úlohu (#1804).**
   - **Symptom:** pytest volal `register-backup-nightly-task.ps1` s funkcí `Register-ScheduledTask`
     definovanou v testu; v Task Scheduleru pak byla skutečná úloha `GEXLens backup-nightly`
