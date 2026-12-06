@@ -405,3 +405,41 @@ def test_hlidac_v_prohlizeni_neceka_na_engine() -> None:
     assert calls == ["    $engine = Wait-EngineConnected $EngineMinutes"]
     assert "if ($checkEngine) {\n    $engine = Wait-EngineConnected $EngineMinutes" in script
     assert "($checkEngine -and (-not $engine -or $engine.Connection -ne 'connected'))" in script
+
+
+# ── Noční záloha restic: smí se repo připojit? (#1804) ─────────────────
+
+
+def _repo_state(repo_dir: str, password: Path) -> Any:
+    return _pwsh(f"Get-BackupRepoState '{repo_dir}' '{password}'")
+
+
+def test_repo_zalohy_bez_nastaveni_a_s_neplatnou_cestou(tmp_path: Path) -> None:
+    password = tmp_path / "restic_password"
+    assert _repo_state("", password) == "nenastaveno"
+    assert _repo_state("  ", password) == "nenastaveno"
+    assert _repo_state("relativni/repo", password) == "neplatná cesta"
+    # Kořen disku se do kontejneru nepřipojuje nikdy (Rozhodnuto 19. 11. v #1094)
+    assert _repo_state(tmp_path.anchor, password) == "neplatná cesta"
+
+
+def test_chybejici_repo_se_nepripoji_ani_nezalozi(tmp_path: Path) -> None:
+    # Docker Desktop by chybějící zdroj bind mountu založil (dodatek ADR-0063 bod 7);
+    # repo bez souboru `config` proto úloha do compose vůbec nepřidá
+    password = tmp_path / "restic_password"
+    password.write_text("x", encoding="utf-8")
+    missing = tmp_path / "T7" / "gex-restic"
+    assert _repo_state(str(missing), password) == "nepřipojeno"
+    assert not missing.exists() and not missing.parent.exists()
+    missing.mkdir(parents=True)  # prázdný adresář není repo
+    assert _repo_state(str(missing), password) == "nepřipojeno"
+
+
+def test_repo_s_configem_a_heslem_se_pripoji(tmp_path: Path) -> None:
+    repo = tmp_path / "gex-restic"
+    repo.mkdir()
+    (repo / "config").write_bytes(b"restic")
+    password = tmp_path / "restic_password"
+    assert _repo_state(str(repo), password) == "chybí heslo"
+    password.write_text("x", encoding="utf-8")
+    assert _repo_state(str(repo), password) == ""

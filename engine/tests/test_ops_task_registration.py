@@ -26,3 +26,27 @@ def test_uloha_loguje_do_ops_log_dir_ne_do_repa(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     assert re.search(r"^\$log = Join-Path \(Get-OpsLogDir\) '[\w-]+\.log'$", text, re.MULTILINE)
     assert not re.search(r"Join-Path \$repo '[^']*\.log'", text)
+
+
+# ── Noční záloha restic (#1804): jediný spouštěč 23:15, bez dohánění ──
+
+NIGHTLY = SCRIPTS / "register-backup-nightly-task.ps1"
+
+
+def test_nocni_zaloha_ma_jediny_spoustec_2315_bez_dohaneni() -> None:
+    # Jen kód, ne komentáře. Registraci schválně nespouštíme ani s podvrženým
+    # Register-ScheduledTask: modul ScheduledTasks se při prvním použití načte
+    # a podvrh přepíše, takže by test zaregistroval skutečnou úlohu (6. 12. 2026).
+    lines = NIGHTLY.read_text(encoding="utf-8").splitlines()
+    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    assert re.search(r"^\s*\[string\]\$At = '23:15'$", text, re.MULTILINE)
+    assert len(re.findall(r"New-LocalWeeklyTrigger|New-ScheduledTaskTrigger", text)) == 1
+    days = re.search(r"New-LocalWeeklyTrigger -DaysOfWeek ([\w, ]+) -At \$At", text)
+    assert days is not None
+    assert {day.strip() for day in days.group(1).split(",")} == {
+        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    }  # fmt: skip
+    # Přeskočené noci se nedohánějí a nic se neopakuje (Rozhodnuto 19. 11. v #1094)
+    assert "StartWhenAvailable" not in text
+    assert "Repetition" not in text
+    assert "-Trigger $trigger " in text
