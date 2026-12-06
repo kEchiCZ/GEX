@@ -415,6 +415,67 @@ def test_meta_rezim_zapise_jen_meta_a_manifest_s_daty(data_dir: Path, tmp_path: 
             assert MARKER.encode() not in path.read_bytes()
 
 
+# ── Cache hashů režimu --meta-dir (#1893) ─────────────────────────────
+
+
+def _meta_hashes(data_dir: Path, meta: Path, cache: Path) -> dict[str, str]:
+    dump = meta / fb.DUMP_NAME
+    dump.parent.mkdir(parents=True, exist_ok=True)
+    dump.write_bytes(DUMP_BYTES)
+    env = _environ()
+    files = fb.scan_data(data_dir, NOW, live_dir=None)
+    package = fb.build_package(
+        data_files=files, dump=dump, info=fb.source_info(env, NOW, "16.4"), environ=env, mode="meta"
+    )
+    return fb.write_meta(package, meta, hash_cache=cache)
+
+
+def test_cache_hashu_necte_nezmeneny_soubor_znovu(data_dir: Path, tmp_path: Path) -> None:
+    cache = data_dir / fb.HASH_CACHE_NAME
+    first = _meta_hashes(data_dir, tmp_path / "m1", cache)
+    stored = fb.load_hash_cache(cache)
+    assert set(stored) == {name for name in first if name.startswith(fb.DATA_PREFIX)}
+    assert fb.DUMP_NAME not in stored  # dump je každou noc nový, do cache nepatří
+    # Obsah jiný, velikost i mtime_ns stejné: hash z cache dokazuje, že se soubor nečetl
+    path = data_dir / COLD_FILE
+    stat = path.stat()
+    path.write_bytes(bytes(reversed(path.read_bytes())))
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    second = _meta_hashes(data_dir, tmp_path / "m2", cache)
+    assert second[fb.DATA_PREFIX + COLD_FILE] == first[fb.DATA_PREFIX + COLD_FILE]
+
+
+def test_cache_hashu_zmeneny_mtime_cte_znovu_a_smazany_vypadne(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    cache = data_dir / fb.HASH_CACHE_NAME
+    _meta_hashes(data_dir, tmp_path / "m1", cache)
+    changed = data_dir / COLD_FILE
+    _write(changed, b"nova data partice", NOW - dt.timedelta(hours=1))
+    gone = data_dir / LIVE_FILE
+    gone.unlink()
+    second = _meta_hashes(data_dir, tmp_path / "m2", cache)
+    expected = hashlib.sha256(b"nova data partice").hexdigest()
+    assert second[fb.DATA_PREFIX + COLD_FILE] == expected
+    stored = fb.load_hash_cache(cache)
+    assert stored[fb.DATA_PREFIX + COLD_FILE][2] == expected
+    assert fb.DATA_PREFIX + LIVE_FILE not in stored
+
+
+def test_poskozena_cache_hashu_znamena_hashovat_vse(data_dir: Path, tmp_path: Path) -> None:
+    cache = data_dir / fb.HASH_CACHE_NAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text("{nejde o json", encoding="utf-8")
+    hashes = _meta_hashes(data_dir, tmp_path / "m1", cache)
+    body = (data_dir / COLD_FILE).read_bytes()
+    assert hashes[fb.DATA_PREFIX + COLD_FILE] == hashlib.sha256(body).hexdigest()
+    assert fb.load_hash_cache(cache)  # přepsaná platnou cache
+
+
+def test_cache_hashu_lezi_v_local_ktere_se_nezalohuje() -> None:
+    assert fb.HASH_CACHE_NAME.split("/")[0] in fb.EXCLUDED_DIRS
+
+
 # ── pg_dump do souboru ────────────────────────────────────────────────
 
 

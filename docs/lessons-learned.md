@@ -16,6 +16,27 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-06 — Docker Desktop založí chybějící zdroj bind mountu i s `create_host_path: false` (#1804).**
+  - **Symptom:** #1804 a návrh F7a spoléhaly na to, že mount s `create_host_path: false` nezaloží
+    adresář repa na T7, když disk chybí nebo je pod písmenem E: jiný disk. Pokus v pokusném
+    projektu (`docker compose run`, pak i `docker run --mount`) adresář pokaždé založil; chybou
+    skončil jen úplně chybějící disk (`mkdir Z:\…: The system cannot find the path specified`).
+  - **Vzorec:** volba compose je jen požadavek na engine; Docker Desktop na Windows ji při
+    sdílení souborů z hostitele nedodrží. Pojistka zápisu mimo povolené místo musí být mimo
+    Docker.
+  - **Prevence:** úloha hostitele připojí repo jen s hotovým repem (soubor `config`;
+    `Get-BackupRepoState`, test v `test_docker_host_lib.py`), dodatek ADR-0063 bod 13.
+    Chování mountu ověřovat pokusem na tomtéž Docker Desktopu, ne z dokumentace.
+- **2026-12-06 — test s podvrženým `Register-ScheduledTask` zaregistroval skutečnou úlohu (#1804).**
+  - **Symptom:** pytest volal `register-backup-nightly-task.ps1` s funkcí `Register-ScheduledTask`
+    definovanou v testu; v Task Scheduleru pak byla skutečná úloha `GEXLens backup-nightly`
+    s cestou do worktree (hned odregistrovaná).
+  - **Příčina:** modul ScheduledTasks (CDXML) se načte automaticky při prvním `New-ScheduledTask*`
+    ve skriptu a jeho funkce přepíšou dřív definovaný podvrh stejného jména.
+  - **Prevence:** registrační skripty se v testech nespouštějí, kontrola je statická
+    (`test_ops_task_registration.py`). Po testu, který se dotkne Task Scheduleru, ověřit
+    `Get-ScheduledTask -TaskName 'GEXLens*'`.
+
 - **2026-12-04 — pyarrow tiše ignoroval jména seznamových sloupců ve volbách kódování (#1338 C1).**
   Měření komprese #1855 i dodatek ADR-0029 tvrdily, že sloupce mimo float „si slovník nechávají“.
   Seznamové řady (profil, pole, žebřík, forward) ale neměly ani slovník, ani BYTE_STREAM_SPLIT.

@@ -57,7 +57,7 @@ function Test-Window([string]$What) {
 # DryRun pokračuje i při otevřeném trhu — jen vypíše verze a rozhodnutí
 if (-not (Test-Window 'aktualizace') -and -not $DryRun) { exit 0 }
 # Kompaktaci VHDX hlídá zámek údržby: elevovaný proces jinak nejde poznat
-$busyPattern = 'deploy-engine-offhours|walkforward-nightly|backup-postgres'
+$busyPattern = 'deploy-engine-offhours|walkforward-nightly|backup-postgres|backup-nightly'
 if ($DryRun) {
     $busy = @(Get-BusyJobs $busyPattern) + @(Get-MaintenanceLockHolder | Where-Object { $_ })
     if ($busy.Count -gt 0) { Write-Step "DryRun: běží $($busy -join ', ') — aktualizace by počkala." }

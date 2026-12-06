@@ -18,8 +18,8 @@ Kroky jdou po sobě a každý začne až po úspěchu předchozího:
 3. **PG**: `pg_restore --clean --if-exists --single-transaction`, při selhání
    rollback a DB beze změny. Režim `--swap-db` (synchronizace #1851) obnoví
    do nové DB vedle běžící a pak v jedné transakci přejmenuje. Předchozí DB
-   zůstává jako pojistná `<db>_pred_<čas>` a nic ji neodstraní; úklid přijde
-   až s dumpem v repu restic (F7a #1804);
+   zůstává jako pojistná `<db>_pred_<čas>`; obnova ji neodstraní, uklízí ji
+   noční záloha `ops` po ověřeném dumpu v repu restic (F7a #1804);
 4. **data/**: soubor po souboru přes `*.tmp` a `os.replace` s kontrolou sha256.
    Shodné soubory se přeskočí a `data/local/` (stav a nastavení stroje,
    #1847/#1848) se nikdy nepřepisuje. Soubor cíle, který zdroj nemá, se nemaže,
@@ -564,8 +564,8 @@ class SwapResult:
 def swap_database(database_url: str, dump: Path, stamp: str) -> SwapResult:
     """Obnova do `<db>_sync_<čas>` a přejmenování; přerušení před ním = cíl beze změny.
 
-    Pojistné `<db>_pred_*` se neodstraňují: smazat je smí až úklid, který je
-    předtím uloží jako ověřený dump do repa restic (F7a #1804).
+    Pojistné `<db>_pred_*` se tu neodstraňují: maže je jen úklid noční zálohy, který
+    je předtím uloží jako ověřený dump do repa restic (`ops.cleanup_pred_databases`, #1804).
     """
     url = make_url(database_url)
     database = url.database

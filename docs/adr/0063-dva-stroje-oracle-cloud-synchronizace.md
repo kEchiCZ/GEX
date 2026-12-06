@@ -9,7 +9,10 @@
   **Dodatek 1. 12. 2026 (bod 12, server trvale aktivní po migraci, #1926) přijat 2. 12. 2026**
   (vlastník v chatu k PR #1928: „Ano“ k dodatku jako celku, „2. A, 3. Ano“ k roli serveru do
   migrace a F24 #1856 na P1); volbu „B s podmínkou“ udělal vlastník 1. 12. v #1094.
-- **Datum:** 2026-11-19, dodatek 2026-12-01
+  **Dodatek 6. 12. 2026 (bod 13, `ops` jako krátkodobý kontejner a připojení repa, F7a #1804)**
+  zapisuje rozhodnutí vlastníka 6. 12. v #1094 (v chatu „1. A 2. A 3. A 4. A“ a k heslu repa
+  „Chci repo bez hesla (B). T7 neztratím.“).
+- **Datum:** 2026-11-19, dodatky 2026-12-01 a 2026-12-06
 - **Mění:** SPEC kap. 8 „Bezpečnost: Vše lokální; API bind na localhost“ (bod 9). Dočasně
   R5 a R1 na serveru do zaplacení subskripce druhého username (bod 8, konec po #1856).
   Dodatek 1. 12. (bod 12) mění cílový stav bodů 2, 4, 5 a 11: po migraci je server jediný
@@ -404,6 +407,45 @@ Zamítnuto 1. 12. (vlastník: „B s podmínkou“):
   100 lines s PC. Mobil na hlavním username by shodil feed i serveru a obcházelo by to
   pravidlo hlavního username;
 - dva souběžné sběry (bod 2 C).
+
+### 13. Dodatek 6. 12. 2026: služba `ops` jako krátkodobý kontejner, připojení repa (F7a #1804)
+Zapisuje rozhodnutí vlastníka z 6. 12. 2026 v #1094 (v chatu „1. A 2. A 3. A 4. A“ a k heslu
+repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` běží a kdy se připojí repo.
+- **Spouští plánovač stroje, ne stálý proces (1 A).** `ops` je služba compose s profilem `ops`
+  bez `build:`; `docker compose up` ji nespouští. Na PC ji ve 23:15 pustí úloha hostitele
+  `GEXLens backup-nightly` přes `docker compose run --rm` v revizi image běžícího API, na
+  serveru časovač systemd (F7b #1805). O přeskočení, 72 h a chybách rozhoduje Python
+  v kontejneru (`gexlens_api.ops`), stav je v `data/local/backup_status.json`
+  a `GET /backup/status`. Stálý proces `ops` a jeho verze v `/instance` přibudou s #1851, kde
+  ho API poprvé potřebuje. Zamítnuto B: stálá služba s plánovačem v procesu na serveru
+  a k tomu úloha hostitele na PC (dvě cesty k témuž, proces bez práce do #1851).
+- **Záloha serveru s F7b (2 A).** Časovač, práva repa pro uid 10001 a `restic init` na serveru
+  řeší F7b #1805 spolu s rozporem cesty repa (`/srv/gexlens/restic` v #1804 × `/srv/restic/repo`
+  v ADMIN-MANUAL kap. 14). Do té doby server hlásí „nenastaveno“. Repo na T7 tak vzniká
+  první, takže F7b zakládá repo serveru s `restic init --from-repo <T7> --copy-chunker-params`
+  (obráceně, než předpokládal #1804), ať `restic copy` deduplikuje.
+- **Repo na T7 bez hesla (B).** Vlastník: „Chci repo bez hesla (B). T7 neztratím.“ Repo se
+  zakládá `restic init --insecure-no-password` a každé volání restic nese týž přepínač
+  (`Restic._argv` v `gexlens_api.ops`; restic 0.20 na to proměnnou prostředí nemá). Kdo má T7,
+  přečte `data/` i dump PG (deník, anotace, setupy, verdikty); tajemství v záloze nejsou
+  (konfigurace F2 je bez nich, `secrets/` leží mimo `data/`). Repo založené s heslem restic
+  odmítne kódem 12: chyba ve stavu a upozornění, záloha nic nezapíše. Heslo repa serveru
+  rozhodne F7b #1805; `restic copy` jde i mezi repy s různým heslem a deduplikaci drží
+  `--copy-chunker-params`. Zamítnuto A (doporučené): heslo v `secrets/` a ve správci hesel;
+  chrání data při ztrátě T7, ale bez hesla je záloha nečitelná a restic ho obnovit neumí.
+- **Cache hashů `--meta-dir` (3 A, #1893):** podle cesty, velikosti a `mtime_ns`
+  v `data/local/`; změřeno na PC v kontejneru s 1 CPU 16 539 souborů / 11,30 GB, hashování
+  všeho 418 s. Zamítnuto B (cache až v #1851) a C (manifest bez hashů dat).
+- **restic 0.20.0 (4 A)** z oficiálního vydání, SHA-256 amd64 i arm64 zafixovaný
+  v `docker/python.Dockerfile` a ověřený `sha256sum -c` při buildu. Zamítnuto 0.19.1.
+- **Nález: Docker Desktop zdroj bind mountu založí sám.** Ověřeno 6. 12. 2026 pokusem: chybějící
+  adresář vznikne i s `bind.create_host_path: false` v compose a i přes `docker run --mount`;
+  jen chybějící písmeno disku skončí chybou. Formulace #1804 „mount s `create_host_path:
+  false`“ proto sama nic nezaručuje. Hranici bodu 7 drží úloha hostitele: repo připojí
+  (`compose.backup-repo.yml`) jen tehdy, když adresář z `GEXLENS_BACKUP_REPO` už nese soubor
+  `config` repa restic (zapíše ho jen `restic init` vlastníka); relativní cestu a kořen disku
+  odmítne. Kontrola běží těsně před `docker compose run`, zbývá okno ~1 s pro výměnu disku.
+  Kód repo nezakládá nikdy.
 
 ## Důsledky
 - PC zůstává do první migrace (#1809) beze změny chování: výchozí role aktivní, stejné joby,

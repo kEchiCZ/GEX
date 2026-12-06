@@ -17,15 +17,34 @@ ENV PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1
 # pg_dump pro zálohu DB z UI (#439). Musí být verze 16 kvůli serveru
 # `postgres:16` — klient 15 z bookworm dump odmítne („server version mismatch"),
 # proto oficiální PGDG repozitář místo distribučního balíku.
+# restic pro noční zálohu a synchronizaci (F7a #1804): bookworm má 0.14 bez
+# `restore --overwrite if-changed` (#1851) a `backup --stdin-from-command` (úklid
+# pojistných DB), proto oficiální vydání. Verze a SHA-256 obou architektur jsou
+# zafixované (ze SHA256SUMS vydání, Rozhodnuto 6. 12. 4 A v #1094); nesedící
+# součet build shodí. TARGETARCH dodává BuildKit (amd64 PC, arm64 server).
+ARG TARGETARCH
+ARG RESTIC_VERSION=0.20.0
+ARG RESTIC_SHA256_AMD64=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
+ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg bzip2 \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] \
 https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client-16 \
-    && apt-get purge -y curl gnupg && apt-get autoremove -y \
+    && case "$TARGETARCH" in \
+        amd64) restic_sha256="$RESTIC_SHA256_AMD64" ;; \
+        arm64) restic_sha256="$RESTIC_SHA256_ARM64" ;; \
+        *) echo "restic: nepodporovaná architektura '$TARGETARCH'" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSLo /tmp/restic.bz2 \
+        "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${TARGETARCH}.bz2" \
+    && echo "${restic_sha256}  /tmp/restic.bz2" | sha256sum -c - \
+    && bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic \
+    && chmod 0755 /usr/local/bin/restic && rm /tmp/restic.bz2 \
+    && apt-get purge -y curl gnupg bzip2 && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock ./
@@ -52,9 +71,11 @@ COPY scripts/ scripts/
 # bind mount ./data — kompromitace pod rootem by znamenala zápis na hostitelský
 # disk. Přepnutí na UID 10001 dělá entrypoint až po srovnání vlastnictví dat;
 # `USER` v Dockerfile nestačí, podadresáře z dřívějška patří rootu.
+# /snapshot: kořen snímku restic služby ops (#1804) — meta zálohy F2 nahoře,
+# data/ jako bind mount pod ním; zapisuje do něj neprivilegovaný proces
 RUN useradd --system --uid 10001 --user-group --create-home --home-dir /home/gexlens gexlens \
-    && mkdir -p /app/data \
-    && chown -R gexlens:gexlens /app/data
+    && mkdir -p /app/data /snapshot \
+    && chown -R gexlens:gexlens /app/data /snapshot
 COPY docker/entrypoint.sh /usr/local/bin/gexlens-entrypoint
 RUN chmod +x /usr/local/bin/gexlens-entrypoint
 ENV HOME=/home/gexlens
