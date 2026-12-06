@@ -134,6 +134,9 @@ jobs:
           '
           docker run --rm gexlens-smoke:local pg_dump --version | tee /dev/stderr \
             | grep -Eq '^pg_dump \(PostgreSQL\) 16\.'
+          # restic z oficiálního vydání pro obě architektury (F7a #1804)
+          docker run --rm gexlens-smoke:local restic version | tee /dev/stderr \
+            | grep -Eq '^restic 0\.20\.0 .* on linux/${{ matrix.arch }}$'
       - name: smoke frontend
         if: matrix.image == 'gex-frontend'
         run: |

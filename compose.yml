@@ -160,6 +160,33 @@ services:
     # v klidu bere služba jednotky %, limit tlumí jen nárazy (sweepy, noční joby).
     cpus: 1.5
 
+  # Noční záloha a snímek do repa restic (F7a #1804, ADR-0063 bod 7) — krátkodobý
+  # kontejner, ne stálý proces (Rozhodnuto 6. 12. 1 A v #1094). Profil `ops`:
+  # `docker compose up` ho nespouští; úloha hostitele (`scripts/backup-nightly.ps1`)
+  # ho pouští přes `docker compose run --rm --no-deps ops` v revizi image běžícího
+  # API (GEXLENS_OPS_IMAGE = ID image z `docker inspect`, lokální `latest` může být
+  # jiný, #1939). Bez `build:`: na produkčním daemonu se kvůli němu nic nestaví.
+  # Repo restic a heslo připojuje JEN compose.backup-repo.yml, a to jen když repo
+  # existuje — stálé služby ani tahle bez něj T7 nevidí.
+  ops:
+    profiles: ["ops"]
+    image: ${GEXLENS_OPS_IMAGE:-ghcr.io/kechicz/gex-python:${GEXLENS_IMAGE_TAG:-latest}}
+    command: python -m gexlens_api.ops nightly
+    # Jméno stroje do manifestu i snapshotu restic (restic podle něj hledá předchozí
+    # snapshot pro přírůstek); server ho přepisuje v compose.server.yml
+    hostname: ${COMPUTERNAME:-gexlens}
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      GEXLENS_DATABASE_URL: postgresql+psycopg://gexlens:${GEXLENS_PG_PASSWORD:?}@postgres:5432/gexlens
+      # Kořen snímku je /snapshot (meta zálohy F2), data pod ním jako v balíčku
+      GEXLENS_DATA_DIR: /snapshot/data
+    volumes:
+      - ./data:/snapshot/data
+    # Strop CPU (#1337): hashování, dump a restic nesmí přetáhnout minutový cyklus enginu
+    cpus: 1.0
+
   frontend:
     restart: unless-stopped
     # Pin revize (#1393): GEXLENS_IMAGE_TAG pro všechny služby, GEXLENS_FRONTEND_TAG jen pro tuto

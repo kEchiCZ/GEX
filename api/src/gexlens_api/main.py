@@ -66,6 +66,7 @@ from gexlens_api.instance_routes import (
 from gexlens_api.live import LiveHub, TooManyChannels, TooManySubscribers, parse_channels
 from gexlens_api.meta_repo import MetaRepository
 from gexlens_api.news_explain import ExplainOptions
+from gexlens_api.ops import build_backup_status_router
 from gexlens_api.option_plan_routes import PlanImages, build_option_plan_router
 from gexlens_api.paper_routes import build_paper_router
 from gexlens_api.push_photos import AlertPhotos
@@ -500,6 +501,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(
         build_full_backup_router(settings.database_url, settings.data_dir, require_token)
     )
+    # Stav noční zálohy restic (#1804): zapisuje ho krátkodobá služba ops
+    app.include_router(build_backup_status_router(settings.data_dir))
 
     @app.exception_handler(PartitionNotFoundError)
     async def partition_not_found(_request: object, exc: PartitionNotFoundError) -> JSONResponse:

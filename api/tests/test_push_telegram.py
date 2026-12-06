@@ -93,7 +93,7 @@ PUBLISHED_KINDS = frozenset(
     }
 )
 #: Druhy jen pro skripty mimo Docker (OpsAlert.ps1) — do API se nepublikují
-SCRIPT_KINDS = frozenset({"vhdx_compact", "deploy_rollback"})
+SCRIPT_KINDS = frozenset({"vhdx_compact", "deploy_rollback", "backup_nightly"})
 
 
 def _legacy_category(kind: str) -> str:

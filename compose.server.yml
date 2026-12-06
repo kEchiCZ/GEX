@@ -97,6 +97,11 @@ services:
     # GEX_HOSTNAME = táž proměnná jako v bootstrap.sh (plán B u jiného poskytovatele)
     hostname: ${GEX_HOSTNAME:-gex-server}
 
+  ops:
+    # Táž jména stroje jako api: manifest zálohy a hledání předchozího snapshotu
+    # restic (#1804); noční zálohu serveru zapíná F7b #1805
+    hostname: ${GEX_HOSTNAME:-gex-server}
+
   engine:
     environment:
       GEXLENS_IBKR_HOST: ib-gateway

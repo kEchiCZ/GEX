@@ -24,7 +24,7 @@ data-dev/
 # Prostředí a secrets
 .env
 !.env.example
-# Docker secrets pro server (#1094): heslo datového IBKR usernamu
+# Docker secrets pro server (#1094): heslo datového IBKR usernamu; heslo repa restic (#1804)
 secrets/
 
 # IDE / OS

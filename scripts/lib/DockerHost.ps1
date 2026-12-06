@@ -252,6 +252,31 @@ function Resolve-RoleAction {
     }
 }
 
+# Smí noční záloha (#1804) připojit repo restic do kontejneru ops? Čistá funkce kvůli
+# testům; '' = ano, jinak důvod pro GEXLENS_BACKUP_SKIP_REASON (rozhoduje o něm Python,
+# gexlens_api.ops). Docker Desktop chybějící zdroj bind mountu založí i s
+# create_host_path: false (dodatek ADR-0063 bod 7, ověřeno 6. 12. 2026), takže jedinou
+# pojistkou proti zápisu na jiný disk s týmž písmenem je kontrola tady, těsně před
+# `docker compose run`: repo musí už nést soubor `config`, který zapíše jen `restic init`
+# vlastníka. Kořen disku se nepřipojuje nikdy (Rozhodnuto 19. 11. v #1094).
+#   nenastaveno      GEXLENS_BACKUP_REPO prázdné — bez upozornění
+#   neplatná cesta   relativní cesta nebo kořen disku — chyba nastavení, upozorní hned
+#   nepřipojeno      adresář nebo `config` chybí (T7 odpojený) — upozorní po 72 h
+#   chybí heslo      secrets/restic_password chybí — upozorní po 72 h
+function Get-BackupRepoState {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$RepoDir,
+        [Parameter(Mandatory)][string]$PasswordFile
+    )
+    $dir = "$RepoDir".Trim()
+    if (-not $dir) { return 'nenastaveno' }
+    if (-not [IO.Path]::IsPathFullyQualified($dir)) { return 'neplatná cesta' }
+    if ($dir.TrimEnd('\', '/') -eq ([IO.Path]::GetPathRoot($dir)).TrimEnd('\', '/')) { return 'neplatná cesta' }
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'config') -PathType Leaf)) { return 'nepřipojeno' }
+    if (-not (Test-Path -LiteralPath $PasswordFile -PathType Leaf)) { return 'chybí heslo' }
+    return ''
+}
+
 # Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli
 # testům. Na stroji v prohlížení se sběr neočekává: text nemluví o sběru dat a souhrn
 # po restartu nenese stav enginu. Chyba čtení role jde do textu.

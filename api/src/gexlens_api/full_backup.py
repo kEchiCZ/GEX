@@ -25,6 +25,9 @@ v nejhorší chvíli.
 
 Režim `--meta-dir` (noční job F7a, snímek synchronizace #1851) zapíše jen
 dump, konfiguraci, RESTORE.md a manifest; `data/` si vezme restic přímo.
+Hash souboru dat se v tomto režimu bere z cache v `data/local/` (#1893), dokud
+sedí velikost i `mtime_ns`: celé `data/` (6. 12. 2026 na PC 11,3 GB) by se jinak
+četlo každou noc znovu, ~7 min s 1 CPU v kontejneru.
 """
 
 from __future__ import annotations
@@ -91,6 +94,9 @@ SECRET_KEYS_NAME = "config/secret-keys.txt"
 DUMP_NAME = "postgres/gexlens.dump"
 MANIFEST_NAME = "manifest.json"
 DATA_PREFIX = "data/"
+# Cache hashů režimu --meta-dir (#1893): patří stroji, v `local/` se nezálohuje
+HASH_CACHE_NAME = "local/full_backup_hashes.json"
+HASH_CACHE_VERSION = 1
 TAR_BLOCK = 512
 TAR_END = b"\0" * (2 * TAR_BLOCK)
 
@@ -237,6 +243,7 @@ ENV_KEY_KINDS: dict[str, KeyKind] = {
     "GEXLENS_DISK_FREE_CRIT_GB": _C,
     "GEXLENS_DB_SIZE_ALERT_GB": _C,
     "GEXLENS_FRONT_ROLL_DAYS": _C,
+    "GEXLENS_T6_COLLECTOR_ENABLED": _C,
     "GEXLENS_MEMORY_TRACE": _C,
     "GEXLENS_MEMORY_TRACE_FRAMES": _C,
     "GEXLENS_IMAGE_TAG": _C,
@@ -244,6 +251,8 @@ ENV_KEY_KINDS: dict[str, KeyKind] = {
     "GEXLENS_API_TAG": _C,
     "GEXLENS_NEWS_TAG": _C,
     "GEXLENS_FRONTEND_TAG": _C,
+    # Cesta k repu restic na disku tohoto stroje (F7a #1804): jinde neplatí
+    "GEXLENS_BACKUP_REPO": _K,
 }
 
 
@@ -794,13 +803,68 @@ def _write_atomic(path: Path, body: bytes) -> None:
     os.replace(tmp, path)
 
 
-def write_meta(package: Package, meta_dir: Path) -> dict[str, str]:
+#: arcname → (velikost, mtime_ns, sha256) souboru dat
+HashCache = dict[str, tuple[int, int, str]]
+
+
+def load_hash_cache(path: Path) -> HashCache:
+    """Cache z minulého běhu; chybějící nebo nečitelná = prázdná (hashuje se vše)."""
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        if body.get("version") != HASH_CACHE_VERSION:
+            return {}
+        return {
+            str(name): (int(size), int(mtime_ns), str(digest))
+            for name, (size, mtime_ns, digest) in body["files"].items()
+        }
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("Cache hashů %s nejde přečíst (%s) — hashuje se celé data/", path, exc)
+        return {}
+
+
+def save_hash_cache(path: Path, cache: HashCache) -> None:
+    body = {
+        "version": HASH_CACHE_VERSION,
+        "files": {name: list(entry) for name, entry in sorted(cache.items())},
+    }
+    _write_atomic(path, json.dumps(body, separators=(",", ":")).encode())
+
+
+def _hash_cached(
+    source: Path, arcname: str, cache: HashCache, fresh: HashCache
+) -> tuple[str, bool]:
+    """Hash souboru dat a příznak „z cache“, sedí-li velikost i mtime_ns; jinak ho přečte.
+
+    Do nové cache jde jen soubor, který se během čtení nezměnil: dnešní partici
+    engine mezitím mohl přepsat a hash by patřil jinému obsahu než klíč.
+    """
+    before = source.stat()
+    key = (before.st_size, before.st_mtime_ns)
+    known = cache.get(arcname)
+    if known is not None and known[:2] == key:
+        fresh[arcname] = known
+        return known[2], True
+    digest = _hash_file(source)
+    after = source.stat()
+    if (after.st_size, after.st_mtime_ns) == key:
+        fresh[arcname] = (*key, digest)
+    return digest, False
+
+
+def write_meta(package: Package, meta_dir: Path, hash_cache: Path | None = None) -> dict[str, str]:
     """Zapíše meta soubory a manifest (poslední = značka dokončení); data/ jen hashuje.
 
     Data čte restic přímo, takže soubor, který mezitím zmizel, z manifestu
-    vypadne a živý soubor má hash stavu v okamžiku hashování.
+    vypadne a živý soubor má hash stavu v okamžiku hashování. S `hash_cache`
+    se soubor dat se stejnou velikostí a mtime_ns jako minule nečte (#1893);
+    cache se přepíše jen soubory tohoto běhu, smazané z ní vypadnou.
     """
+    cache = load_hash_cache(hash_cache) if hash_cache is not None else {}
+    fresh: HashCache = {}
     hashes: dict[str, str] = {}
+    reused = 0
     for member in package.members:
         if member.data is not None:
             _write_atomic(meta_dir / member.arcname, member.data)
@@ -808,11 +872,42 @@ def write_meta(package: Package, meta_dir: Path) -> dict[str, str]:
             continue
         assert member.source is not None
         try:
-            hashes[member.arcname] = _hash_file(member.source)
+            if hash_cache is not None and member.arcname.startswith(DATA_PREFIX):
+                digest, cached = _hash_cached(member.source, member.arcname, cache, fresh)
+                hashes[member.arcname] = digest
+                reused += cached
+            else:
+                hashes[member.arcname] = _hash_file(member.source)
         except FileNotFoundError:
             logger.info("Soubor %s zmizel před hashováním — vynechán z manifestu", member.arcname)
     _write_atomic(meta_dir / MANIFEST_NAME, package.manifest_bytes(hashes))
+    if hash_cache is not None:
+        save_hash_cache(hash_cache, fresh)
+        read = sum(name.startswith(DATA_PREFIX) for name in hashes) - reused
+        logger.info("Hashe souborů dat: %d z cache, %d přečteno", reused, read)
     return hashes
+
+
+async def write_meta_dir(
+    database_url: str, data_dir: Path, meta_dir: Path, environ: Mapping[str, str]
+) -> Path:
+    """Režim --meta-dir: dump, konfigurace, RESTORE.md a manifest; data/ jen hashuje.
+
+    Sdílí ho CLI a noční záloha `ops` (F7a #1804); vrací cestu manifestu.
+    """
+    now = dt.datetime.now(dt.UTC)
+    info = source_info(environ, now, pg_server_version(database_url))
+    ensure_outside_backup(meta_dir, data_dir)
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    dump = meta_dir / DUMP_NAME
+    dump.parent.mkdir(parents=True, exist_ok=True)
+    part = dump.with_name(dump.name + TMP_SUFFIX)
+    await dump_to_file(database_url, part)
+    os.replace(part, dump)
+    files = scan_data(data_dir, now, live_dir=None)
+    package = build_package(data_files=files, dump=dump, info=info, environ=environ, mode="meta")
+    write_meta(package, meta_dir, hash_cache=data_dir / HASH_CACHE_NAME)
+    return meta_dir / MANIFEST_NAME
 
 
 # ── Endpoint ──────────────────────────────────────────────────────────
@@ -981,24 +1076,12 @@ async def _run_cli(args: argparse.Namespace) -> Path:
 
     settings = load_settings()
     data_dir = Path(settings.data_dir)
-    now = dt.datetime.now(dt.UTC)
-    version = pg_server_version(settings.database_url)
-    info = source_info(os.environ, now, version)
     if args.meta_dir is not None:
-        meta_dir = Path(args.meta_dir)
-        ensure_outside_backup(meta_dir, data_dir)
-        meta_dir.mkdir(parents=True, exist_ok=True)
-        dump = meta_dir / DUMP_NAME
-        dump.parent.mkdir(parents=True, exist_ok=True)
-        part = dump.with_name(dump.name + TMP_SUFFIX)
-        await dump_to_file(settings.database_url, part)
-        os.replace(part, dump)
-        files = scan_data(data_dir, now, live_dir=None)
-        package = build_package(
-            data_files=files, dump=dump, info=info, environ=os.environ, mode="meta"
+        return await write_meta_dir(
+            settings.database_url, data_dir, Path(args.meta_dir), os.environ
         )
-        write_meta(package, meta_dir)
-        return meta_dir / MANIFEST_NAME
+    now = dt.datetime.now(dt.UTC)
+    info = source_info(os.environ, now, pg_server_version(settings.database_url))
     out = Path(args.out)
     ensure_outside_backup(out, data_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
