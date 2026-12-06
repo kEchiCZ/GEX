@@ -1446,7 +1446,7 @@ plán při vzniku a sestavený v 9:31, popisek bez parametrů účtu).
 
 ### Parquet (`GEXLENS_DATA_DIR`; retence — ADR-0029)
 
-Od ADR-0029 (v1.2) se **`snapshots/` a `derived/` nemažou nikdy** (`GEXLENS_KEEP_LEARNING_DATA_FOREVER=true`, default) — jsou to nenahraditelná učicí data samoučící smyčky (#794); IBKR historii řetězce zpětně nedá. Noční purge (`RETENTION_DAYS`, ADR-0022: 90 dní) tak reálně maže jen `ticks/`. Objem keep-forever režimu: snapshots ES+NQ měřené 25.–30. 10. 2026 231 MB za seanci (≈ 58 GB/rok, z 92 % extended expirace), po ADR-0058 odhad 186 MB (≈ 47 GB/rok), přeměřeno 1.–23. 11. 2026 snapshots 194 MB a všechny parquety ~200 MB za seanci (≈ 4,2 GB/měs., ≈ 50 GB/rok, #1855); komprese zstd 1 + BYTE_STREAM_SPLIT přijata 25. 11. 2026 (dodatek ADR-0029, #1855). **Od nasazení C1 engine zapisuje partice se zstd úrovně 1 a BYTE_STREAM_SPLIT u všech float sloupců bez slovníku, včetně prvků seznamů čísel** (profil, pole, forward, žebřík; `parquet_store.partition_write_options`, #1338 C1, dodatek ADR-0029 2026-12-04): proti snappy o ~25 % menší a zápis o ~15 % rychlejší (kontejner, bind mount). Do nasazení zapisuje snappy a partice zapsané před ním zůstávají snappy, dokud je nepřekomprimuje C5 #1338. Smíšený adresář snappy + zstd čtou všichni čtenáři beze změny. Ostatní zapisovače (news-engine `sentindex_job.py`, `scripts/fix_*`, `scripts/repair_*`) zapisují snappy. Archiv mimo D: řeší #1338. `GEXLENS_DISK_LIMIT_GB` (default 40) je alert na revizi, volné místo hlídá #773.
+Od ADR-0029 (v1.2) se **`snapshots/` a `derived/` nemažou nikdy** (`GEXLENS_KEEP_LEARNING_DATA_FOREVER=true`, default) — jsou to nenahraditelná učicí data samoučící smyčky (#794); IBKR historii řetězce zpětně nedá. Noční purge (`RETENTION_DAYS`, ADR-0022: 90 dní) tak reálně maže jen `ticks/`. Objem keep-forever režimu: snapshots ES+NQ měřené 25.–30. 10. 2026 231 MB za seanci (≈ 58 GB/rok, z 92 % extended expirace), po ADR-0058 odhad 186 MB (≈ 47 GB/rok), přeměřeno 1.–23. 11. 2026 snapshots 194 MB a všechny parquety ~200 MB za seanci (≈ 4,2 GB/měs., ≈ 50 GB/rok, #1855); komprese zstd 1 + BYTE_STREAM_SPLIT přijata 25. 11. 2026 (dodatek ADR-0029, #1855). **Od nasazení C1 engine zapisuje partice se zstd úrovně 1 a BYTE_STREAM_SPLIT u všech float sloupců bez slovníku, včetně prvků seznamů čísel** (profil, pole, forward, žebřík; `parquet_store.partition_write_options`, #1338 C1, dodatek ADR-0029 2026-12-04): proti snappy o ~25 % menší a zápis o ~15 % rychlejší (kontejner, bind mount). Do nasazení zapisuje snappy. Partice zapsané snappy převádí skript rekomprese (#1338 C5, „Rekomprese starých partic“ níže); jeho opakovaný běh dorovná, co engine mezitím zapsal snappy. Smíšený adresář snappy + zstd čtou všichni čtenáři beze změny. Ostatní zapisovače (news-engine `sentindex_job.py`, `scripts/fix_*`, `scripts/repair_*`) zapisují snappy. Archiv mimo D: řeší #1338. `GEXLENS_DISK_LIMIT_GB` (default 40) je alert na revizi, volné místo hlídá #773.
 
 | Partice | Schéma |
 |---|---|
@@ -1472,6 +1472,64 @@ Od ADR-0029 (v1.2) se **`snapshots/` a `derived/` nemažou nikdy** (`GEXLENS_KEE
 | `derived/sentiment/{SYM}/{date}.parquet` | 1min řada SentIndexu per symbol (ADR-0026; ploché soubory bez symbolu = ES legacy) |
 
 Zápis je **atomický** (temp + rename) — po pádu procesu nikdy nezůstane částečný soubor; osiřelé `.tmp` se uklízí při dalším zápisu. Writer po restartu navazuje na rozepsaný den.
+
+### Rekomprese starých partic (#1338 C5)
+
+`scripts/recompress_partitions.py` přepíše partice zapsané snappy do formátu zápisu enginu
+(`partition_write_options` podle schématu souboru: zstd 1 + BYTE_STREAM_SPLIT). Obsah zůstane
+bitově shodný. Výsledek běhů je v dodatku ADR-0029 2026-12-06.
+- **Rozsah:** `snapshots/`, `trades/` a `derived/` kromě `derived/sentiment/` (ten píše news-engine snappy).
+  Vynechá se:
+  - partice UTC dne ≥ dni začátku poslední nebo běžící seance (`protected_from`; o víkendu čtvrtek, kdy začala páteční seance, protože engine o víkendu přepisuje partice dneška);
+  - prázdné partice;
+  - soubory, které už jsou zstd. Opakovaný běh je tak jen dorovnání.
+- **Režimy:**
+  - bez přepínače **dry-run**: jen čte a vypíše hranici dne, stav brány trhu, kandidáty po kořenech a odhad po rekompresi ze vzorku (`--sample-every`, 0 = bez vzorku). `--list-out` uloží seznam kandidátů;
+  - `--apply --manifest SHA256SUMS`: přepíše jen soubory ze zálohy, jejichž bajty sedí s hashem manifestu. Soubor změněný od zálohy přeskočí;
+  - `--verify-backup DIR --manifest SHA256SUMS`: porovná každý soubor manifestu se zálohou bitově (tabulka, schéma s metadaty, plovoucí čísla podle bitů, NaN i −0,0) a zkontroluje, že je soubor zstd. Rozložení BSS kontroluje `--apply` u každého souboru před nahrazením.
+- **Přechod souboru:**
+  1. bajty se porovnají s hashem SHA-256 v manifestu;
+  2. zápis do paměti volbami enginu a bitová kontrola proti originálu;
+  3. dočasný soubor `<jméno>.c5-<pid>.tmp` s `fsync`, jeho přečtené bajty se rovnají zapsaným;
+  4. originál se mezitím nezměnil (mtime a velikost);
+  5. dočasný soubor dostane mtime originálu a `os.replace` ho dá na místo originálu.
+
+  Každá chyba nechá originál beze změny a vypíše řádek `CHYBA`; běh skončí kódem 1.
+- **Brána trhu:** `is_market_closed` teď i za 15 min, před startem a před každým souborem. Ostrý běh
+  za otevřeného trhu skript odmítne (kód 2). Otevření během běhu ho zastaví, zbytek dorovná další běh.
+- **mtime** přepsaného souboru zůstává čas posledního zápisu dat enginem (Rozhodnuto 6. 12. 3 A v #1094).
+  Jinak by úplná záloha brala přepsané soubory za živé a kopírovala je do `backup/tmp`. Přes bind mount
+  Docker Desktop se mtime zachová na sekundu.
+- **Kdy:** jen při zavřeném trhu a bez restartu enginu během běhu. Skript se spouští v image produkce
+  nad bind mountem, protože Řízený přístup ke složkám blokuje zápis pwsh do `data/` a pyarrow
+  hostitele nemusí odpovídat image. Záloha jde na PC jen na `D:\Downloads` (ne na T7), na serveru
+  do domovského adresáře.
+- **Po společném nasazení C1** je potřeba druhý průchod. Engine do nasazení píše snappy a při startu
+  nebo rollu přepíše bary až 14 dní zpět.
+
+Postup na PC v Git Bash z kořene hlavního checkoutu (na serveru totéž bez `MSYS_NO_PATHCONV`, s cestami
+`/srv/gexlens` a zálohou v domovském adresáři). Před během zkontroluj `wsl -d docker-desktop -e free -m`.
+```bash
+B=/d/Downloads/gex-c5 ; mkdir -p "$B/data" "$B/log"     # záloha a log mimo data/
+IMG=$(docker inspect gex-engine-1 --format '{{.Image}}')  # image běžícího enginu, ne lokální latest
+run() { MSYS_NO_PATHCONV=1 docker run --rm --init --cpus 1 --memory 1g --memory-swap 1g --network none \
+  -v "$PWD:/src:ro" -e PYTHONPATH=/src/engine/src -v "D:/Downloads/gex-c5:/c5" "$@"; }
+# 1. dry-run (jen čtení) a seznam kandidátů, ~7 min
+run -v "$PWD/data:/data:ro" "$IMG" python /src/scripts/recompress_partitions.py \
+  --data /data --sample-every 0 --list-out /c5/kandidati.txt
+# 2. manifest, kopie, kontrola kopie (PC 15 GB: ~2 + ~6 + ~4 min)
+(cd data && xargs -d '\n' sha256sum < "$B/kandidati.txt" > "$B/SHA256SUMS" \
+  && xargs -d '\n' cp --parents -p -t "$B/data" < "$B/kandidati.txt")
+(cd "$B/data" && sha256sum -c --quiet ../SHA256SUMS)
+# 3. ostrý běh odpojený od terminálu, průběh v $B/log/apply.log
+run -d -v "$PWD/data:/data" "$IMG" sh -c 'python -u /src/scripts/recompress_partitions.py --data /data \
+  --apply --manifest /c5/SHA256SUMS > /c5/log/apply.log 2>&1; echo "exit $?" >> /c5/log/apply.log'
+# 4. ověření proti záloze
+run -v "$PWD/data:/data:ro" "$IMG" python /src/scripts/recompress_partitions.py \
+  --data /data --verify-backup /c5/data --manifest /c5/SHA256SUMS
+```
+Zálohu smaž až po ověření a se souhlasem vlastníka. Při chybě se soubor vrátí ze zálohy
+(`cp -p "$B/data/<cesta>" data/<cesta>` z Git Bash nebo z kontejneru, ne z pwsh).
 
 ### PostgreSQL
 
