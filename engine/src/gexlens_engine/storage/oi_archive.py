@@ -487,6 +487,29 @@ class OIEodRepository:
         proti pátku); křídla, která tasty po publikaci neobnovilo, se neliší
         vůbec. Index PK, ~9 ms pro NQ (582 křídel).
         """
+        return self._changed_vs(symbol, expiry, day, previous, ibkr=False)
+
+    def ibkr_vs_previous_day(
+        self, symbol: str, expiry: str, day: dt.date
+    ) -> tuple[dt.date, int, int] | None:
+        """(předchozí obchodní den, společné, změněné) strany s IBKR měřením (#1952).
+
+        Protějšek `wings_changed_vs` pro řádky dne s `captured_ts` proti
+        `latest_trading_day_before`; None = expirace předchozí obchodní den nemá.
+        Nulová změna při nenulovém průniku znamená, že archiv dne nenese novou
+        publikaci CME: 4. 12. 2026 se ES shodoval s 3. 12. ve 2 032 z 2 032
+        řádků, běžně se shoduje 43 %. Finalita „dvě shodná čtení" (#463) ani
+        `captured_ts` po okně publikace (#1605) to nepoznají.
+        """
+        previous = self.latest_trading_day_before(symbol, expiry, day)
+        if previous is None:
+            return None
+        return (previous, *self._changed_vs(symbol, expiry, day, previous, ibkr=True))
+
+    def _changed_vs(
+        self, symbol: str, expiry: str, day: dt.date, previous: dt.date, *, ibkr: bool
+    ) -> tuple[int, int]:
+        """Společné a změněné strany dne proti `previous`; `ibkr` vybírá původ řádků dne."""
         today = oi_eod_table.alias("today")
         before = oi_eod_table.alias("before")
         stmt = (
@@ -508,7 +531,7 @@ class OIEodRepository:
                 today.c.symbol == symbol,
                 today.c.expiry == expiry,
                 today.c.date == day,
-                today.c.captured_ts.is_(None),
+                today.c.captured_ts.is_not(None) if ibkr else today.c.captured_ts.is_(None),
             )
         )
         with self._engine.connect() as conn:

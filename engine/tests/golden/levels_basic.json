@@ -13,7 +13,9 @@
     "call_wall": 7650.0,
     "put_wall": 7500.0,
     "centroid": 7598.2142857142855,
-    "total_gex": 400.0
+    "total_gex": 400.0,
+    "band_lo": 7500.0,
+    "band_hi": 7700.0
   },
   "edge_all_positive": {
     "description": "AC: celý profil kladný → kumulativní řada nulou neprojde, flip neexistuje. Centroid = (7550*100 + 7600*300 + 7650*250)/650 = 4947500/650 = 7611.538461538462.",

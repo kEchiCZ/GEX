@@ -59,6 +59,7 @@ from gexlens_engine.storage.parquet_store import (
     GreeksSourceRow,
     LadderRow,
     Levels2Row,
+    LevelsBandRow,
     LevelsRow,
     NetFlowRow,
     NetGapRow,
@@ -94,6 +95,9 @@ def _levels_message(ts_min: dt.datetime, levels: GexLevels) -> dict[str, object]
         "put_wall_dom": levels.put_wall_dom,
         "call_wall_2_dom": levels.call_wall_2_dom,
         "put_wall_2_dom": levels.put_wall_2_dom,
+        # Obálka striků (#1940)
+        "band_lo": levels.band_lo,
+        "band_hi": levels.band_hi,
     }
 
 
@@ -801,6 +805,11 @@ class EngineRuntime:
             )
             await asyncio.to_thread(
                 self.writer.write_walldom, self.symbol, self.expiry, day, [walldom_row]
+            )
+            # Obálka striků (#1940) — vlastní řada, stejný důvod
+            band_row = LevelsBandRow(ts_min=ts_min, band_lo=levels.band_lo, band_hi=levels.band_hi)
+            await asyncio.to_thread(
+                self.writer.write_levelsband, self.symbol, self.expiry, day, [band_row]
             )
         # OI zdi (#851): jiná veličina než gamma zdi výš — maximum otevřeného
         # zájmu, ne maximum NetGEX. Počítá se z denního archivu, který díky

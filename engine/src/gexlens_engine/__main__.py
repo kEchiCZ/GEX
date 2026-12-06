@@ -891,6 +891,15 @@ def _wide_oi_status(running: Sequence[InstrumentPipeline]) -> dict[str, object]:
     }
 
 
+def _ibkr_oi_status(running: Sequence[InstrumentPipeline]) -> dict[str, object]:
+    """Nese IBKR archiv aktivní expirace dnešní publikaci OI? Per symbol (#1952)."""
+    if not running:
+        return {}
+    return {
+        "ibkr_oi_published": {pipeline.symbol: pipeline.ibkr_oi_published for pipeline in running}
+    }
+
+
 def _map_state_status(running: Sequence[InstrumentPipeline]) -> dict[str, object]:
     """Stav mapy per symbol (#1245): thin + důvody + změřené podmínky."""
     states = {
@@ -4021,6 +4030,8 @@ async def main() -> None:
                 **_map_state_status(run_list),
                 # Stáří tasty křídel OI per symbol (#1611) — jen s širokým OI z tasty
                 **_wide_oi_status(run_list),
+                # Nese IBKR archiv dnešní publikaci OI per symbol (#1952), null = nevíme
+                **_ibkr_oi_status(run_list),
                 # Obsazení disku (#773) — plní i patičku UI, která do teď
                 # ukazovala `disk — / —`; klíče chybí do prvního měření
                 **disk_watch.status_fields(int(settings.disk_limit_gb * 1024**3)),

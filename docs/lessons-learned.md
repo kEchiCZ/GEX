@@ -441,6 +441,20 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-05 — zdi a flip závisely na poloze obálky striků a nic to neznačilo (#1940).**
+  Restart 3. 12. přecentroval obálku ES a `total_gex` skočil z +61 na −340, put wall z 7250 na 7175
+  bez tržní příčiny. I bez restartu ležela call wall ES do 25 b od okraje obálky v 5,8 % minut RTH.
+  Výpočet byl správný, měnila se doména, nad kterou běží. Odhalilo to srovnání `/profile` před
+  restartem a po něm. → U argmax a průchodu nulou nad useknutou doménou ukládat i doménu (řada
+  `levelsband`) a v UI značit výsledek na jejím okraji. Restart nesmí doménu dne měnit (F17 #1849).
+- **2026-12-05 — „dvě shodná čtení po okně publikace“ nepoznala, že CME OI nevydalo (#1952).**
+  ES 4. 12. 2026 běžel celý den na OI z 2. 12. (archiv 12-04 = 12-03 ve 2 032 z 2 032 řádků) a nic
+  v datech to neoznačilo. Finalita (#463) srovnává čtení téhož dne, `captured_ts` po okně (#1605)
+  dokazuje jen čas čtení a kalibrace hlídala shodu jen dvojice D a D+1. Odhalil to až alert #1611
+  nad křídly tasty a srovnání archivu s předchozím obchodním dnem. → Že data nesou novou publikaci,
+  se pozná jen podle hodnot proti předchozí publikaci, ne podle času čtení ani shody opakovaných
+  čtení (třetí výskyt po #1605 a #1609). Kontrola je `OIEodRepository.ibkr_vs_previous_day`
+  (kalibrace ρ/α a `/status.ibkr_oi_published`).
 - **2026-11-30 — dva obnovovací mechanismy bez společného vlastníka streamu zdvojily objem ES na 16 hodin (#1919).**
   Po návratu IB Gateway (05:08 UTC) obnovil hlídač stall `restart_bars` stream `reqRealTimeBars` a 9 s nato
   `resubscribe` po reconnectu založil druhý, aniž by první zrušil. Oba krmily `on_bar_update`, každý 5s bar

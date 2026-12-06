@@ -26,6 +26,7 @@ import {
   lastLevelValue,
 } from '../heatmap/overlays'
 import type { LevelLine, OverlayData, PriceBar } from '../heatmap/overlays'
+import { envelopeEdgeSuffix } from '../instrument/envelope'
 import type { ProfileRow } from '../profile/bars'
 
 /** Profilové řádky per minuta počítané LÍNĚ (#142).
@@ -141,7 +142,7 @@ export const BAR_SOURCE_RECONSTRUCTED = 'tasty_candle'
 (`storage/parquet_store.BAR_SOURCE_TASTY_TRADES`). */
 export const BAR_SOURCE_TASTY_TRADES = 'tasty_trades'
 
-const LEVEL_KEYS = ['flip', 'centroid', 'call_wall', 'put_wall', 'call_wall_2', 'put_wall_2', 'call_wall_dom', 'put_wall_dom', 'call_wall_2_dom', 'put_wall_2_dom', 'fa_flip', 'fa_call_wall', 'fa_put_wall', 'oi_call_wall', 'oi_put_wall', 'oi_call_share', 'oi_put_share'] as const // prettier-ignore
+const LEVEL_KEYS = ['flip', 'centroid', 'call_wall', 'put_wall', 'call_wall_2', 'put_wall_2', 'call_wall_dom', 'put_wall_dom', 'call_wall_2_dom', 'put_wall_2_dom', 'fa_flip', 'fa_call_wall', 'fa_put_wall', 'oi_call_wall', 'oi_put_wall', 'oi_call_share', 'oi_put_share', 'band_lo', 'band_hi'] as const // prettier-ignore
 
 interface BarInput {
   tsIso: string
@@ -419,6 +420,8 @@ export interface ReplayBundle {
   levels2?: Array<Record<string, unknown>>
   /** Dominance zdí (ADR-0010, #223) — starší API pole neposílá. */
   walldom?: Array<Record<string, unknown>>
+  /** Obálka striků levels (#1940) — starší API pole neposílá, dny před ní ji nemají. */
+  levelsband?: Array<Record<string, unknown>>
   oiwalls?: Array<Record<string, unknown>>
   /** Flow-adjusted levels (ADR-0011, #222) — starší API pole neposílá. */
   levelsfa?: Array<Record<string, unknown>>
@@ -767,6 +770,17 @@ export function decodeBundle(bundle: ReplayBundle, now: Date = new Date()): Repl
     entry.values.put_wall_dom = numOrNull(row.put_wall_dom)
     entry.values.call_wall_2_dom = numOrNull(row.call_wall_2_dom)
     entry.values.put_wall_2_dom = numOrNull(row.put_wall_2_dom)
+    levelsByTs.set(tsIso, entry)
+  }
+  // Obálka striků (#1940) — vlastní řada, merge per minuta jako levels2
+  for (const row of bundle.levelsband ?? []) {
+    const tsIso = canonicalTs(row.ts_min)
+    const entry = levelsByTs.get(tsIso) ?? {
+      tsIso,
+      values: Object.fromEntries(LEVEL_KEYS.map((key) => [key, null])),
+    }
+    entry.values.band_lo = numOrNull(row.band_lo)
+    entry.values.band_hi = numOrNull(row.band_hi)
     levelsByTs.set(tsIso, entry)
   }
   // Flow-adjusted levels (ADR-0011, #222) — vlastní řada, klíče s prefixem fa_
@@ -1421,8 +1435,14 @@ function assembleDay(inputs: ReplayInputs): ReplayDay {
     }
     return false
   })()
+  // Zeď nebo flip u okraje obálky striků (#1940 C): úroveň do 25 b od krajního
+  // striku může být největší jen proto, že obálka useknula striky za ní
+  const bandLo = levelSeries('band_lo')
+  const bandHi = levelSeries('band_hi')
+  const edgeSuffix = (key: string): string => envelopeEdgeSuffix(levelSeries(key), bandLo, bandHi)
+  const flipSuffix = `${lastLowOi ? ' ⚠ řídké OI' : ''}${edgeSuffix('flip')}` || undefined
   const levels: LevelLine[] = [
-    { name: 'flip', color: LEVEL_COLORS.flip, series: levelSeries('flip'), weak: inputs.oiLowMinutes, labelSuffix: lastLowOi ? ' ⚠ řídké OI' : undefined }, // prettier-ignore
+    { name: 'flip', color: LEVEL_COLORS.flip, series: levelSeries('flip'), weak: inputs.oiLowMinutes, labelSuffix: flipSuffix }, // prettier-ignore
     { name: 'centroid', color: LEVEL_COLORS.centroid, series: levelSeries('centroid') },
     { name: 'max_pain', color: LEVEL_COLORS.max_pain, series: maxPain },
     // Flow-adjusted levels (ADR-0011, #222): ODHAD z ranního OI + klasifikovaného
@@ -1439,6 +1459,8 @@ function assembleDay(inputs: ReplayInputs): ReplayDay {
     const dom = lastLevelValue(levelSeries(domKey))
     return dom === null ? undefined : ` · ${Math.round(dom * 100)} %`
   }
+  const wallSuffix = (wallKey: string): string | undefined =>
+    `${domSuffix(`${wallKey}_dom`) ?? ''}${edgeSuffix(wallKey)}` || undefined
   // Podíl OI zdi na své straně (#851) — nízké číslo = plochý profil, „zeď"
   // je jen nejvyšší z mnoha srovnatelných striků
   const shareSuffix = (key: string): string | undefined => {
@@ -1480,8 +1502,8 @@ function assembleDay(inputs: ReplayInputs): ReplayDay {
     })
   }
   const walls: LevelLine[] = [
-    { name: 'call_wall', color: LEVEL_COLORS.call_wall, series: levelSeries('call_wall'), weak: weakFlags('call_wall_dom'), labelSuffix: domSuffix('call_wall_dom') }, // prettier-ignore
-    { name: 'put_wall', color: LEVEL_COLORS.put_wall, series: levelSeries('put_wall'), weak: weakFlags('put_wall_dom'), labelSuffix: domSuffix('put_wall_dom') }, // prettier-ignore
+    { name: 'call_wall', color: LEVEL_COLORS.call_wall, series: levelSeries('call_wall'), weak: weakFlags('call_wall_dom'), labelSuffix: wallSuffix('call_wall') }, // prettier-ignore
+    { name: 'put_wall', color: LEVEL_COLORS.put_wall, series: levelSeries('put_wall'), weak: weakFlags('put_wall_dom'), labelSuffix: wallSuffix('put_wall') }, // prettier-ignore
     // Sekundární zdi (ADR-0008): App je podle přepínače spáruje s primární
     // po úrovních, nebo zahodí; kreslí se tečkovaně a bez cenovky
     { name: 'call_wall_2', color: LEVEL_COLORS.call_wall_2, dash: SECONDARY_WALL_DASH, series: levelSeries('call_wall_2'), weak: weakFlags('call_wall_2_dom') }, // prettier-ignore
