@@ -9,7 +9,7 @@
 #     → + engine + news-engine. Exkluzivní s produkcí (jeden účet) — souběh
 #       vynuceně řeší scripts/start-dev.ps1 -Live (nejdřív shodí prod).
 #
-# Data se plní ze zálohy produkce: scripts/seed-dev.ps1. Celý dev stack je
+# Data se plní z čerstvého dumpu produkce: scripts/seed-dev.ps1. Celý dev stack je
 # jednorázově zahoditelný — `docker compose -f compose.dev.yml down -v`
 # + smazání data-dev/ a seed znovu.
 #
