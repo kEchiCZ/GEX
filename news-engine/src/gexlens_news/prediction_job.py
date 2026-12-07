@@ -14,7 +14,7 @@ zrovna doběhlo.
 import datetime as dt
 import logging
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import case, delete, func, insert, select
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.storage.sentiment import (
@@ -31,7 +31,7 @@ from gexlens_engine.storage.sentiment import (
 from gexlens_news.predictions import (
     DEFAULT_PRIMARY_WINDOW_MIN,
     DEFAULT_ROLLING_DAYS,
-    Outcome,
+    HitCount,
     compute_weights,
 )
 
@@ -42,7 +42,9 @@ def outcome_of(predicted_dir: int, ret_bp: float) -> tuple[int, bool]:
     """Realizovaný směr a správnost predikce z výnosu okna.
 
     Jediný zdroj pro vyhodnocení (`PredictionJob.evaluate`) i retro přehodnocení
-    po změně měření reakce (`scripts/remeasure_reactions_1502.py`).
+    po změně měření reakce (`scripts/remeasure_reactions_1502.py`). Agregace vah
+    (`PredictionJob.load_hit_counts`) počítá trefy v SQL podle téhož pravidla;
+    shodu hlídá test ekvivalence v `test_predictions.py` (#1962).
     """
     realized = 1 if ret_bp > 0 else (-1 if ret_bp < 0 else 0)
     return realized, bool(predicted_dir != 0 and predicted_dir == realized)
@@ -157,21 +159,27 @@ class PredictionJob:
 
     # ── 3) Váhy ────────────────────────────────────────────────────
 
-    def load_outcomes(self, now: dt.datetime, symbol: str) -> list[Outcome]:
-        """Outcomes klouzavého okna podle **času zprávy**, ne času vyhodnocení.
+    def load_hit_counts(self, now: dt.datetime, symbol: str) -> list[HitCount]:
+        """Počty vyhodnocení a tref per (kategorie, predictor), agregované v PG (#1962).
 
-        `computed_at` je čas zápisu outcome: reklasifikace (#1293) nebo retro
-        dopočet reakcí vyhodnotí jednorázově i měsíce staré predikce a filtr
-        podle něj by váhy počítal 90 dní převážně z historie.
+        Jen primární okno a predikce se směrem. Klouzavé okno se řídí **časem
+        zprávy**, ne časem vyhodnocení: `computed_at` je čas zápisu outcome,
+        reklasifikace (#1293) nebo retro dopočet reakcí vyhodnotí jednorázově
+        i měsíce staré predikce a filtr podle něj by váhy počítal 90 dní
+        převážně z historie.
+
+        Agregace v SQL místo načtení všech outcomes: 7. 12. to bylo 1,25 M
+        řádků na symbol, +0,5 GB paměti a 38 s v každém cyklu reakcí (#1960).
         """
         since = now - dt.timedelta(days=self._rolling_days)
+        # Trefa podle `outcome_of`: nenulový směr (filtr ve WHERE) shodný s realizovaným
+        hit = news_predictions.c.predicted_dir == news_prediction_outcomes.c.realized_dir
         stmt = (
             select(
                 news_events.c.category,
                 news_predictions.c.predictor,
-                news_predictions.c.predicted_dir,
-                news_prediction_outcomes.c.window_min,
-                news_prediction_outcomes.c.realized_dir,
+                func.count().label("n"),
+                func.count(case((hit, 1))).label("hits"),
             )
             .select_from(
                 news_prediction_outcomes.join(
@@ -185,20 +193,21 @@ class PredictionJob:
                 news_prediction_outcomes.c.symbol == symbol,
                 news_events.c.ts_event >= since,
                 news_events.c.category.is_not(None),
+                news_prediction_outcomes.c.window_min == self._primary_window,
+                news_predictions.c.predicted_dir != 0,
                 # Okno, které po vyhodnocení přešlo na kontaminované (#1708)
                 outcome_window_clean(),
             )
+            .group_by(news_events.c.category, news_predictions.c.predictor)
         )
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).fetchall()
         return [
-            Outcome(
+            HitCount(
                 category=row.category,
                 predictor=row.predictor,
-                window_min=int(row.window_min),
-                predicted_dir=int(row.predicted_dir),
-                # Směr stačí — velikost do hit-rate nevstupuje
-                realized_ret_bp=float(row.realized_dir),
+                n=int(row.n),
+                hits=int(row.hits),
             )
             for row in rows
         ]
@@ -210,7 +219,7 @@ class PredictionJob:
         s dobrým track recordem na NQ by jinak nafoukla i váhu v ES indexu.
         """
         weights = compute_weights(
-            self.load_outcomes(now, symbol), primary_window_min=self._primary_window
+            self.load_hit_counts(now, symbol), primary_window_min=self._primary_window
         )
         with self._engine.begin() as conn:
             conn.execute(delete(news_weights).where(news_weights.c.symbol == symbol))

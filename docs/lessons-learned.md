@@ -307,6 +307,16 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 2. Diagnostika (zastavil jsem se u první hypotézy)
 
+- **2026-12-07 — pilu paměti news-engine nedělaly denní joby, ale přepočet vah každých 5 min (#1960, #1962).**
+  News-engine na PC rostl k 2,5 GiB a `malloc_trim` à ~10 min vracel 0,8–0,9 GB. Hypotéza zadání
+  mířila na denní joby `model stats` a `track record`. Měření každého jobu ve vlastním procesu nad
+  PG produkce (`scripts/measure_news_daily_jobs_memory_1960.py`) dalo `model stats` +231 MB 1× denně,
+  `track record` +49 MB, ale přepočet vah +509 MB a 38 s v každém cyklu reakcí. Dělal `fetchall`
+  1,25 M outcomes na symbol, aby z nich v Pythonu spočítal 10 párů počtů. → U periodického jobu,
+  který z historie potřebuje jen počty nebo součty, agregovat v SQL (`GROUP BY`), ne načítat
+  řádky. Pilu paměti přiřazovat podle kadence (perioda trimu × perioda jobu) a měřit každý job
+  zvlášť, ne podle toho, který job vypadá nejtěžší.
+
 - **2026-10-16 — zadání opravy výkonu mířilo na neměřenou část (#1420).** Přepnutí Mode/Scale
   s konturami trvalo na 1m 155–165 ms (p95) a zadání předepsalo cache rastrů a jediné kolo
   `drawStatic`, dohromady úspora ~15 ms. Rozpad po fázích (Node, pole 80 × 1 320) ukázal, že kontury
