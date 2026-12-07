@@ -1715,7 +1715,7 @@ Vedle produkčního stacku (`compose.yml`, :8080) existuje dev stack (`compose.d
 | `scripts/start-dev.ps1` (ikona **GEXLens DEV**) | dev bez enginu: PG + API + frontend nad kopií dat | **povolen** — market data účtu se nedotkne, prod dál sbírá |
 | `scripts/start-dev.ps1 -Live` (ikona **GEXLens DEV+Engine**) | plný stack proti TWS | **zakázán** — skript nejdřív shodí produkci (jeden účet); po dobu běhu prod nesbírá |
 | `scripts/start-dev.ps1 -LiveTasty` (`start-gexlens-dev-live-tasty.cmd`) | dev engine **jen s tastytrade** (#623): IBKR vypnuto, žádné výpočty ani zápisy — stream chainu do cache s minutovým heartbeatem v logu enginu | **povolen** — tasty snese souběžné streamy (ADR-0027), produkce nepřijde o minutu; news-engine se nestartuje (mluví s TWS) |
-| `scripts/seed-dev.ps1` | obnoví dev PG z nejnovější zálohy + zrcadlí `data/` → `data-dev/` | povolen |
+| `scripts/seed-dev.ps1` | obnoví dev PG z čerstvého dumpu běžící produkce PC (`backup-postgres.ps1` do dočasné složky, #1854) a hned zrcadlí `data/` → `data-dev/`. Partice jsou novější než PG o ověření dumpu (~1 min) a dobu kopie: první seed kopíruje celé `data/`, další jen změny. `-Backup <soubor>` obnoví zadaný dump | povolen, doporučeně mimo RTH: pg_dump a jeho ověření (~1 min) zatíží `gex-postgres-1`, dev postgres paměť VM Dockeru |
 
 Pravidla:
 
@@ -2683,6 +2683,46 @@ skript použije UFW (nic dovnitř kromě `tailscale0`, `DOCKER-USER` v `/etc/ufw
 první běh přes veřejné SSH potřebuje `GEX_SSH_CIDR=<IP PC>/32`, jinak by zapnutí UFW SSH
 zavřelo. Poskytovatel bez cloudového firewallu (netcup) má jen UFW, proto `nmap` zvenku vždy.
 Větev UFW zatím na serveru neběžela (ověřená jen `shellcheck` v CI).
+
+### Claude Code a server (#1854)
+
+Session na PC pracuje se serverem **jen ke čtení** a jen přes tailnet; zápisy, restarty
+a nasazení platí stejně jako na PC (AGENTS.md „Prostředí a porty“). Který stroj je produkce,
+říká AGENTS.md: do migrace #1809 PC, i když `GET /instance` serveru vrací `role: "active"`
+(test s epochou 1, Rozhodnuto 2. 12. v #1094).
+
+Adresy patří do negitovaného `CLAUDE.local.md` v kořeni repa (Claude Code ho načte sám, jiný
+nástroj potřebuje svůj lokální soubor). Repo je veřejné: adresy, jméno tailnetu ani IP do gitu
+a issues nepatří. Šablonu doplní vlastník:
+
+```markdown
+# GEXLens — lokální specifika tohoto PC (negitované)
+- Server: `ssh gex@<hostname>` (čtení, docker), správa `ssh ubuntu@<hostname>`, repo `/srv/gexlens`.
+- Server UI: `https://<hostname>.<tailnet>.ts.net`, API pod `/api/` (např. `/api/status`).
+- PC: UI `http://127.0.0.1:8080`, API `http://127.0.0.1:8010`.
+- Restic repo serveru: `sftp://restic@<hostname>:2222//repo`.
+```
+
+Příkazy jsou pro Git Bash (nástroj Bash v Claude Code). V PowerShellu se uvozovky v `ssh "…"`
+rozkládají jinak.
+
+| Co | Příkaz ze session na PC (Git Bash) |
+|---|---|
+| Role a revize stroje | `curl -s https://<host>.<tailnet>.ts.net/api/instance` → `role`, `epoch`, `versions` (na PC `http://127.0.0.1:8010/instance`) |
+| Stav enginu a feedů | `curl -s https://<host>.<tailnet>.ts.net/api/status` |
+| Kontejnery | `ssh gex@<host> 'cd /srv/gexlens && docker compose -f compose.yml -f compose.server.yml ps'` |
+| Co běží | `ssh gex@<host> "docker inspect -f '{{.Name}} {{index .Config.Labels \"org.opencontainers.image.revision\"}} {{.State.StartedAt}}' gex-engine-1 gex-api-1"` |
+| Logy enginu | `ssh gex@<host> 'docker logs --since 15m --tail 50 gex-engine-1'` |
+| Dotaz do PG | `ssh gex@<host> "docker exec -e PGOPTIONS='-c default_transaction_read_only=on' gex-postgres-1 psql -U gexlens -d gexlens -Atc 'select …'"` |
+| Snímek UI | ve `frontend/` (jednou `npm ci` a `npx playwright install chromium`): `npx playwright screenshot --viewport-size=1600,900 --wait-for-timeout=8000 https://<host>.<tailnet>.ts.net/ <soubor mimo repo>.png` |
+
+- `ssh` jde bez hesla a bez dotazu: Tailscale SSH s pravidlem `accept`, ověřeno s `-o BatchMode=yes`.
+- `PGOPTIONS` drží celé spojení jen pro čtení: zápis skončí chybou `cannot execute … in
+  a read-only transaction`. Platí i pro dotaz do PG na PC (`gex-postgres-1` přes `docker exec`).
+- `docker compose config` se nevypisuje ani na serveru (rozvine `.env`). Mounty se čtou přes
+  `--format json` a `jq` jen na `.services.<služba>.volumes`.
+- Testovací sada, build ani `docker compose pull` mimo nasazení se na serveru nepouští. Testy a měření
+  nad reálnými daty patří na PC. Data serveru na PC přenese až „Stáhnout data ze serveru“ (#1851).
 
 ### Formát balíčku úplné zálohy (#1799)
 
