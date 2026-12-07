@@ -4,12 +4,15 @@
 #    do dočasné složky, včetně ověření celým čtením pg_restore). S -Backup vezme
 #    zadaný dump.
 # 2. Parquet: hned potom zrcadlí data/ → data-dev/ (robocopy /MIR — data-dev je
-#    jednorázová kopie, smí se přepsat; OPAČNÝM směrem nikdy). PG a partice jsou
-#    tak z téhož okamžiku, s rozdílem jen o dobu ověření dumpu (~1 min).
+#    jednorázová kopie, smí se přepsat; OPAČNÝM směrem nikdy). Partice jsou
+#    novější než PG o ověření dumpu (~1 min) a dobu kopie (první seed kopíruje
+#    celé data/, další jen změny).
 # 3. Dump obnoví do dev Postgresu (projekt gexdev, volume gexdev_pgdata).
 #
-# Produkce může při seedu běžet — pg_dump i kopie data/ jen čtou. Na PC v roli
-# prohlížení nesou PG a data/ stav serveru z poslední synchronizace (#1851).
+# Produkce může při seedu běžet — pg_dump i kopie data/ jen čtou. Doporučeně
+# mimo RTH: dump a jeho ověření zatíží gex-postgres-1 a dev postgres bere paměť
+# VM Dockeru. Na PC v roli prohlížení nesou PG a data/ stav serveru z poslední
+# synchronizace (#1851). Při chybě zůstane dočasný dump na místě, které skript vypíše.
 #
 # Použití:
 #   .\scripts\seed-dev.ps1                            # čerstvý dump produkce PC
@@ -34,6 +37,7 @@ if (-not (docker ps --filter "name=$Container" --format '{{.Names}}')) {
 }
 
 $tempDir = $null
+$done = $false
 try {
     if (-not $Backup) {
         # Dočasná složka mimo repo: dump nesmí do rotace záloh (D:\Programy\GEX\zalohy-pg)
@@ -55,9 +59,14 @@ try {
     cmd /c "docker exec -i $Container pg_restore --username $User --dbname $Database --clean --if-exists --no-owner --no-privileges < `"$Backup`""
     if ($LASTEXITCODE -ne 0) { throw "pg_restore selhal (kód $LASTEXITCODE)" }
     Write-Host 'PG obnoveno.' -ForegroundColor Green
+    $done = $true
 }
 finally {
-    if ($tempDir -and (Test-Path $tempDir)) { Remove-Item $tempDir -Recurse -Force }
+    if ($tempDir -and (Test-Path $tempDir)) {
+        # Při chybě dump (i přejmenovaný na .invalid) zůstává k diagnostice — hláška na něj odkazuje
+        if ($done) { Remove-Item $tempDir -Recurse -Force }
+        else { Write-Warning "Seed nedoběhl, dočasný dump zůstal v $tempDir (smaž ho ručně)." }
+    }
 }
 
 $size = (Get-ChildItem 'data-dev' -Recurse -File | Measure-Object Length -Sum).Sum / 1MB

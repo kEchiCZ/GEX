@@ -23,7 +23,8 @@ chyb**, hlavně diagnostických a provozních.
   - **Vzorec:** výjimka testu (Rozhodnuto 2. 12. v #1094) porušuje invariant „aktivní je jen jeden
     stroj“, na který se stav stroje spoléhá. Tvrdá data platí až s vědomím, co je dočasná výjimka.
   - **Prevence:** AGENTS.md „Prostředí a porty“: do migrace je produkce PC, po ní stroj
-    s `role: "active"`. Před prací na produkci ověř, který stroj to je, a na obou strojích jen čti.
+    s `role: "active"`. Před prací na produkci ověř, který stroj to je; pravidla produkce
+    (čtení, nasazení v pauze po dotazu) platí na obou strojích.
 
 - **2026-12-06 — Docker Desktop založí chybějící zdroj bind mountu i s `create_host_path: false` (#1804).**
   - **Symptom:** #1804 a návrh F7a spoléhaly na to, že mount s `create_host_path: false` nezaloží

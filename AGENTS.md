@@ -41,18 +41,21 @@ skriptů serveru `scripts/server/*.sh` a `scripts/restore.sh`, lokálně `uvx --
 ## Prostředí a porty
 | | PC (`compose.yml`) | Server (`compose.yml` + `compose.server.yml`) | Dev na PC (`compose.dev.yml`) |
 |---|---|---|---|
-| Frontend | :8080 | z PC `https://<server>.ts.net` (`tailscale serve`) | :8081 |
-| API (host → kontejner 8000) | :8010 | z PC `https://<server>.ts.net/api/…`; na serveru :8010 | :8011 |
-| PostgreSQL | :55432 | jen `docker exec` na serveru | :55433 |
+| Frontend | :8080 | z PC `https://<host>.<tailnet>.ts.net` (`tailscale serve`) | :8081 |
+| API (host → kontejner 8000) | :8010 | z PC `https://<host>.<tailnet>.ts.net/api/…`; na serveru :8010 | :8011 |
+| PostgreSQL | :55432 | :55432 na loopbacku serveru; ze session `docker exec` přes `ssh` | :55433 |
 | Data | `data/` | `/srv/gexlens/data/` | `data-dev/` |
 
 - **Produkce = aktivní stroj** (ADR-0063). Do migrace #1809 je produkce **PC**: server běží jako test
   s rolí `active` a epochou 1 (výjimka, Rozhodnuto 2. 12. v #1094), takže `GET /instance` produkci
   dnes neurčí. Po migraci je produkce stroj s `role: "active"` a PC je `viewer`. Pravidla produkce
   níže platí na obou strojích.
-- **Server ze session na PC jen ke čtení**, přes tailnet: `/status` a `/instance` přes ts.net adresu,
-  jinak `ssh gex@<server>` v `/srv/gexlens` (kontejnery, logy, PG s `default_transaction_read_only`).
+- **Server ze session na PC čti přes tailnet**: `/status` a `/instance` přes ts.net adresu,
+  jinak `ssh gex@<host>` v `/srv/gexlens` (kontejnery, logy, PG s `default_transaction_read_only`).
+  Nasazení a zápisy platí jako na PC (níže: v pauze po dotazu, jinak jen na výslovnou výzvu).
   Příkazy ADMIN-MANUAL kap. 14 „Claude Code a server“; adresy jen v negitovaném `CLAUDE.local.md`.
+  Skripty v `scripts/` míří na PC (mimo `scripts/server/` a skripty s parametrem serveru); cílovou
+  instanci jim přidá #1858, do té doby jdou na server jen příkazy z kap. 14.
 - **Testy jen na PC:** unit testy, lint a build lokálně a v CI, testy a měření nad reálnými daty na PC,
   zapisující testy na dev stacku (`scripts/seed-dev.ps1`). Na serveru se testovací sada ani build
   nepouští (2 jádra drží engine).
