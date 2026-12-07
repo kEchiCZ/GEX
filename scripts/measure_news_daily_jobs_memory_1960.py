@@ -2,8 +2,9 @@
 
 Ověřuje předpoklad varianty A v #1960: vrchol paměti news-engine po půlnoci
 dělají tyto dva joby. `--job weights` měří přepočet vah z klouzavého okna
-predikcí (`prediction_job`, každý cyklus reakcí à 300 s). Každý job běží ve
-vlastním procesu (`--job`), měří se
+predikcí (`prediction_job`, každý cyklus reakcí à 300 s): od #1962 agregaci
+počtů tref v PG (`load_hit_counts`) a shodu výsledku s `news_weights`
+posledního cyklu. Každý job běží ve vlastním procesu (`--job`), měří se
 paměť procesu před jobem, její vrchol během jobu, co zůstalo po jobu a doba
 běhu. Výsledek se nezapisuje: `model stats` končí agregací bez `store`,
 `track record` běží nad spojením, na kterém PG zápis odmítne, a chyba zápisu
@@ -19,6 +20,7 @@ Spuštění (PG publikované na 55432; URL se nikdy nevypisuje):
     export GEXLENS_PG_PASSWORD=...   # bez výpisu, např. grep|cut z .env
     python scripts/measure_news_daily_jobs_memory_1960.py --job model-stats
     python scripts/measure_news_daily_jobs_memory_1960.py --job track-record --data-dir data
+    python scripts/measure_news_daily_jobs_memory_1960.py --job weights [--as-of-stored]
 URL: `--db`, jinak `GEXLENS_HOST_DATABASE_URL`, jinak z `GEXLENS_PG_PASSWORD`.
 """
 
@@ -28,21 +30,25 @@ import argparse
 import ctypes
 import datetime as dt
 import gc
+import math
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from sqlalchemy import func, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import InternalError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from measure_news_anomaly import database_url, read_only_engine  # noqa: E402
 
+from gexlens_engine.storage.sentiment import news_weights  # noqa: E402
 from gexlens_news.bars import BarsRepository  # noqa: E402
 from gexlens_news.model_stats import ReactionSample, aggregate_by_regime  # noqa: E402
 from gexlens_news.model_stats_job import ModelStatsJob  # noqa: E402
 from gexlens_news.prediction_job import PredictionJob  # noqa: E402
-from gexlens_news.predictions import compute_weights  # noqa: E402
+from gexlens_news.predictions import PredictorWeight, compute_weights  # noqa: E402
 from gexlens_news.track_record import TrackRecordJob  # noqa: E402
 
 MB = 1024 * 1024
@@ -84,17 +90,68 @@ def memory_mb() -> tuple[float, float]:
     return current, peak
 
 
+def stored_computed_at(engine: Engine, symbol: str) -> dt.datetime:
+    """Čas posledního přepočtu vah symbolu v `news_weights`."""
+    with engine.connect() as conn:
+        at = conn.execute(
+            select(func.max(news_weights.c.computed_at)).where(news_weights.c.symbol == symbol)
+        ).scalar_one()
+    if at is None:
+        raise SystemExit(f"news_weights nemá řádek {symbol}, --as-of-stored nejde použít")
+    return at  # type: ignore[no-any-return]
+
+
+def stored_match(engine: Engine, symbol: str, weights: list[PredictorWeight]) -> str:
+    """Shoda spočtených vah s `news_weights` z posledního cyklu news-engine (#1962).
+
+    Porovná n, hit_rate, hit_rate_lb i váhu. Bez `--as-of-stored` se mezi
+    cyklem a měřením posune klouzavé okno a mohou přibýt outcomes, takže
+    rozdíl v `n` o pár kusů není chyba; vypíše se, kde se liší.
+    """
+    with engine.connect() as conn:
+        rows = conn.execute(select(news_weights).where(news_weights.c.symbol == symbol)).fetchall()
+    stored = {(row.category, row.predictor): row for row in rows}
+    diff = []
+    for weight in weights:
+        row = stored.pop((weight.category, weight.predictor), None)
+        if row is None:
+            diff.append(f"{weight.category}/{weight.predictor} chybí v news_weights")
+        elif row.n != weight.n or not all(
+            math.isclose(float(a), b, rel_tol=0.0, abs_tol=1e-12)
+            for a, b in (
+                (row.hit_rate, weight.hit_rate),
+                (row.hit_rate_lb, weight.hit_rate_lb),
+                (row.weight, weight.weight),
+            )
+        ):
+            diff.append(
+                f"{weight.category}/{weight.predictor} n {row.n}→{weight.n}, "
+                f"hit_rate {row.hit_rate:.6f}→{weight.hit_rate:.6f}, "
+                f"váha {row.weight:.6f}→{weight.weight:.6f}"
+            )
+    diff += [f"{category}/{predictor} navíc v news_weights" for category, predictor in stored]
+    return f"shoda s news_weights {len(weights) - len(diff)}/{len(weights)}" + (
+        f" ({'; '.join(diff)})" if diff else ""
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--job", choices=("model-stats", "track-record", "weights"), required=True)
     parser.add_argument("--db", help="URL PG (jinak z prostředí, nikdy se nevypisuje)")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument(
+        "--as-of-stored",
+        action="store_true",
+        help="weights: počítat k času posledního přepočtu v news_weights (shoda bez posunu okna)",
+    )
     args = parser.parse_args()
     engine = read_only_engine(database_url(args.db))
     with engine.connect():
         pass  # spojení a import ovladače před měřením základu
     gc.collect()
     base, _ = memory_mb()
+    computed: dict[str, tuple[int, list[PredictorWeight]]] = {}
     started = time.monotonic()
 
     if args.job == "model-stats":
@@ -113,14 +170,14 @@ def main() -> int:
     elif args.job == "weights":
         # Přepočet vah z klouzavého okna (prediction_job.recompute_weights) bez zápisu
         predictions = PredictionJob(engine)
-        now = dt.datetime.now(dt.UTC)
-        counts = []
         for symbol in ("ES", "NQ"):
-            outcomes = predictions.load_outcomes(now, symbol)
-            weights = compute_weights(outcomes)
-            counts.append(f"{symbol} {len(outcomes)} outcomes → {len(weights)} vah")
-            del outcomes, weights
-        detail = ", ".join(counts) + " (bez zápisu)"
+            now = (
+                stored_computed_at(engine, symbol) if args.as_of_stored else dt.datetime.now(dt.UTC)
+            )
+            counts = predictions.load_hit_counts(now, symbol)
+            computed[symbol] = (sum(count.n for count in counts), compute_weights(counts))
+            del counts
+        detail = "bez zápisu"
     else:
         track = TrackRecordJob(engine, BarsRepository(args.data_dir))
         try:
@@ -135,6 +192,12 @@ def main() -> int:
     elapsed = time.monotonic() - started
     gc.collect()
     current, peak = memory_mb()
+    # Srovnání s news_weights až po měření, do vrcholu ani doby nevstupuje
+    for symbol, (outcomes, weights) in computed.items():
+        detail += (
+            f"; {symbol} {outcomes} outcomes primárního okna → {len(weights)} vah, "
+            + stored_match(engine, symbol, weights)
+        )
     print(
         f"{args.job}: základ {base:.0f} MB, vrchol {peak:.0f} MB (+{peak - base:.0f}), "
         f"po jobu {current:.0f} MB, {elapsed:.0f} s — {detail}",

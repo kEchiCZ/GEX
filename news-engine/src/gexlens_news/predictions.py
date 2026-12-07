@@ -15,7 +15,7 @@ na nulu. Původní `max(0, 2·LB − 1)` nulovalo každou kategorii bez edge,
 a protože bez edge byly všechny, SentIndex byl od 10. 9. 2026 identicky 0.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from gexlens_engine.compute.setupstats import wilson_lower_bound
@@ -36,27 +36,17 @@ WEIGHT_MAX = 2.0
 
 
 @dataclass(frozen=True)
-class Outcome:
-    """Jedno vyhodnocené okno predikce."""
+class HitCount:
+    """Počet vyhodnocení a tref jedné dvojice (kategorie, predictor) v primárním okně.
+
+    Agreguje ho SQL (`PredictionJob.load_hit_counts`, #1962): váhy potřebují jen
+    tyto dva počty, ne miliony řádků outcomes.
+    """
 
     category: str
     predictor: str
-    window_min: int
-    predicted_dir: int
-    realized_ret_bp: float
-
-    @property
-    def realized_dir(self) -> int:
-        if self.realized_ret_bp > 0:
-            return 1
-        if self.realized_ret_bp < 0:
-            return -1
-        return 0
-
-    @property
-    def correct(self) -> bool:
-        """Nulový směr (na kterékoli straně) se nepočítá jako trefa."""
-        return self.predicted_dir != 0 and self.predicted_dir == self.realized_dir
+    n: int
+    hits: int
 
 
 @dataclass(frozen=True)
@@ -86,36 +76,30 @@ def weight_from_hit_rate(hit_rate_lb: float) -> float:
 
 
 def compute_weights(
-    outcomes: Sequence[Outcome],
+    counts: Iterable[HitCount],
     *,
     primary_window_min: int = DEFAULT_PRIMARY_WINDOW_MIN,
     min_samples: int = MIN_SAMPLES_FOR_WEIGHT,
 ) -> list[PredictorWeight]:
-    """Váhy per (kategorie, predictor) z primárního okna.
+    """Váhy per (kategorie, predictor) z počtů tref primárního okna.
 
+    Počty jsou jen z primárního okna a predikcí se směrem (filtr dělá dotaz).
     Buckety pod `min_samples` se vynechávají úplně — chybějící váha znamená
     „zatím nevíme" a volající použije neutrální 1.0, což je poctivější než
     váha spočtená z pěti případů.
     """
-    grouped: dict[tuple[str, str], list[Outcome]] = {}
-    for outcome in outcomes:
-        if outcome.window_min != primary_window_min or outcome.predicted_dir == 0:
-            continue
-        grouped.setdefault((outcome.category, outcome.predictor), []).append(outcome)
-
     weights: list[PredictorWeight] = []
-    for (category, predictor), items in grouped.items():
-        if len(items) < min_samples:
+    for count in counts:
+        if count.n < min_samples:
             continue
-        hits = sum(1 for item in items if item.correct)
-        lb = wilson_lower_bound(hits, len(items))
+        lb = wilson_lower_bound(count.hits, count.n)
         weights.append(
             PredictorWeight(
-                category=category,
-                predictor=predictor,
+                category=count.category,
+                predictor=count.predictor,
                 window_min=primary_window_min,
-                n=len(items),
-                hit_rate=hits / len(items),
+                n=count.n,
+                hit_rate=count.hits / count.n,
                 hit_rate_lb=lb,
                 weight=weight_from_hit_rate(lb),
             )
