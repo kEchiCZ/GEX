@@ -16,6 +16,15 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-07 — produkce může být na serveru, ale `role` ji dnes neurčí (#1854).**
+  - **Symptom:** F22 měla session naučit „produkce = aktivní stroj podle `/instance`“. Čtení
+    7. 12. vrátilo `role: "active"` na PC (epocha 0) i na serveru (epocha 1). Podle role i vyšší
+    epochy by session za produkci vzala server, který do migrace #1809 běží jen jako test.
+  - **Vzorec:** výjimka testu (Rozhodnuto 2. 12. v #1094) porušuje invariant „aktivní je jen jeden
+    stroj“, na který se stav stroje spoléhá. Tvrdá data platí až s vědomím, co je dočasná výjimka.
+  - **Prevence:** AGENTS.md „Prostředí a porty“: do migrace je produkce PC, po ní stroj
+    s `role: "active"`. Před prací na produkci ověř, který stroj to je, a na obou strojích jen čti.
+
 - **2026-12-06 — Docker Desktop založí chybějící zdroj bind mountu i s `create_host_path: false` (#1804).**
   - **Symptom:** #1804 a návrh F7a spoléhaly na to, že mount s `create_host_path: false` nezaloží
     adresář repa na T7, když disk chybí nebo je pod písmenem E: jiný disk. Pokus v pokusném
