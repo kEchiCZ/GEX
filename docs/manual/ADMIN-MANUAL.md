@@ -2725,9 +2725,16 @@ na `C:/…` příkaz odmítne. Ruční `ssh "…"` má v PowerShellu jiné uvozo
 | Dotaz do PG | `python scripts/prod.py --target server psql "select …"`, celé spojení jen pro čtení |
 | Snímek UI | ve `frontend/` (jednou `npm ci` a `npx playwright install chromium`): `npx playwright screenshot --viewport-size=1600,900 --wait-for-timeout=8000 https://<host>.<tailnet>.ts.net/ <soubor mimo repo>.png` |
 
-Bez `--target` míří každý řádek tabulky na PC. Python je hlavní `.venv` repa
-(`.venv/Scripts/python.exe`, z worktree přes junction `.venv`). Chyba spojení nebo dotazu
-skončí kódem 1 a hláškou na stderr.
+Bez `--target` míří každý řádek tabulky na PC. `prod.py` potřebuje jen standardní knihovnu,
+stačí libovolný Python ≥ 3.11 (`python` v Git Bash). `compare_server_pc_1803.py` potřebuje
+balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí kódem 1 a hláškou
+na stderr.
+
+**Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR k #1858):
+vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj. Ostatní skripty
+v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
+compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
+a `data/` běží jen na PC. Hlavička skriptu to neopakuje.
 
 - `ssh` jde bez hesla a bez dotazu: Tailscale SSH s pravidlem `accept`. `prod.py` volá
   `ssh -o BatchMode=yes`, ověřeno 8. 12.: API ~1 s, `psql` ~0,6 s.

@@ -41,7 +41,7 @@ PG_CONTAINER = "gex-postgres-1"
 PG_READ_ONLY = "PGOPTIONS=-c default_transaction_read_only=on"
 TIMEOUT_S = 60
 # `uživatel@stroj` nebo jen `stroj`; nic, co by ssh četl jako volbu nebo co by rozdělil shell
-_SSH_DEST = re.compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$")
+_SSH_DEST = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$")
 
 
 class TargetError(RuntimeError):
@@ -92,7 +92,9 @@ def run(
         err = (proc.stdout if merge_stderr else proc.stderr).decode("utf-8", "replace")
         lines = err.strip().splitlines()
         why = lines[-1] if lines else "bez chybového výstupu"
-        raise TargetError(f"{target}: {argv[0]} skončil kódem {proc.returncode}: {why}")
+        # na serveru vrací kód 255 i samo ssh (spojení), proto „ssh → příkaz“
+        what = argv[0] if target == "pc" else f"ssh → {argv[0]}"
+        raise TargetError(f"{target}: {what} skončil kódem {proc.returncode}: {why}")
     return bytes(proc.stdout)
 
 
@@ -181,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     psql.add_argument("sql")
     args = parser.parse_args(argv)
     target: Target = args.target
+    # stdout jde v bajtech (_write); hláška na stderr by na Windows šla kódovou stránkou konzole
+    reconfigure = getattr(sys.stderr, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8", errors="replace")
 
     try:
         if args.cmd == "api":

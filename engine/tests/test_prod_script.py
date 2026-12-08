@@ -84,7 +84,15 @@ def test_server_bez_promenne_je_chyba_s_navodem(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.parametrize(
-    "value", ["-oProxyCommand=calc", "gex@stroj; rm -rf /", "gex @stroj", "gex@-stroj", "@stroj"]
+    "value",
+    [
+        "-oProxyCommand=calc",
+        "gex@stroj; rm -rf /",
+        "gex @stroj",
+        "gex@-stroj",
+        "@stroj",
+        "-l@stroj",
+    ],
 )
 def test_server_odmitne_hodnotu_ktera_neni_cil_ssh(
     monkeypatch: pytest.MonkeyPatch, value: str
@@ -153,7 +161,7 @@ def test_nenulovy_kod_je_chyba_s_posledni_radkou(
 ) -> None:
     fake = FakeRun(returncode=255, stderr=b"warn\nssh: connect to host stroj-test: timed out\n")
     monkeypatch.setattr(prod.subprocess, "run", fake)
-    with pytest.raises(prod.TargetError, match="kódem 255: ssh: connect to host"):
+    with pytest.raises(prod.TargetError, match="ssh → docker skončil kódem 255: ssh: connect"):
         prod.run("server", ["docker", "ps"])
 
 
