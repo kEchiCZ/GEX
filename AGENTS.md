@@ -50,12 +50,14 @@ skriptů serveru `scripts/server/*.sh` a `scripts/restore.sh`, lokálně `uvx --
   s rolí `active` a epochou 1 (výjimka, Rozhodnuto 2. 12. v #1094), takže `GET /instance` produkci
   dnes neurčí. Po migraci je produkce stroj s `role: "active"` a PC je `viewer`. Pravidla produkce
   níže platí na obou strojích.
-- **Server ze session na PC čti přes tailnet**: `/status` a `/instance` přes ts.net adresu,
-  jinak `ssh gex@<host>` v `/srv/gexlens` (kontejnery, logy, PG s `default_transaction_read_only`).
+- **Server ze session na PC čti přes tailnet** jen ke čtení: `python scripts/prod.py --target server`
+  (`api status`, `api instance`, `revize`, `logy engine`, `psql "select …"` s `default_transaction_read_only`)
+  jde přes `ssh` na `GEXLENS_SERVER_SSH` z negitovaného `.claude/settings.local.json` (#1858).
   Nasazení a zápisy platí jako na PC (níže: v pauze po dotazu, jinak jen na výslovnou výzvu).
-  Příkazy ADMIN-MANUAL kap. 14 „Claude Code a server“; adresy jen v negitovaném `CLAUDE.local.md`.
-  Skripty v `scripts/` míří na PC (mimo `scripts/server/` a skripty s parametrem serveru); cílovou
-  instanci jim přidá #1858, do té doby jdou na server jen příkazy z kap. 14.
+  Detail ADMIN-MANUAL kap. 14 „Claude Code a server“; adresy jen v negitovaných souborech.
+  Vzdálený cíl má jen `prod.py` (a `compare_server_pc_1803.py` přes něj). Ostatní skripty v `scripts/`
+  pracují se strojem, na kterém běží: úlohy hostitele a deploy (`-Server` = compose serveru při běhu
+  na serveru) a `scripts/server/`; měření a přepočty nad PG `:55432` a `data/` jen na PC.
 - **Testy jen na PC:** unit testy, lint a build lokálně a v CI, testy a měření nad reálnými daty na PC,
   zapisující testy na dev stacku (`scripts/seed-dev.ps1`). Na serveru se testovací sada ani build
   nepouští (2 jádra drží engine).
