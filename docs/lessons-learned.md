@@ -16,6 +16,16 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-08 — Git Bash přepisuje argument začínající `/` na cestu Windows (#1858).**
+  - **Symptom:** `python scripts/prod.py api /instance` dostal cestu `C:/Program Files/Git/instance`.
+    Stejně `cmd //c mklink /J .venv …` z handoff promptu skončil „Invalid switch - ".venv"“,
+    protože `/J` se změnil na cestu.
+  - **Vzorec:** MSYS v Git Bash (nástroj Bash v Claude Code) převádí argumenty nativních programů,
+    které vypadají jako POSIX cesta. Python ani `cmd` původní text neuvidí.
+  - **Prevence:** CLI s cestou API bere i zápis bez lomítka (`api status`) a přepsanou cestu odmítne
+    s návodem (`prod.cli_path`). Přepínače `cmd` z Git Bash pouštěj s `MSYS_NO_PATHCONV=1`
+    (`MSYS_NO_PATHCONV=1 cmd /c mklink /J .venv "..\GEX\.venv"`).
+
 - **2026-12-07 — produkce může být na serveru, ale `role` ji dnes neurčí (#1854).**
   - **Symptom:** F22 měla session naučit „produkce = aktivní stroj podle `/instance`“. Čtení
     7. 12. vrátilo `role: "active"` na PC (epocha 0) i na serveru (epocha 1). Podle role i vyšší

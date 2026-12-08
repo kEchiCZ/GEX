@@ -2567,8 +2567,8 @@ PC zůstalo beze změny, obě relace tasty běžely souběžně a KPI tasty na P
     `systemd-run` je v hlavičce skriptu, výstup jde do `~/rth-<den>-*` uživatele `gex`.
     Délku cyklu a přetažené minuty počítej z řádků „Cyklus …“ v logu enginu. Vzorek
     `/status` jednou za minutu slouží jen ke kontrole.
-  - Porovnání s PC (jen čtení z API obou strojů):
-    `uv run python scripts/compare_server_pc_1803.py --date <den> --server-ssh gex@<host>`.
+  - Porovnání s PC (jen čtení z API obou strojů, server přes `GEXLENS_SERVER_SSH`, kap. 14
+    „Claude Code a server“): `uv run python scripts/compare_server_pc_1803.py --date <den>`.
 - **Cílový stav** (Rozhodnuto 1. 12. v #1094, dodatek ADR-0063 připraví F15 #1847): server bude
   jediný sběr a zapisovatel a PC jen prohlížení. Migrace #1809 proběhne až po zaplacení
   subskripce druhého username a splnění brány #1856. Do té doby sbírá PC z IBKR jako dnes
@@ -2703,20 +2703,41 @@ a issues nepatří. Šablonu doplní vlastník:
 - Restic repo serveru: `sftp://restic@<hostname>:2222//repo`.
 ```
 
-Příkazy jsou pro Git Bash (nástroj Bash v Claude Code). V PowerShellu se uvozovky v `ssh "…"`
-rozkládají jinak.
+**Cílová instance (#1858, Rozhodnuto 8. 12. v #1094):** produkci PC i serveru čte jeden příkaz
+`scripts/prod.py --target pc|server`, výchozí je `pc`. Na PC jde přímo (API `127.0.0.1:8010`,
+místní docker), na server přes `ssh` na jeho loopback: API, docker i PG jednou cestou, bez
+hesla PG serveru na PC. SSH cíl serveru je jen v proměnné **`GEXLENS_SERVER_SSH`**
+(`gex@<hostname>`). Pro Claude Code ji drží negitovaný `.claude/settings.local.json`:
+`{"env": {"GEXLENS_SERVER_SSH": "gex@<hostname>"}}`. V PowerShellu mimo Claude Code ji nastav
+`setx GEXLENS_SERVER_SSH gex@<hostname>`. Bez proměnné skončí `--target server` chybou s návodem,
+nic se nehádá. Pomocníka importuje i `compare_server_pc_1803.py` (`from prod import api_get`).
 
-| Co | Příkaz ze session na PC (Git Bash) |
+Příkazy jsou pro Git Bash (nástroj Bash v Claude Code). Git Bash přepíše argument začínající `/`
+na cestu Windows, proto se cesta API píše bez úvodního lomítka (`api status`). Cestu přepsanou
+na `C:/…` příkaz odmítne. Ruční `ssh "…"` má v PowerShellu jiné uvozovky.
+
+| Co | Příkaz ze session na PC (Git Bash, z kořene repa) |
 |---|---|
-| Role a revize stroje | `curl -s https://<host>.<tailnet>.ts.net/api/instance` → `role`, `epoch`, `versions` (na PC `http://127.0.0.1:8010/instance`) |
-| Stav enginu a feedů | `curl -s https://<host>.<tailnet>.ts.net/api/status` |
-| Kontejnery | `ssh gex@<host> 'cd /srv/gexlens && docker compose -f compose.yml -f compose.server.yml ps'` |
-| Co běží | `ssh gex@<host> "docker inspect -f '{{.Name}} {{index .Config.Labels \"org.opencontainers.image.revision\"}} {{.State.StartedAt}}' gex-engine-1 gex-api-1"` |
-| Logy enginu | `ssh gex@<host> 'docker logs --since 15m --tail 50 gex-engine-1'` |
-| Dotaz do PG | `ssh gex@<host> "docker exec -e PGOPTIONS='-c default_transaction_read_only=on' gex-postgres-1 psql -U gexlens -d gexlens -Atc 'select …'"` |
+| Role a revize stroje | `python scripts/prod.py --target server api instance` → `role`, `epoch`, `versions` |
+| Stav enginu a feedů, záloha | `python scripts/prod.py --target server api status`, `… api backup/status` |
+| Co běží | `python scripts/prod.py --target server revize`: běžící služby projektu `gex` bez one-off kontejnerů, image, revize (`org.opencontainers.image.revision`), stav, start, počet restartů |
+| Logy služby | `python scripts/prod.py --target server logy engine --since 15m --tail 50` (`engine`, `api`, `news-engine`, …; stderr kontejneru je ve výstupu) |
+| Dotaz do PG | `python scripts/prod.py --target server psql "select …"`, celé spojení jen pro čtení |
 | Snímek UI | ve `frontend/` (jednou `npm ci` a `npx playwright install chromium`): `npx playwright screenshot --viewport-size=1600,900 --wait-for-timeout=8000 https://<host>.<tailnet>.ts.net/ <soubor mimo repo>.png` |
 
-- `ssh` jde bez hesla a bez dotazu: Tailscale SSH s pravidlem `accept`, ověřeno s `-o BatchMode=yes`.
+Bez `--target` míří každý řádek tabulky na PC. `prod.py` potřebuje jen standardní knihovnu,
+stačí libovolný Python ≥ 3.11 (`python` v Git Bash). `compare_server_pc_1803.py` potřebuje
+balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí kódem 1 a hláškou
+na stderr.
+
+**Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR #1969):
+vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj. Ostatní skripty
+v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
+compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
+a `data/` běží jen na PC. Hlavička skriptu to neopakuje.
+
+- `ssh` jde bez hesla a bez dotazu: Tailscale SSH s pravidlem `accept`. `prod.py` volá
+  `ssh -o BatchMode=yes`, ověřeno 8. 12.: API ~1 s, `psql` ~0,6 s.
 - `PGOPTIONS` drží celé spojení jen pro čtení: zápis skončí chybou `cannot execute … in
   a read-only transaction`. Platí i pro dotaz do PG na PC (`gex-postgres-1` přes `docker exec`).
 - `docker compose config` se nevypisuje ani na serveru (rozvine `.env`). Mounty se čtou přes
