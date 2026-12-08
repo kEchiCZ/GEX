@@ -2730,7 +2730,7 @@ stačí libovolný Python ≥ 3.11 (`python` v Git Bash). `compare_server_pc_180
 balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí kódem 1 a hláškou
 na stderr.
 
-**Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR k #1858):
+**Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR #1969):
 vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj. Ostatní skripty
 v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
 compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
