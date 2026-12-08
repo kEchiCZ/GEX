@@ -1,8 +1,9 @@
 """Kvalita dat téže seance: server (tasty) × PC (IBKR), po minutách US RTH (#1803, krok B F6).
 
-Podklad otevřené otázky „server trvale aktivní“ v #1094. Oba stroje se jen čtou přes své API:
-PC na `http://127.0.0.1:8010`, server přes SSH (`curl` na `127.0.0.1:8080/api` uvnitř serveru),
-takže nic není potřeba otevírat ani kopírovat. Pro ES i NQ a 0DTE expiraci dne srovná:
+Podklad otevřené otázky „server trvale aktivní“ v #1094. Oba stroje se jen čtou přes své API
+pomocníkem cílové instance `scripts/prod.py` (#1858): PC přímo, server přes SSH na jeho loopback
+(`GEXLENS_SERVER_SSH`), takže nic není potřeba otevírat ani kopírovat. Pro ES i NQ a 0DTE
+expiraci dne srovná:
 
 - chybějící minuty RTH každého stroje (levels, snapshoty, bary, flow);
 - spot (close 1min baru) a zdroj baru;
@@ -13,8 +14,7 @@ takže nic není potřeba otevírat ani kopírovat. Pro ES i NQ a 0DTE expiraci 
 - CumΔ (opční tok) a CVD podkladu: korelace minutových přírůstků a změna za RTH.
 
 Spuštění (PC, po seanci, ať čtení nezatěžuje API během RTH):
-    uv run python scripts/compare_server_pc_1803.py --date 2026-11-30 \
-        --server-ssh <uživatel>@<stroj>
+    uv run python scripts/compare_server_pc_1803.py --date 2026-11-30
 Volitelně `--out soubor.md`. Chyba čtení kteréhokoli zdroje = konec s chybou, ne tichá mezera.
 """
 
@@ -24,47 +24,31 @@ import argparse
 import datetime as dt
 import io
 import json
-import shlex
-import subprocess
 import sys
-import urllib.request
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+from prod import Target, api_get
 
 from gexlens_engine.compute.gex import gex_1pt
 from gexlens_engine.compute.marketclock import outside_us_rth
 from gexlens_engine.ticker import contract_multiplier
 
-PC_BASE = "http://127.0.0.1:8010"
-SERVER_BASE = "http://127.0.0.1:8080/api"
 TIMEOUT_S = 120
 ABS = r"\|Δ\| medián / p95 / max"
 
 
 class Machine:
-    """Zdroj dat jednoho stroje — jen GET na jeho API."""
+    """Zdroj dat jednoho stroje — jen GET na jeho API přes pomocníka cílové instance."""
 
-    def __init__(self, name: str, ssh: str | None) -> None:
+    def __init__(self, name: str, target: Target) -> None:
         self.name = name
-        self.ssh = ssh
+        self.target: Target = target
 
     def get(self, path: str) -> bytes:
-        if self.ssh is None:
-            with urllib.request.urlopen(PC_BASE + path, timeout=TIMEOUT_S) as resp:  # noqa: S310
-                return bytes(resp.read())
-        url = shlex.quote(SERVER_BASE + path)
-        proc = subprocess.run(  # noqa: S603
-            ["ssh", self.ssh, f"curl -sf -m {TIMEOUT_S} {url}"],  # noqa: S607
-            capture_output=True,
-            timeout=TIMEOUT_S + 30,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"{self.name}: GET {path} selhal (kód {proc.returncode})")
-        return proc.stdout
+        return api_get(self.target, path, timeout=TIMEOUT_S)
 
     def json(self, path: str) -> Any:
         return json.loads(self.get(path))
@@ -231,12 +215,11 @@ def main() -> int:
     parser.add_argument(
         "--date", type=dt.date.fromisoformat, required=True, help="den seance (Globex den)"
     )
-    parser.add_argument("--server-ssh", required=True, help="SSH cíl serveru, např. uživatel@stroj")
     parser.add_argument("--symbols", default="ES,NQ")
     parser.add_argument("--out", help="zapsat markdown i do souboru")
     args = parser.parse_args()
 
-    server, pc = Machine("server", args.server_ssh), Machine("PC", None)
+    server, pc = Machine("server", "server"), Machine("PC", "pc")
     head = f"Seance {args.date:%d. %m. %Y}, US RTH, server = tasty, PC = IBKR"
     lines = [f"{head} (|Δ| v bodech podkladu).", ""]
     for symbol in args.symbols.split(","):
