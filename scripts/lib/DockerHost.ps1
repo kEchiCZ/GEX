@@ -273,26 +273,30 @@ function Get-BackupRepoState {
     return ''
 }
 
-# Služby, které by `docker compose run` nebo `up` sestavil (#1971): mají `build:` a jejich
-# image na stroji není. Služba bez `image:` dostane od compose jméno `<projekt>-<služba>`
-# (dev stack compose.dev.yml má jen `build:`). Na produkčním Docker daemonu se mimo pauzu
-# Globexu nebuildí (AGENTS.md), proto restore.ps1 s neprázdným výsledkem skončí dřív, než
-# na něco sáhne. Čistá funkce kvůli testům:
+# Služby s `build:`, jejichž image na stroji chybí (#1971): `docker compose run` nebo `up`
+# by je stáhl (služba s `image:`, build až po neúspěšném stažení), nebo rovnou sestavil
+# (bez `image:` dostane služba jméno `<projekt>-<služba>`, tak celý dev stack compose.dev.yml).
+# Na produkčním Docker daemonu se mimo pauzu Globexu nebuildí (AGENTS.md): restore.ps1
+# stažitelné image stáhne sám (pull nikdy nebuildí) a se zbytkem skončí dřív, než na něco
+# sáhne. Čistá funkce kvůli testům:
 #   $Config   výstup `docker compose config --format json` převedený ConvertFrom-Json
-#   $Present  image na stroji jako `repozitář:tag` (`docker image ls`)
-# Vrací seřazené `služba (image)`.
+#   $Present  image na stroji jako `repozitář:tag` nebo `repozitář@digest` (`docker image ls`)
+# Vrací objekty Service, Image, Pullable (má `image:`) seřazené podle služby.
 function Get-ComposeBuildNeeded {
     param([Parameter(Mandatory)]$Config, [AllowEmptyCollection()][string[]]$Present = @())
     # Odkaz bez tagu je `:latest`; dvojtečka před posledním lomítkem je port registru
     $normalize = { param($ref) if ($ref -match '@' -or ($ref -split '/')[-1] -match ':') { $ref } else { "${ref}:latest" } }
     $have = @{}
-    foreach ($ref in $Present) { $have[(& $normalize $ref)] = $true }
+    foreach ($ref in $Present) { if ($ref) { $have[(& $normalize $ref)] = $true } }
     $needed = foreach ($svc in $Config.services.PSObject.Properties) {
         if (-not $svc.Value.build) { continue }
-        $image = if ($svc.Value.image) { "$($svc.Value.image)" } else { "$($Config.name)-$($svc.Name)" }
-        if (-not $have.ContainsKey((& $normalize $image))) { "$($svc.Name) ($image)" }
+        $pullable = [bool]$svc.Value.image
+        $image = if ($pullable) { "$($svc.Value.image)" } else { "$($Config.name)-$($svc.Name)" }
+        if (-not $have.ContainsKey((& $normalize $image))) {
+            [pscustomobject]@{ Service = $svc.Name; Image = $image; Pullable = $pullable }
+        }
     }
-    @($needed | Sort-Object)
+    @($needed | Sort-Object Service)
 }
 
 # Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli

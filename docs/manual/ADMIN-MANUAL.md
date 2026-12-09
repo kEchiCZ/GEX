@@ -2804,11 +2804,13 @@ zastaví služby a připojí zdroj do kontejneru:
 | Přímo | `docker compose run --rm --no-deps -T -v <zdroj>:/restore/x:ro api python -m gexlens_api.restore /restore/x [--overwrite] [--swap-db]`; bez `--swap-db` musí engine, news-engine a api stát |
 
 **Obnova nikdy nebuildí (#1971).** Obal nejdřív z `docker compose config` a image na stroji
-zjistí, jestli by `run api` nebo závěrečné `up -d` musely sestavit image: služba s `build:`, jejíž
-image na stroji není (bez `image:` jméno `<projekt>-<služba>`, tak celý dev stack `compose.dev.yml`).
-Pak skončí chybou se jmény služeb dřív, než nastartuje postgres nebo zastaví služby, takže cíl
-i služby zůstanou beze změny. Na produkčním daemonu se mimo pauzu Globexu nebuildí: image
-z registru stáhni (`docker compose … pull`), dev image sestav v pauze.
+zjistí, které služby s `build:` nemají image na stroji. `run api` i závěrečné `up -d` by je
+stáhly, a když stažení selže, sestavily. Na produkčním daemonu se mimo pauzu Globexu nebuildí,
+proto obal image s `image:` (nový stroj, pin `GEXLENS_IMAGE_TAG`) stáhne sám přes
+`docker compose pull <služby>`, který nikdy nebuildí. Co chybí i potom (stažení selhalo, služba
+bez `image:` jako celý dev stack `compose.dev.yml` s jménem `<projekt>-<služba>`), obnovu zastaví
+chybou se jmény služeb dřív, než nastartuje postgres nebo zastaví služby: cíl i služby zůstanou
+beze změny. Dev image se sestavují v pauze.
 
 Obal zastaví běžící zapisující služby (engine, news-engine, api; postgres a IB Gateway běží
 dál), spustí obnovu přes `docker compose run --rm` se zdrojem jen pro čtení, po úspěchu
@@ -2979,8 +2981,9 @@ s heslem záloha odmítne (tabulka výš).
 meta nahoře a `data/` pod ním. To je vstup `restore.ps1 -Source <adresář>` (výš).
 
 **Zkušební obnova ze snapshotu** (ověřeno 9. 12. 2026 v #1804, bez dev stacku a bez zásahu do
-produkce, mimo RTH kvůli paměti VM Dockeru). Každý kontejner v image běžícího API
-(`$img = docker inspect -f '{{.Image}}' gex-api-1`) s `--cpus 1` a pamětí 0,5–0,75 GiB, jeden po druhém:
+produkce, mimo RTH kvůli paměti VM Dockeru). Kroky 1, 3 a 4 běží v image běžícího API
+(`$img = docker inspect -f '{{.Image}}' gex-api-1`), krok 2 v `postgres:16` souběžně s krokem 3.
+Každý kontejner s `--cpus 1` a `--memory` 0,25–0,75 GiB (9. 12.: 768m restic i obnova, 640m PG):
 1. `restic --no-lock --no-cache restore --insecure-no-password latest:/snapshot --path /snapshot --target /out`
    s repem jen pro čtení (`--mount type=bind,src=<repo>,dst=/repo,readonly`, `-e RESTIC_REPOSITORY=/repo`,
    `--network none`) do adresáře mimo `data/`, např. `D:\Downloads\…`. Díky `--no-lock` test do repa
@@ -2993,8 +2996,8 @@ produkce, mimo RTH kvůli paměti VM Dockeru). Každý kontejner v image běží
 4. Počty řádků: `count(*)` všech tabulek obnovené DB proti řádkům COPY přímo z dumpu
    (`pg_restore -f - --data-only <dump>` a součet řádků mezi `COPY` a `\.`). 9. 12.: shoda
    54 z 54 tabulek, 6 450 752 řádků.
-5. Úklid: zkušební PG `docker rm -f` **i s jejím anonymním volume** (`postgres:16` má `VOLUME`;
-   `docker volume rm <id>` podle času založení), síť a oba adresáře.
+5. Úklid: zkušební PG `docker rm -fv <jméno>`, `-v` smaže i její anonymní volume (`postgres:16`
+   má `VOLUME`, bez `-v` zůstane ve VHDX), pak síť a oba adresáře.
 
 Úloha `GEXLens backup-postgres` (#1566, 23:50) běží dál souběžně; odregistruje se až se
 souhlasem vlastníka po ověření nočních záloh (#1804).

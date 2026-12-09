@@ -441,11 +441,16 @@ def test_repo_s_configem_se_pripoji_bez_hesla(tmp_path: Path) -> None:
 
 
 def _build_needed(config: dict[str, Any], present: list[str]) -> list[str]:
-    """`Get-ComposeBuildNeeded` nad configem jako z `docker compose config --format json`."""
+    """`Get-ComposeBuildNeeded` nad configem jako z `docker compose config --format json`.
+
+    Vrací `služba (image) pull|build`: `pull` = služba má `image:`, restore.ps1 ji stáhne.
+    """
     images = ", ".join(f"'{ref}'" for ref in present)
     result = _pwsh(
         f"$c = @'\n{json.dumps(config)}\n'@ | ConvertFrom-Json\n"
-        f"@{{ r = @(Get-ComposeBuildNeeded -Config $c -Present @({images})) }}"
+        f"$r = Get-ComposeBuildNeeded -Config $c -Present @({images})\n"
+        "@{ r = @($r | ForEach-Object { '{0} ({1}) {2}' -f $_.Service, $_.Image,"
+        " $(if ($_.Pullable) { 'pull' } else { 'build' }) }) }"
     )
     return list(result["r"])
 
@@ -463,9 +468,15 @@ def test_dev_stack_bez_image_by_buildil() -> None:
             "api": {"build": {"context": "."}},
         },
     }
-    assert _build_needed(config, ["postgres:16"]) == ["api (gexdev-api)", "engine (gexdev-engine)"]
-    # sestavený image `api` (tag latest) se znovu nebuildí
-    assert _build_needed(config, ["postgres:16", "gexdev-api:latest"]) == ["engine (gexdev-engine)"]
+    assert _build_needed(config, ["postgres:16"]) == [
+        "api (gexdev-api) build",
+        "engine (gexdev-engine) build",
+    ]
+    # sestavený image `api` (tag latest) se znovu nebuildí; prázdný seznam a <none> nevadí
+    assert _build_needed(config, ["<none>:<none>", "gexdev-api:latest"]) == [
+        "engine (gexdev-engine) build"
+    ]
+    assert len(_build_needed(config, [])) == 2
 
 
 def test_produkce_s_image_na_stroji_nebuildi() -> None:
@@ -478,14 +489,27 @@ def test_produkce_s_image_na_stroji_nebuildi() -> None:
         },
     }
     assert _build_needed(config, [f"{_GHCR}:latest", f"{_GHCR}:sha-8e122b7"]) == []
-    # pin na revizi, která na stroji není: compose by ji sestavil z kódu checkoutu
-    assert _build_needed(config, [f"{_GHCR}:latest"]) == [f"engine ({_GHCR}:sha-8e122b7)"]
+    # pin na revizi, která na stroji není (nový stroj, GEXLENS_IMAGE_TAG): restore.ps1 ji
+    # stáhne, nebuildí; chybějící postgres bez build: se nehlásí
+    assert _build_needed(config, [f"{_GHCR}:latest"]) == [f"engine ({_GHCR}:sha-8e122b7) pull"]
 
 
-def test_image_bez_tagu_je_latest_i_s_portem_registru() -> None:
+def test_image_bez_tagu_je_latest_i_s_portem_registru_a_digestem() -> None:
     config = {
         "name": "gex",
         "services": {"api": {"image": "registr:5000/gex", "build": {"context": "."}}},
     }
     assert _build_needed(config, ["registr:5000/gex:latest"]) == []
-    assert _build_needed(config, ["registr:5000/gex:sha-1"]) == ["api (registr:5000/gex)"]
+    assert _build_needed(config, ["registr:5000/gex:sha-1"]) == ["api (registr:5000/gex) pull"]
+    pinned = {"name": "gex", "services": {"api": {"image": f"{_GHCR}@sha256:ab12", "build": {}}}}
+    assert _build_needed(pinned, [f"{_GHCR}@sha256:ab12"]) == []
+
+
+def test_restore_kontroluje_build_pred_prvnim_zasahem() -> None:
+    # Kontrola (a případné stažení) musí běžet dřív, než restore.ps1 nastartuje postgres
+    # nebo zastaví služby, jinak by odmítnutá obnova nechala stack změněný (#1971)
+    script = (REPO / "scripts" / "restore.ps1").read_text(encoding="utf-8")
+    check = script.index("$toBuild = Get-ImagesToBuild")
+    refuse = script.index("Obnova by sestavila image")
+    assert check < refuse < script.index("Invoke-Compose up -d --wait postgres")
+    assert refuse < script.index("Invoke-Compose stop @running")
