@@ -273,6 +273,28 @@ function Get-BackupRepoState {
     return ''
 }
 
+# Služby, které by `docker compose run` nebo `up` sestavil (#1971): mají `build:` a jejich
+# image na stroji není. Služba bez `image:` dostane od compose jméno `<projekt>-<služba>`
+# (dev stack compose.dev.yml má jen `build:`). Na produkčním Docker daemonu se mimo pauzu
+# Globexu nebuildí (AGENTS.md), proto restore.ps1 s neprázdným výsledkem skončí dřív, než
+# na něco sáhne. Čistá funkce kvůli testům:
+#   $Config   výstup `docker compose config --format json` převedený ConvertFrom-Json
+#   $Present  image na stroji jako `repozitář:tag` (`docker image ls`)
+# Vrací seřazené `služba (image)`.
+function Get-ComposeBuildNeeded {
+    param([Parameter(Mandatory)]$Config, [AllowEmptyCollection()][string[]]$Present = @())
+    # Odkaz bez tagu je `:latest`; dvojtečka před posledním lomítkem je port registru
+    $normalize = { param($ref) if ($ref -match '@' -or ($ref -split '/')[-1] -match ':') { $ref } else { "${ref}:latest" } }
+    $have = @{}
+    foreach ($ref in $Present) { $have[(& $normalize $ref)] = $true }
+    $needed = foreach ($svc in $Config.services.PSObject.Properties) {
+        if (-not $svc.Value.build) { continue }
+        $image = if ($svc.Value.image) { "$($svc.Value.image)" } else { "$($Config.name)-$($svc.Name)" }
+        if (-not $have.ContainsKey((& $normalize $image))) { "$($svc.Name) ($image)" }
+    }
+    @($needed | Sort-Object)
+}
+
 # Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli
 # testům. Na stroji v prohlížení se sběr neočekává: text nemluví o sběru dat a souhrn
 # po restartu nenese stav enginu. Chyba čtení role jde do textu.

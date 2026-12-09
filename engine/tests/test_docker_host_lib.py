@@ -438,3 +438,54 @@ def test_repo_s_configem_se_pripoji_bez_hesla(tmp_path: Path) -> None:
     repo.mkdir()
     (repo / "config").write_bytes(b"restic")
     assert _repo_state(str(repo)) == ""
+
+
+def _build_needed(config: dict[str, Any], present: list[str]) -> list[str]:
+    """`Get-ComposeBuildNeeded` nad configem jako z `docker compose config --format json`."""
+    images = ", ".join(f"'{ref}'" for ref in present)
+    result = _pwsh(
+        f"$c = @'\n{json.dumps(config)}\n'@ | ConvertFrom-Json\n"
+        f"@{{ r = @(Get-ComposeBuildNeeded -Config $c -Present @({images})) }}"
+    )
+    return list(result["r"])
+
+
+_GHCR = "ghcr.io/kechicz/gex-python"
+
+
+def test_dev_stack_bez_image_by_buildil() -> None:
+    # compose.dev.yml: služby jen s `build:`, compose jim dá jméno <projekt>-<služba> (#1971)
+    config = {
+        "name": "gexdev",
+        "services": {
+            "postgres": {"image": "postgres:16"},
+            "engine": {"build": {"context": "."}},
+            "api": {"build": {"context": "."}},
+        },
+    }
+    assert _build_needed(config, ["postgres:16"]) == ["api (gexdev-api)", "engine (gexdev-engine)"]
+    # sestavený image `api` (tag latest) se znovu nebuildí
+    assert _build_needed(config, ["postgres:16", "gexdev-api:latest"]) == ["engine (gexdev-engine)"]
+
+
+def test_produkce_s_image_na_stroji_nebuildi() -> None:
+    config = {
+        "name": "gex",
+        "services": {
+            "postgres": {"image": "postgres:16"},
+            "api": {"image": f"{_GHCR}:latest", "build": {"context": "."}},
+            "engine": {"image": f"{_GHCR}:sha-8e122b7", "build": {"context": "."}},
+        },
+    }
+    assert _build_needed(config, [f"{_GHCR}:latest", f"{_GHCR}:sha-8e122b7"]) == []
+    # pin na revizi, která na stroji není: compose by ji sestavil z kódu checkoutu
+    assert _build_needed(config, [f"{_GHCR}:latest"]) == [f"engine ({_GHCR}:sha-8e122b7)"]
+
+
+def test_image_bez_tagu_je_latest_i_s_portem_registru() -> None:
+    config = {
+        "name": "gex",
+        "services": {"api": {"image": "registr:5000/gex", "build": {"context": "."}}},
+    }
+    assert _build_needed(config, ["registr:5000/gex:latest"]) == []
+    assert _build_needed(config, ["registr:5000/gex:sha-1"]) == ["api (registr:5000/gex)"]
