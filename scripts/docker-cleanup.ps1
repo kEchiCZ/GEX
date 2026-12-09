@@ -4,9 +4,10 @@
 # 36 rollback tagů `gex-*:pre-<issue>` z deploy skriptu), build zaplnil disk D:
 # na 0 B, containerd ve VM spadl a Docker Desktop se nerozjel.
 #
-# Co se maže (vše jde znovu vyrobit buildem):
-#   1. rollback tagy `gex-*:pre-*` i `ghcr.io/kechicz/gex-*:pre-*` kromě
-#      N nejnovějších image na jméno (každá revize je v GHCR jako `sha-*`),
+# Co se maže (vše jde znovu vyrobit buildem nebo stáhnout z GHCR):
+#   1. rollback tagy `gex-*:pre-*` i `ghcr.io/kechicz/gex-*:pre-*` a piny `sha-*`
+#      (#1567) kromě N nejnovějších image na jméno a image použitých kontejnerem
+#      (každá revize je v GHCR jako `sha-*`, Select-StaleImageTags),
 #   2. build cache starší než -CacheAgeHours,
 #   3. osiřelé (dangling) image.
 # Co se NIKDY nemaže: volumes (`pgdata` = Postgres), aktuální tagované image
@@ -17,12 +18,15 @@
 # provozní alerty enginu); když je VHDX nad prahem, spustí elevovanou úlohu
 # „GEXLens compact-vhdx" (#1127) — ta sama hlídá práh, zavřený trh, rezervu
 # do otevření a počká na doběhnutí deploye (#1277).
+# Na Linuxu (server, #1567) VHDX ani Task Scheduler nejsou: hlídá se volné místo
+# disku s datovým adresářem Dockeru (`docker info` DockerRootDir, `df`).
 #
 # Volání: z deploy skriptu po úspěšném nasazení, nebo týdně z Task Scheduleru
-# (`register-docker-cleanup-task.ps1`, sobota ráno — trh zavřený).
+# (`register-docker-cleanup-task.ps1`, sobota ráno — trh zavřený); na serveru
+# časovač systemd `gexlens-docker-cleanup.timer` (sobota 08:00, bootstrap.sh).
 [CmdletBinding()]
 param(
-    # Kolik nejnovějších rollback image (`pre-*`) na jméno ponechat
+    # Kolik nejnovějších image se značkou `pre-*` nebo `sha-*` na jméno ponechat
     [int]$KeepTags = 3,
     # Build cache starší než tolik hodin se maže (168 = 7 dní)
     [int]$CacheAgeHours = 168,
@@ -37,40 +41,43 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 . (Join-Path $PSScriptRoot '_docker.ps1')
-
-function Write-Step($text) { Write-Host "[$(Get-Date -Format 'HH:mm:ss')] $text" }
+. (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
 
 Assert-DockerReady
 
-# ── 1) Rollback tagy: nechat jen $KeepTags nejnovějších image na jméno ──
+# ── 1) Rollback a pin značky: nechat jen $KeepTags nejnovějších image na jméno ──
 # gex-python/gex-frontend = rollback tagy od #1139 (image z GHCR); gex-engine…
-# = starší lokální jména, ať se dočistí i pozůstatky
+# = starší lokální jména, ať se dočistí i pozůstatky. Lokální jméno (`gex-python:pre-*`,
+# deploy-engine-offhours.ps1) i jméno z registru (`ghcr.io/kechicz/gex-python:pre-*`,
+# ruční nasazení; do #1825 se hromadily po ~1,1 GB a VHDX narostl na 74 GB) a piny
+# `sha-*` (do #1567 se nemazaly, na PC ~10 GB). Image kontejneru, i zastaveného, zůstává.
 $services = @('gex-python', 'gex-frontend', 'gex-engine', 'gex-api', 'gex-news-engine')
-$removedTags = 0
-foreach ($svc in $services) {
-    # Lokální jméno (`gex-python:pre-*`, deploy-engine-offhours.ps1) i jméno
-    # z registru (`ghcr.io/kechicz/gex-python:pre-*`, ruční nasazení). Do #1825
-    # úklid znal jen první, druhé se hromadily po ~1,1 GB a VHDX narostl na 74 GB.
-    $rows = @(docker images --format '{{.CreatedAt}}|{{.Repository}}:{{.Tag}}|{{.ID}}' |
-        Where-Object { $_ -match "^[^|]*\|([^|]*/)?$([regex]::Escape($svc)):pre-" } |
-        Sort-Object -Descending)
-    # Počítají se image, ne tagy: engine, api a news-engine mívají na jednom
-    # image víc tagů (pre-1815-api = pre-1795-engine) a 3 tagy byly i 1 image
-    $keepIds = [System.Collections.Generic.List[string]]::new()
-    foreach ($row in $rows) {
-        $id = $row.Split('|')[2]
-        if ($keepIds.Count -lt $KeepTags -and -not $keepIds.Contains($id)) { $keepIds.Add($id) }
-    }
-    $old = @($rows | Where-Object { -not $keepIds.Contains($_.Split('|')[2]) } |
-        ForEach-Object { $_.Split('|')[1] })
-    foreach ($tag in $old) {
-        if ($WhatIf) { Write-Step "WhatIf: smazal bych $tag"; continue }
-        docker rmi $tag *> $null
-        if ($LASTEXITCODE -eq 0) { $removedTags++; Write-Step "Smazán rollback tag $tag" }
-        else { Write-Warning "Tag $tag se nepodařilo smazat (nejspíš ho používá kontejner) — nechávám." }
-    }
+# Bez seznamu image nebo image kontejnerů se značky nemažou; chyba jde do alertu (sekce 5)
+# a hlídka místa níž proběhne i tak
+$problems = @()
+$stale = @()
+$rows = @(docker images --format '{{.CreatedAt}}|{{.Repository}}:{{.Tag}}|{{.ID}}')
+$listed = $LASTEXITCODE -eq 0
+$containers = @(docker ps -aq)
+$listed = $listed -and $LASTEXITCODE -eq 0
+$usedIds = @()
+if ($listed -and $containers.Count -gt 0) {
+    $usedIds = @(docker inspect --format '{{.Image}}' @containers)
+    $listed = $LASTEXITCODE -eq 0
 }
-Write-Step "Rollback tagy: smazáno $removedTags, ponecháno ≤ $KeepTags image na jméno."
+if ($listed) {
+    $stale = @(Select-StaleImageTags -Rows $rows -Names $services -Keep $KeepTags -UsedIds $usedIds)
+} else {
+    $problems += 'značky image nešly vypsat (docker images, ps nebo inspect selhal), nic se nesmazalo'
+}
+$removedTags = 0
+foreach ($tag in $stale) {
+    if ($WhatIf) { Write-Step "WhatIf: smazal bych $tag"; continue }
+    docker rmi $tag *> $null
+    if ($LASTEXITCODE -eq 0) { $removedTags++; Write-Step "Smazána značka $tag" }
+    else { Write-Warning "Značku $tag se nepodařilo smazat — nechávám." }
+}
+Write-Step "Značky pre-* a sha-*: smazáno $removedTags, ponecháno ≤ $KeepTags image na jméno a image kontejnerů."
 
 # ── 2) Build cache starší než $CacheAgeHours ─────────────────────────────
 if ($WhatIf) {
@@ -97,27 +104,22 @@ if ($WhatIf) {
 # ── 4) Report: docker system df + VHDX + volné místo ────────────────────
 docker system df | ForEach-Object { Write-Host "  $_" }
 
-# VHDX Docker Desktopu: cesta z nastavení (dataFolder), jinak výchozí umístění
-$vhdx = $null
-$settingsPath = Join-Path $env:APPDATA 'Docker\settings-store.json'
-if (-not (Test-Path $settingsPath)) { $settingsPath = Join-Path $env:APPDATA 'Docker\settings.json' }
-if (Test-Path $settingsPath) {
-    try {
-        $dataFolder = (Get-Content $settingsPath -Raw | ConvertFrom-Json).dataFolder
-        if ($dataFolder) {
-            $vhdx = Get-ChildItem $dataFolder -Recurse -Filter 'docker_data.vhdx' -ErrorAction SilentlyContinue | Select-Object -First 1
-        }
-    } catch { }
-}
-if (-not $vhdx) {
-    $vhdx = @(
-        'D:\Programy\Docker\DockerDesktopWSL\disk\docker_data.vhdx',
-        (Join-Path $env:LOCALAPPDATA 'Docker\wsl\disk\docker_data.vhdx'),
-        (Join-Path $env:LOCALAPPDATA 'Docker\wsl\data\ext4.vhdx')
-    ) | Where-Object { Test-Path $_ } | Select-Object -First 1 | ForEach-Object { Get-Item $_ }
+# Linux (server, #1567): Docker Engine bez VHDX — volné místo disku s DockerRootDir
+if (-not $IsWindows) {
+    $root = "$(docker info --format '{{.DockerRootDir}}')".Trim()
+    $free = if ($LASTEXITCODE -eq 0 -and $root) { ConvertFrom-DfAvail @(df -B1 --output=avail $root) } else { $null }
+    if ($null -eq $free) {
+        $problems += "volné místo disku s daty Dockeru nejde změřit (DockerRootDir '$root', df)"
+    } else {
+        $freeGB = [math]::Round($free / 1GB, 1)
+        Write-Step "Data Dockeru $root`: volných $freeGB GB"
+        if ($freeGB -lt $MinFreeGB) { $problems += "na disku s $root zbývá $freeGB GB (práh $MinFreeGB GB)" }
+    }
 }
 
-$problems = @()
+# VHDX Docker Desktopu: cesta z jeho nastavení (CustomWslDistroDir), jinak výchozí umístění (#1567)
+$found = if ($IsWindows) { Find-DockerVhdx } else { $null }
+$vhdx = if ($found -and $found.Path) { Get-Item -LiteralPath $found.Path } else { $null }
 if ($vhdx) {
     $vhdxGB = [math]::Round($vhdx.Length / 1GB, 1)
     $drive = Get-PSDrive ($vhdx.FullName.Substring(0, 1))
@@ -140,8 +142,9 @@ if ($vhdx) {
             $problems += "VHDX Dockeru má $vhdxGB GB (práh $MaxVhdxGB GB) — zaregistruj jako správce scripts/register-compact-vhdx-task.ps1 (kompaktace pak běží sama), nebo spusť ručně scripts/compact-docker-vhdx.ps1"
         }
     }
-} else {
-    Write-Warning 'VHDX Dockeru nenalezen — hlídka místa přeskočena.'
+} elseif ($IsWindows) {
+    # Upozornění na chybějící disk posílá kompaktace (compact-docker-vhdx.ps1, Noční údržba, #1567)
+    Write-Warning "VHDX Dockeru nenalezen (hledáno: $($found.Candidates -join ', ')) — hlídka místa přeskočena."
 }
 
 # ── 5) Alert do zvonku aplikace při nedostatku místa ────────────────────

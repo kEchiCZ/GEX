@@ -1,0 +1,12 @@
+# Sobota 08:00 pražského času (trh zavřený od pátku 23:00 do neděle 24:00), jako úloha
+# PC; zmeškaný start se dožene po rebootu (Persistent).
+[Unit]
+Description=GEXLens úklid Dockeru — sobota 08:00 Europe/Prague
+
+[Timer]
+OnCalendar=Sat 08:00 Europe/Prague
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

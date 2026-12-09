@@ -1,11 +1,11 @@
-# Po–pá 23:30 místního času serveru (po settle 22:00 CET); zmeškaný start se
-# dožene po rebootu (Persistent) — stejná sémantika jako StartWhenAvailable
-# v Task Scheduleru.
+# Po–pá 23:30 pražského času (po settle 22:00 SEČ) bez ohledu na pásmo stroje (#1567);
+# zmeškaný start se dožene po rebootu (Persistent) — stejná sémantika jako
+# StartWhenAvailable v Task Scheduleru.
 [Unit]
-Description=GEXLens walk-forward — po–pá 23:30
+Description=GEXLens walk-forward — po–pá 23:30 Europe/Prague
 
 [Timer]
-OnCalendar=Mon..Fri 23:30
+OnCalendar=Mon..Fri 23:30 Europe/Prague
 Persistent=true
 RandomizedDelaySec=120
 

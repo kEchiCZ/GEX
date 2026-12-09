@@ -299,6 +299,101 @@ function Get-ComposeBuildNeeded {
     @($needed | Sort-Object Service)
 }
 
+# Datový disk Docker Desktopu (VHDX, #1567). Umístění drží nastavení Docker Desktopu
+# (Settings → Resources → Advanced → Disk image location = klíč CustomWslDistroDir
+# v %APPDATA%\Docker\settings-store.json), jinak výchozí %LOCALAPPDATA%\Docker\wsl; jiný klíč
+# než CustomWslDistroDir se nečte (do #1567 se hledal neexistující). Čistá funkce kvůli testům:
+# $SettingsJson = obsah souboru nastavení ($null = soubor chybí), vrací kandidáty v pořadí.
+# Nastavené umístění je jediný kandidát: starý disk ve výchozím umístění by kompaktace
+# zpracovala zbytečně. Poškozený JSON = jako bez nastavení.
+function Get-DockerVhdxCandidates {
+    param([AllowNull()][AllowEmptyString()][string]$SettingsJson, [Parameter(Mandatory)][string]$LocalAppData)
+    $custom = $null
+    if ($SettingsJson) {
+        try {
+            $prop = ($SettingsJson | ConvertFrom-Json -ErrorAction Stop).PSObject.Properties['CustomWslDistroDir']
+            if ($prop -and "$($prop.Value)".Trim()) { $custom = "$($prop.Value)".Trim().TrimEnd('\', '/') }
+        } catch { $custom = $null }
+    }
+    # Cesty Windows i při testu na Linuxu (Join-Path by tam vložil '/')
+    if ($custom) { return "$custom\disk\docker_data.vhdx" }
+    $base = $LocalAppData.TrimEnd('\', '/')
+    # ext4.vhdx = umístění starších verzí Docker Desktopu
+    "$base\Docker\wsl\disk\docker_data.vhdx", "$base\Docker\wsl\data\ext4.vhdx"
+}
+
+# VHDX Docker Desktopu tohoto stroje: Path = první existující kandidát ($null = žádný),
+# Candidates = prohledané cesty (do upozornění).
+function Find-DockerVhdx {
+    $json = $null
+    foreach ($name in 'settings-store.json', 'settings.json') {
+        $file = Join-Path $env:APPDATA "Docker\$name"
+        if (Test-Path -LiteralPath $file -PathType Leaf) { $json = Get-Content -LiteralPath $file -Raw; break }
+    }
+    $candidates = @(Get-DockerVhdxCandidates -SettingsJson $json -LocalAppData $env:LOCALAPPDATA)
+    [pscustomobject]@{
+        Path       = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        Candidates = $candidates
+    }
+}
+
+# Volné místo v bajtech z výstupu `df -B1 --output=avail <cesta>` (Linux, #1567): hlavička
+# a jedno číslo. Čistá funkce kvůli testům; nečitelný výstup = $null (úklid pak upozorní,
+# že místo nejde změřit).
+function ConvertFrom-DfAvail {
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Lines)
+    $last = @($Lines | ForEach-Object { "$_" -split "`r?`n" } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) |
+        Select-Object -Last 1
+    if ("$last" -match '^\d+$') { return [double]$last }
+    $null
+}
+
+# Značky image k úklidu (#1127, #1567): rollback `pre-*` z deploye i piny `sha-*`
+# (GEXLENS_IMAGE_TAG, ruční pull; do #1567 se hromadily po ~1,3 GB). Na jméno image zůstane
+# $Keep nejnovějších image (počítají se image, ne značky: jeden image mívá víc značek)
+# a image použitý kontejnerem, i zastaveným, se nemaže nikdy (Rozhodnuto 9. 12. v #1094, 3 A).
+# Revize zůstávají v GHCR, návrat přes pin si image stáhne. Čistá funkce kvůli testům:
+#   $Rows     `docker images --format '{{.CreatedAt}}|{{.Repository}}:{{.Tag}}|{{.ID}}'`
+#   $UsedIds  ID image kontejnerů (`docker inspect --format '{{.Image}}'`, i s předponou sha256:)
+# Vrací značky (`repozitář:tag`) ke smazání.
+function Select-StaleImageTags {
+    param(
+        [AllowEmptyCollection()][string[]]$Rows = @(),
+        [Parameter(Mandatory)][string[]]$Names,
+        [int]$Keep = 3,
+        [AllowEmptyCollection()][string[]]$UsedIds = @()
+    )
+    $short = { param($id) $s = "$id" -replace '^sha256:', ''; $s.Substring(0, [Math]::Min(12, $s.Length)) }
+    $used = @{}
+    foreach ($id in $UsedIds) { if ($id) { $used[(& $short $id)] = $true } }
+    foreach ($name in $Names) {
+        # Datum na začátku řádku: sestupné řazení řádků = nejnovější první
+        $rows = @($Rows | Where-Object { $_ -match "^[^|]*\|([^|]*/)?$([regex]::Escape($name)):(pre|sha)-[^|]*\|" } |
+            Sort-Object -Descending)
+        $keepIds = [System.Collections.Generic.List[string]]::new()
+        foreach ($row in $rows) {
+            $id = & $short $row.Split('|')[2]
+            if ($keepIds.Count -lt $Keep -and -not $keepIds.Contains($id)) { $keepIds.Add($id) }
+        }
+        foreach ($row in $rows) {
+            $id = & $short $row.Split('|')[2]
+            if (-not $keepIds.Contains($id) -and -not $used.ContainsKey($id)) { $row.Split('|')[1] }
+        }
+    }
+}
+
+# Parametry skriptu do příkazu akce úlohy Task Scheduleru (#1567): ` -Jméno 'hodnota'`
+# s apostrofy zdvojenými pro řetězec PowerShellu. Prázdné hodnoty se vynechají, takže
+# registrace bez parametru vytvoří stejnou akci jako dřív. Čistá funkce kvůli testům.
+function Format-TaskScriptArgs {
+    param([System.Collections.IDictionary]$Params = @{})
+    $parts = foreach ($key in @($Params.Keys | Sort-Object)) {
+        $value = "$($Params[$key])"
+        if ($value) { " -$key '$($value -replace "'", "''")'" }
+    }
+    -join @($parts)
+}
+
 # Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli
 # testům. Na stroji v prohlížení se sběr neočekává: text nemluví o sběru dat a souhrn
 # po restartu nenese stav enginu. Chyba čtení role jde do textu.

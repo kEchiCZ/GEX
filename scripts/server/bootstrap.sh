@@ -29,6 +29,8 @@
 #   - PowerShell 7 a uv (tarball s ověřeným sha256, stejné verze jako PC);
 #   - /srv/gexlens: git clone, data/ pro uid 10001 (#542), .env 600 a secrets/ 700 prázdné
 #     (hodnoty vkládá vlastník), data/local/instance.json s rolí prohlížení (epocha 0).
+#   - jednotky systemd ze scripts/systemd/ do /etc/systemd/system (#1567): zapne jen úklid Dockeru
+#     (sobota 08:00); walk-forward zapíná až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A).
 # Co nedělá: tajemství, `tailscale up` (přihlášení vlastníka), stack a IB Gateway (F6 #1803).
 #
 # Proměnné prostředí:
@@ -52,6 +54,7 @@ readonly DOCKER_PKGS=(docker-ce docker-ce-cli docker-ce-rootless-extras docker-b
 readonly STATE_DIR=/etc/gexlens
 readonly CLOSED_MARKER=$STATE_DIR/public-ssh-closed
 readonly PWSH_VERSION=7.6.9 UV_VERSION=0.11.26
+readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer) # jednotky zapnuté bootstrapem (#1567)
 
 CHANGES=0
 TODO=()
@@ -533,6 +536,29 @@ stage_repo() {
   fi
 }
 
+# Jednotky systemd z klonu (#1567, Rozhodnuto 9. 12. v #1094, 1 A): instalace jen při rozdílu,
+# cesta /srv/gexlens v jednotkách se nahradí GEX_ROOT. Zapíná jen UNITS_ENABLE; ostatní časovače
+# (walk-forward) jen nainstaluje, zapne je migrace F12 #1809 (2 A). Nic nevypíná.
+stage_units() {
+  local src unit content reload=0
+  for src in "$ROOT"/scripts/systemd/*.service "$ROOT"/scripts/systemd/*.timer; do
+    [[ -f $src ]] || continue
+    # Přes proměnnou, ne rourou: put_file v podshellu roury by nezapočítal změnu do CHANGES
+    content=$(sed "s#/srv/gexlens#$ROOT#g" "$src")
+    if put_file "/etc/systemd/system/${src##*/}" 644 root:root <<<"$content"; then
+      reload=1
+    fi
+  done
+  if ((reload)); then systemctl daemon-reload; fi
+  for unit in "${UNITS_ENABLE[@]}"; do
+    [[ -f /etc/systemd/system/$unit ]] || die "jednotka $unit chybí v $ROOT/scripts/systemd/"
+    if ! systemctl is-enabled --quiet "$unit" || ! systemctl is-active --quiet "$unit"; then
+      systemctl enable --now "$unit"
+      changed "systemctl enable --now $unit"
+    fi
+  done
+}
+
 # Po ověřeném Tailscale SSH z PC: dočasný klíč PC pryč a veřejné 22 zavřít (Rozhodnuto 19. 11., #1802).
 close_public_ssh() {
   ts_refresh
@@ -612,6 +638,7 @@ main() {
   stage_sshd
   stage_tools
   stage_repo
+  stage_units
   ((close_requested)) && close_public_ssh
   ((CLOSE_PUBLIC_SSH)) || todo "po ověření Tailscale SSH z PC: bootstrap --close-public-ssh (před vložením tajemství)"
   log "Hotovo: změn $CHANGES"

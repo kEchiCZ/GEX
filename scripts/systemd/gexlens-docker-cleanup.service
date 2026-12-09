@@ -1,0 +1,18 @@
+# Týdenní úklid Dockeru na Linux serveru (#1567) — náhrada úlohy „GEXLens docker úklid“
+# z Task Scheduleru PC (scripts/register-docker-cleanup-task.ps1). Instaluje a zapíná
+# scripts/server/bootstrap.sh (krok jednotek, Rozhodnuto 9. 12. v #1094, 1 A).
+# Maže jen staré značky pre-*/sha-*, build cache a osiřelé image, volumes nikdy; málo místa
+# (< 15 GB na disku s /var/lib/docker) = alert disk_low do zvonku a exit 2 (jednotka failed).
+# Log: journalctl -u gexlens-docker-cleanup
+[Unit]
+Description=GEXLens: úklid Dockeru a hlídka místa (#1127, #1567)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=gex
+WorkingDirectory=/srv/gexlens
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/pwsh -NoProfile -File /srv/gexlens/scripts/docker-cleanup.ps1
+TimeoutStartSec=1h
