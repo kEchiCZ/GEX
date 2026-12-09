@@ -273,6 +273,32 @@ function Get-BackupRepoState {
     return ''
 }
 
+# Služby s `build:`, jejichž image na stroji chybí (#1971): `docker compose run` nebo `up`
+# by je stáhl (služba s `image:`, build až po neúspěšném stažení), nebo rovnou sestavil
+# (bez `image:` dostane služba jméno `<projekt>-<služba>`, tak celý dev stack compose.dev.yml).
+# Na produkčním Docker daemonu se mimo pauzu Globexu nebuildí (AGENTS.md): restore.ps1
+# stažitelné image stáhne sám (pull nikdy nebuildí) a se zbytkem skončí dřív, než na něco
+# sáhne. Čistá funkce kvůli testům:
+#   $Config   výstup `docker compose config --format json` převedený ConvertFrom-Json
+#   $Present  image na stroji jako `repozitář:tag` nebo `repozitář@digest` (`docker image ls`)
+# Vrací objekty Service, Image, Pullable (má `image:`) seřazené podle služby.
+function Get-ComposeBuildNeeded {
+    param([Parameter(Mandatory)]$Config, [AllowEmptyCollection()][string[]]$Present = @())
+    # Odkaz bez tagu je `:latest`; dvojtečka před posledním lomítkem je port registru
+    $normalize = { param($ref) if ($ref -match '@' -or ($ref -split '/')[-1] -match ':') { $ref } else { "${ref}:latest" } }
+    $have = @{}
+    foreach ($ref in $Present) { if ($ref) { $have[(& $normalize $ref)] = $true } }
+    $needed = foreach ($svc in $Config.services.PSObject.Properties) {
+        if (-not $svc.Value.build) { continue }
+        $pullable = [bool]$svc.Value.image
+        $image = if ($pullable) { "$($svc.Value.image)" } else { "$($Config.name)-$($svc.Name)" }
+        if (-not $have.ContainsKey((& $normalize $image))) {
+            [pscustomobject]@{ Service = $svc.Name; Image = $image; Pullable = $pullable }
+        }
+    }
+    @($needed | Sort-Object Service)
+}
+
 # Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli
 # testům. Na stroji v prohlížení se sběr neočekává: text nemluví o sběru dat a souhrn
 # po restartu nenese stav enginu. Chyba čtení role jde do textu.

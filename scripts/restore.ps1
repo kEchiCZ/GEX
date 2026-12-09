@@ -14,6 +14,10 @@
 #   .\scripts\restore.ps1 -Source D:\Downloads\gexlens-zaloha-2026-11-25_2210-cd7f1d9.tar
 #   .\scripts\restore.ps1 -Source D:\obnova\snimek -Overwrite       # cíl s daty
 #   .\scripts\restore.ps1 -Source <zdroj> -ComposeFile compose.dev.yml   # dev stack (data-dev/, :8011)
+#
+# Obnova nikdy nebuildí (#1971): chybějící image s `image:` stáhne, a co by se muselo
+# sestavit (dev stack bez sestavených image, neúspěšné stažení), skončí ještě před
+# zastavením služeb chybou.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Source,
@@ -23,8 +27,41 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
+. (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
+
 $item = Get-Item -LiteralPath $Source   # neexistující zdroj = chyba hned
 $files = @($ComposeFile | ForEach-Object { '-f'; $_ })
+
+# Obnova nikdy nebuildí (#1971): `run api` i závěrečné `up -d` by službu s `build:` bez
+# image na stroji stáhly, a když stažení selže, sestavily; na produkčním daemonu se mimo
+# pauzu Globexu nebuildí. Chybějící image s `image:` (nový stroj, pin GEXLENS_IMAGE_TAG)
+# se proto stáhnou tady, bez fallbacku na build; co dál chybí, obnovu zastaví. Kontrola je
+# před startem postgresu i zastavením služeb: cíl i služby zůstanou beze změny.
+# Výstup `config` nese hodnoty .env včetně hesel, jen se parsuje a nikam nevypisuje.
+$config = & docker compose @files config --format json
+if ($LASTEXITCODE -ne 0) { throw "docker compose config selhal (kód $LASTEXITCODE)" }
+$config = ($config | Out-String) | ConvertFrom-Json
+function Get-ImagesToBuild {
+    $present = @(& docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Repository}}@{{.Digest}}' |
+        ForEach-Object { $_ -split ' ' })
+    if ($LASTEXITCODE -ne 0) { throw "docker image ls selhal (kód $LASTEXITCODE)" }
+    @(Get-ComposeBuildNeeded -Config $config -Present $present)
+}
+$toBuild = Get-ImagesToBuild
+$pull = @($toBuild | Where-Object Pullable | ForEach-Object Service)
+if ($pull.Count) {
+    Write-Host "Stahuji chybějící image ($($pull -join ', '))…" -ForegroundColor Cyan
+    # Neúspěšné stažení služby s build: compose ohlásí jen varováním, rozhoduje nová kontrola
+    & docker compose @files pull @pull
+    $toBuild = Get-ImagesToBuild
+}
+if ($toBuild.Count) {
+    $names = ($toBuild | ForEach-Object { "$($_.Service) ($($_.Image))" }) -join ', '
+    throw ("Obnova by sestavila image: $names. Na produkčním Docker daemonu se mimo pauzu Globexu " +
+        "nebuildí (AGENTS.md). Image z registru se stáhnout nepodařilo (síť, tag mimo registr); služby " +
+        "jen s build: (dev stack compose.dev.yml) sestav v pauze. Zálohu bez dev stacku ověří zkušební " +
+        "obnova ze snapshotu (ADMIN-MANUAL kap. 14, oddíl Noční záloha restic). Cíl ani služby se nezměnily.")
+}
 
 function Invoke-Compose {
     & docker compose @files @args

@@ -2800,8 +2800,17 @@ zastaví služby a připojí zdroj do kontejneru:
 |---|---|
 | PC (Docker Desktop) | `.\scripts\restore.ps1 -Source <balíček.tar nebo adresář> [-Overwrite]` |
 | Server (Linux) | `scripts/restore.sh <balíček.tar nebo adresář> [--overwrite]` (`COMPOSE_FILE`, výchozí `compose.yml:compose.server.yml`) |
-| Dev stack na PC | `.\scripts\restore.ps1 -Source … -ComposeFile compose.dev.yml` (`data-dev/`, API :8011) |
+| Dev stack na PC | `.\scripts\restore.ps1 -Source … -ComposeFile compose.dev.yml` (`data-dev/`, API :8011); jen se sestavenými image dev stacku (`gexdev-api`, `gexdev-frontend`, build v pauze Globexu), jinak skončí kontrolou buildu níž. Ověření zálohy bez dev stacku: zkušební obnova ze snapshotu (Noční záloha restic) |
 | Přímo | `docker compose run --rm --no-deps -T -v <zdroj>:/restore/x:ro api python -m gexlens_api.restore /restore/x [--overwrite] [--swap-db]`; bez `--swap-db` musí engine, news-engine a api stát |
+
+**Obnova nikdy nebuildí (#1971).** Obal nejdřív z `docker compose config` a image na stroji
+zjistí, které služby s `build:` nemají image na stroji. `run api` i závěrečné `up -d` by je
+stáhly, a když stažení selže, sestavily. Na produkčním daemonu se mimo pauzu Globexu nebuildí,
+proto obal image s `image:` (nový stroj, pin `GEXLENS_IMAGE_TAG`) stáhne sám přes
+`docker compose pull <služby>`, který nikdy nebuildí. Co chybí i potom (stažení selhalo, služba
+bez `image:` jako celý dev stack `compose.dev.yml` s jménem `<projekt>-<služba>`), obnovu zastaví
+chybou se jmény služeb dřív, než nastartuje postgres nebo zastaví služby: cíl i služby zůstanou
+beze změny. Dev image se sestavují v pauze.
 
 Obal zastaví běžící zapisující služby (engine, news-engine, api; postgres a IB Gateway běží
 dál), spustí obnovu přes `docker compose run --rm` se zdrojem jen pro čtení, po úspěchu
@@ -2970,6 +2979,25 @@ s heslem záloha odmítne (tabulka výš).
 (`--path`: nejnovější snapshot repa může být pojistný dump `pred-obnovou` s cestou `/<db>.dump`; v kontejneru
 `ops` s `compose.backup-repo.yml` a připojeným cílovým adresářem) dá rozložení balíčku F2:
 meta nahoře a `data/` pod ním. To je vstup `restore.ps1 -Source <adresář>` (výš).
+
+**Zkušební obnova ze snapshotu** (ověřeno 9. 12. 2026 v #1804, bez dev stacku a bez zásahu do
+produkce, mimo RTH kvůli paměti VM Dockeru). Kroky 1, 3 a 4 běží v image běžícího API
+(`$img = docker inspect -f '{{.Image}}' gex-api-1`), krok 2 v `postgres:16` souběžně s krokem 3.
+Každý kontejner s `--cpus 1` a `--memory` 0,25–0,75 GiB (9. 12.: 768m restic i obnova, 640m PG):
+1. `restic --no-lock --no-cache restore --insecure-no-password latest:/snapshot --path /snapshot --target /out`
+   s repem jen pro čtení (`--mount type=bind,src=<repo>,dst=/repo,readonly`, `-e RESTIC_REPOSITORY=/repo`,
+   `--network none`) do adresáře mimo `data/`, např. `D:\Downloads\…`. Díky `--no-lock` test do repa
+   nezapíše ani zámek. 9. 12.: 21 248 souborů a adresářů (11,1 GiB) za 15 min.
+2. Zkušební `postgres:16` v síti z `docker network create --internal <síť>`, pod jiným jménem než
+   `postgres` a s jednorázovým heslem: k produkční DB z ní nevede cesta.
+3. `python -m gexlens_api.restore /restore/zdroj` v téže síti: `GEXLENS_DATABASE_URL` na zkušební PG,
+   `GEXLENS_DATA_DIR` na prázdný adresář, zdroj jen pro čtení. 9. 12.: ověření 428 s, `pg_restore`
+   81 s, `data/` 1 038 s (16 910 souborů). Seznam chybějících tajemství je tu očekávaný.
+4. Počty řádků: `count(*)` všech tabulek obnovené DB proti řádkům COPY přímo z dumpu
+   (`pg_restore -f - --data-only <dump>` a součet řádků mezi `COPY` a `\.`). 9. 12.: shoda
+   54 z 54 tabulek, 6 450 752 řádků.
+5. Úklid: zkušební PG `docker rm -fv <jméno>`, `-v` smaže i její anonymní volume (`postgres:16`
+   má `VOLUME`, bez `-v` zůstane ve VHDX), pak síť a oba adresáře.
 
 Úloha `GEXLens backup-postgres` (#1566, 23:50) běží dál souběžně; odregistruje se až se
 souhlasem vlastníka po ověření nočních záloh (#1804).

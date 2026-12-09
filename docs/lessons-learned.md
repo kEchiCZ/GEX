@@ -16,6 +16,21 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-09 — příkaz obnovy z manuálu by na produkčním daemonu buildil (#1971).**
+  - **Symptom:** ADMIN-MANUAL kap. 14 dával pro dev stack `restore.ps1 -ComposeFile compose.dev.yml`.
+    Služby `compose.dev.yml` mají jen `build:` a image `gexdev-*` na PC nebyly, takže `docker compose
+    run api` i závěrečné `up -d` by mimo pauzu Globexu sestavily image na produkčním daemonu.
+    Odhalila to příprava testu obnovy F7a 9. 12. (#1804), ne běh.
+  - **Vzorec:** compose službu s `build:` bez image na stroji při `run` i `up` sestaví: bez
+    `image:` hned, s `image:` po neúspěšném stažení. Skript, který compose volá, tak dědí pravidlo
+    „mimo pauzu se nebuildí“, i když sám nebuildí.
+  - **Prevence:** `restore.ps1` před zastavením služeb volá `Get-ComposeBuildNeeded`
+    (`scripts/lib/DockerHost.ps1`, test v `test_docker_host_lib.py`), image s `image:` stáhne
+    (`docker compose pull` nebuildí) a se zbytkem skončí. Ověření zálohy bez dev stacku popisuje kap. 14 „Zkušební obnova ze snapshotu“.
+    Vedlejší past: PowerShell bere české uvozovky „“ v řetězci ve dvojitých uvozovkách jako
+    uvozovky a skript neprojde parserem. V hláškách skriptů je nepoužívej a před commitem skript
+    zkontroluj parserem bez spuštění:
+    `[System.Management.Automation.Language.Parser]::ParseFile($cesta, [ref]$null, [ref]$chyby)`.
 - **2026-12-08 — Git Bash přepisuje argument začínající `/` na cestu Windows (#1858).**
   - **Symptom:** `python scripts/prod.py api /instance` dostal cestu `C:/Program Files/Git/instance`.
     Stejně `cmd //c mklink /J .venv …` z handoff promptu skončil „Invalid switch - ".venv"“,
