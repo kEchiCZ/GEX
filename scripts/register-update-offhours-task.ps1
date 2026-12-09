@@ -11,10 +11,14 @@
 # SPUSTIT JEDNOU JAKO SPRÁVCE:  pwsh -File scripts/register-update-offhours-task.ps1
 # Odregistrace: Unregister-ScheduledTask -TaskName 'GEXLens update-offhours' -Confirm:$false
 # Ruční spuštění (bez UAC): Start-ScheduledTask -TaskName 'GEXLens update-offhours'
+# Cíl zálohy PG před aktualizací Docker Desktopu jinde než výchozí D:\Programy\GEX\zalohy-pg
+# (jiný PC, #1567):  ... register-update-offhours-task.ps1 -BackupTarget 'E:\Zalohy\pg'
 [CmdletBinding()]
 param(
     [string]$TaskName = 'GEXLens update-offhours',
-    [string]$At = '23:10'
+    [string]$At = '23:10',
+    # Úplná cesta; prázdné = výchozí -BackupTarget skriptu
+    [string]$BackupTarget = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\LocalTrigger.ps1')
@@ -27,12 +31,15 @@ $script = Join-Path $repo 'scripts\update-wsl-docker-offhours.ps1'
 if (-not (Test-Path $script)) { throw "Nenalezen $script" }
 # Log mimo repo: D:\Documents chrání Řízený přístup ke složkám (lessons-learned 2026-09-10)
 $log = Join-Path (Get-OpsLogDir) 'update-offhours.log'
+# Úloha běží s pracovní složkou repa: relativní cesta by mířila do repa (#1567)
+if ($BackupTarget -and -not [IO.Path]::IsPathFullyQualified($BackupTarget)) { throw "-BackupTarget musí být úplná cesta: $BackupTarget" }
+$scriptArgs = Format-TaskScriptArgs @{ BackupTarget = $BackupTarget }
 
 # Plná cesta pwsh přes App Execution Alias — přežije aktualizaci verze (lessons-learned 2026-09-24)
 $pwsh = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe'
 if (-not (Test-Path $pwsh)) { $pwsh = (Get-Command pwsh).Source }
 # conhost --headless: bez okna konzole na ploše
-$argument = "--headless `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -Command `"& '$script' *>> '$log'`""
+$argument = "--headless `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -Command `"& '$script'$scriptArgs *>> '$log'`""
 $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\conhost.exe') -Argument $argument -WorkingDirectory $repo
 # Místní čas, ne UTC (#1277/#1278)
 $trigger = New-LocalWeeklyTrigger -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday -At $At
@@ -45,5 +52,5 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Description 'GEXLens: aktualizace WSL a Docker Desktopu jen v pauze Globexu, Docker Desktop jen po záloze PG (#1552)' -Force | Out-Null
 $task = Get-ScheduledTask -TaskName $TaskName
-Write-Host "Registrováno: '$TaskName' — $($task.State); denně $At místního času; log $log"
+Write-Host "Registrováno: '$TaskName' — $($task.State); denně $At místního času; log $log$(if ($BackupTarget) { "; záloha PG do $BackupTarget" })"
 Write-Host "Zkouška nanečisto: pwsh -File `"$script`" -DryRun"

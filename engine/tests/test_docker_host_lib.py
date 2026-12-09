@@ -513,3 +513,111 @@ def test_restore_kontroluje_build_pred_prvnim_zasahem() -> None:
     refuse = script.index("Obnova by sestavila image")
     assert check < refuse < script.index("Invoke-Compose up -d --wait postgres")
     assert refuse < script.index("Invoke-Compose stop @running")
+
+
+def _vhdx_candidates(settings: str | None) -> list[str]:
+    """`Get-DockerVhdxCandidates` nad obsahem settings-store.json (#1567)."""
+    arg = "$null" if settings is None else f"@'\n{settings}\n'@"
+    local = _LOCAL + "\\"  # koncové lomítko se ořízne
+    result = _pwsh(
+        f"@{{ r = @(Get-DockerVhdxCandidates -SettingsJson {arg} -LocalAppData '{local}') }}"
+    )
+    return list(result["r"])
+
+
+_LOCAL = r"C:\Users\u\AppData\Local"
+
+
+def test_vhdx_z_nastaveni_docker_desktopu() -> None:
+    # Disk image location = CustomWslDistroDir (tak je nastavený PC, 9. 12. 2026); výchozí
+    # umístění se pak neprohledává (starý disk by kompaktace zpracovala zbytečně)
+    custom = json.dumps({"AutoStart": True, "CustomWslDistroDir": r"E:\Docker\WSL" + "\\"})
+    assert _vhdx_candidates(custom) == [r"E:\Docker\WSL\disk\docker_data.vhdx"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        None,  # soubor nastavení chybí
+        json.dumps({"AutoStart": True}),  # klíč chybí (výchozí umístění)
+        json.dumps({"CustomWslDistroDir": "  "}),
+        json.dumps({"dataFolder": r"D:\Jinde"}),  # klíč, který settings-store.json nemá
+        "{poškozený",
+    ],
+)
+def test_vhdx_bez_nastaveni_ve_vychozim_umisteni(settings: str | None) -> None:
+    assert _vhdx_candidates(settings) == [
+        _LOCAL + r"\Docker\wsl\disk\docker_data.vhdx",
+        _LOCAL + r"\Docker\wsl\data\ext4.vhdx",
+    ]
+
+
+def test_skripty_nemaji_cestu_vhdx_tohoto_pc() -> None:
+    for name in ("compact-docker-vhdx.ps1", "docker-cleanup.ps1"):
+        text = (REPO / "scripts" / name).read_text(encoding="utf-8-sig")
+        assert "DockerDesktopWSL" not in text, name
+        assert "dataFolder" not in text, name
+        assert "Find-DockerVhdx" in text, name
+
+
+def test_volne_misto_z_df() -> None:
+    result = _pwsh(
+        "@{ ok = ConvertFrom-DfAvail @('    Avail', '185758392320', '');"
+        " text = ConvertFrom-DfAvail \"Avail`n42`n\";"
+        " bad = ConvertFrom-DfAvail @('df: /var/lib/docker: No such file or directory');"
+        " empty = ConvertFrom-DfAvail @() }"
+    )
+    assert result == {"ok": 185758392320, "text": 42, "bad": None, "empty": None}
+
+
+_ROWS = [
+    # CreatedAt|repozitář:tag|ID jako `docker images --format` (#1567)
+    f"2026-12-09 12:01:40 +0100 CET|{_GHCR}:latest|e00b00cd8cfc",
+    "2026-12-03 13:31:56 +0100 CET|gex-python:pre-600|f17e2729a557",
+    f"2026-11-29 02:48:06 +0100 CET|{_GHCR}:pre-1919-engine|03302a50e054",
+    f"2026-11-29 02:48:06 +0100 CET|{_GHCR}:sha-feee11a|03302a50e054",
+    f"2026-11-25 23:36:02 +0100 CET|{_GHCR}:sha-c0b7c32|53a931e09ac4",
+    f"2026-11-25 09:49:02 +0100 CET|{_GHCR}:pre-1784-engine|138bde794e94",
+    f"2026-11-24 08:59:04 +0100 CET|{_GHCR}:sha-b09ec72|764d29cc5ef1",
+    f"2026-11-19 00:24:34 +0100 CET|{_GHCR}:sha-9535297|4cfe0ab66465",
+    "2026-11-29 02:44:33 +0100 CET|ghcr.io/kechicz/gex-frontend:sha-e47270c|2a367e39b6db",
+    "2026-10-02 14:10:25 +0200 CEST|fafin-api:latest|3a9326f03f50",
+]
+
+
+def _stale(rows: list[str], used: list[str], keep: int = 3) -> list[str]:
+    quoted = ", ".join(f"'{r}'" for r in rows)
+    used_q = ", ".join(f"'{u}'" for u in used)
+    result = _pwsh(
+        f"@{{ r = @(Select-StaleImageTags -Rows @({quoted}) -Names @('gex-python', 'gex-frontend')"
+        f" -Keep {keep} -UsedIds @({used_q})) }}"
+    )
+    return sorted(result["r"])
+
+
+def test_uklid_znacek_pre_i_sha_tri_nejnovejsi_image() -> None:
+    # 3 A (Rozhodnuto 9. 12.): pre-* i sha-* dohromady, počítají se image (pre-1919-engine
+    # a sha-feee11a jsou jeden image); latest a cizí image se nikdy nevybírají
+    assert _stale(_ROWS, []) == [
+        f"{_GHCR}:pre-1784-engine",
+        f"{_GHCR}:sha-9535297",
+        f"{_GHCR}:sha-b09ec72",
+    ]
+
+
+def test_uklid_nesmaze_image_kontejneru() -> None:
+    # Pin na starší revizi: kontejner (i zastavený) z ní běží → značka zůstane
+    used = ["sha256:764d29cc5ef1d7bb94024e8c0def0c5f0e534daf0fb6735a53438c9ad0f8bb8f"]
+    assert _stale(_ROWS, used) == [f"{_GHCR}:pre-1784-engine", f"{_GHCR}:sha-9535297"]
+    assert _stale(_ROWS, [], keep=10) == []
+    assert _stale([], []) == []
+
+
+def test_parametry_ulohy_do_prikazu() -> None:
+    result = _pwsh(
+        "@{ empty = Format-TaskScriptArgs @{ BackupTarget = '' };"
+        " none = Format-TaskScriptArgs;"
+        r""" target = Format-TaskScriptArgs @{ BackupTarget = "E:\Zálohy PG\it's" } }"""
+    )
+    target = r" -BackupTarget 'E:\Zálohy PG\it''s'"
+    assert result == {"empty": "", "none": "", "target": target}

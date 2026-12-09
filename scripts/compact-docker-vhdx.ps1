@@ -1,4 +1,5 @@
-# Zkomprimuje VHDX Docker Desktopu (D:\Programy\Docker\DockerDesktopWSL\disk\docker_data.vhdx).
+# Zkomprimuje VHDX Docker Desktopu (cesta z jeho nastavení Disk image location, jinak
+# výchozí %LOCALAPPDATA%\Docker\wsl, Find-DockerVhdx v lib\DockerHost.ps1, #1567).
 # VHDX po smazání dat uvnitř VM sám nezmenší — místo se vrátí až kompakcí.
 # SPUSTIT JAKO SPRÁVCE (diskpart to vyžaduje). Docker Desktop se na 2–5 min zastaví.
 #
@@ -18,8 +19,9 @@
 # takže se na ně čeká, ne přeruší — deploy si kompaktaci stejně spouští sám na konci.
 [CmdletBinding()]
 param(
-    # Cesta k datovému disku Docker Desktopu (Settings → Resources → Disk image location)
-    [string]$Vhdx = 'D:\Programy\Docker\DockerDesktopWSL\disk\docker_data.vhdx',
+    # Ruční přepis cesty k datovému disku Docker Desktopu; bez něj se čte z nastavení
+    # Docker Desktopu (Settings → Resources → Advanced → Disk image location, #1567)
+    [string]$Vhdx = '',
     # Kompaktovat jen při překročení prahů (automatický režim)
     [switch]$IfNeeded,
     [double]$MinVhdxGB = 40,
@@ -39,9 +41,19 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\OpsAlert.ps1')
 . (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
 
-$vhdx = $Vhdx
-if (-not (Test-Path $vhdx)) { throw "VHDX nenalezen: $vhdx" }
-$before = (Get-Item $vhdx).Length / 1GB
+$searched = if ($Vhdx) { @($Vhdx) } else { @((Find-DockerVhdx).Candidates) }
+$vhdx = $searched | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $vhdx) {
+    # Bez disku by kompaktace tiše nikdy neproběhla a VHDX rostl (12. 9. 2026 plný disk
+    # shodil Docker, #1567) — upozornění, ne jen výjimka v logu
+    $problem = "Kompaktace VHDX: disk Docker Desktopu nenalezen (hledáno: $($searched -join ', ')). " +
+        'Zkontroluj Docker Desktop Settings → Resources → Advanced → Disk image location.'
+    if ($DryRun) { Write-Step "DryRun: $problem"; exit 1 }
+    Send-OpsAlert $problem -Topic 'maintenance'
+    exit 1
+}
+Write-Step "VHDX: $vhdx"
+$before = (Get-Item -LiteralPath $vhdx).Length / 1GB
 
 # ── Brána prahů: co uvnitř VHDX Docker skutečně používá vs. velikost souboru ──
 if ($IfNeeded) {

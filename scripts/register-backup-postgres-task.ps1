@@ -11,10 +11,14 @@
 #   pwsh -File scripts/register-backup-postgres-task.ps1
 # Odregistrace: Unregister-ScheduledTask -TaskName 'GEXLens backup-postgres' -Confirm:$false
 # Ruční spuštění: Start-ScheduledTask -TaskName 'GEXLens backup-postgres'
+# Cíl dumpů jinde než výchozí D:\Programy\GEX\zalohy-pg (jiný PC, #1567):
+#   pwsh -File scripts/register-backup-postgres-task.ps1 -Target 'E:\Zalohy\pg'
 [CmdletBinding()]
 param(
     [string]$TaskName = 'GEXLens backup-postgres',
-    [string]$At = '23:50'
+    [string]$At = '23:50',
+    # Úplná cesta; prázdné = výchozí -Target skriptu
+    [string]$Target = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\LocalTrigger.ps1')
@@ -24,12 +28,15 @@ $script = Join-Path $repo 'scripts\backup-postgres-nightly.ps1'
 if (-not (Test-Path $script)) { throw "Nenalezen $script" }
 # Log mimo repo: D:\Documents chrání Řízený přístup ke složkám (lessons-learned 2026-09-10, #1638)
 $log = Join-Path (Get-OpsLogDir) 'backup-postgres.log'
+# Úloha běží s pracovní složkou repa: relativní cesta by mířila do repa (#1567)
+if ($Target -and -not [IO.Path]::IsPathFullyQualified($Target)) { throw "-Target musí být úplná cesta: $Target" }
+$scriptArgs = Format-TaskScriptArgs @{ Target = $Target }
 
 # Plná cesta pwsh přes App Execution Alias — přežije aktualizaci verze (lessons-learned 2026-09-24)
 $pwsh = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe'
 if (-not (Test-Path $pwsh)) { $pwsh = (Get-Command pwsh).Source }
 # conhost --headless: bez okna konzole na ploše
-$argument = "--headless `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -Command `"& '$script' *>> '$log'`""
+$argument = "--headless `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -Command `"& '$script'$scriptArgs *>> '$log'`""
 $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\conhost.exe') -Argument $argument -WorkingDirectory $repo
 # Místní čas, ne UTC (#1277/#1278)
 $trigger = New-LocalWeeklyTrigger -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday -At $At
@@ -41,5 +48,5 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Description 'GEXLens: noční záloha PostgreSQL s kontrolou celým čtením pg_restore a rotací 14 dumpů (#1566)' -Force | Out-Null
 $task = Get-ScheduledTask -TaskName $TaskName
-Write-Host "Registrováno: '$TaskName' — $($task.State); denně $At místního času; log $log"
+Write-Host "Registrováno: '$TaskName' — $($task.State); denně $At místního času; log $log$(if ($Target) { "; dumpy do $Target" })"
 Write-Host "Zkouška: Start-ScheduledTask -TaskName '$TaskName'; pak Get-Content '$log' -Tail 5"
