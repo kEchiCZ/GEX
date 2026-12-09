@@ -1,8 +1,7 @@
 # Noční walk-forward na Linux serveru (#1094) — náhrada Task Scheduleru
-# (scripts/register-walkforward-task.ps1). Instalace:
-#   sudo cp scripts/systemd/gexlens-walkforward.{service,timer} /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now gexlens-walkforward.timer
-# Cesta /srv/gexlens a uživatel gex odpovídají postupu v #1094; jinak upravit.
+# (scripts/register-walkforward-task.ps1). Jednotku instaluje scripts/server/bootstrap.sh
+# (krok jednotek, #1567, cesta /srv/gexlens se nahradí GEX_ROOT); časovač zapíná až migrace
+# F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A): sudo systemctl enable --now gexlens-walkforward.timer
 [Unit]
 Description=GEXLens: noční walk-forward parametrů setupů (#794, ADR-0034) — jen report, nic nezapisuje
 After=docker.service
@@ -12,6 +11,9 @@ Requires=docker.service
 Type=oneshot
 User=gex
 WorkingDirectory=/srv/gexlens
+# uv a pwsh instaluje bootstrap do /usr/local/bin a /usr/bin (ne ~/.local/bin); PATH výslovně,
+# ať nezávisí na výchozím prostředí systemd (#1567)
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 # Skript sám ověří zavřený trh (#1568), roli stroje (jen aktivní, #1857) a běžící
 # gex-postgres-1, jinak tiše skončí (exit 0). Trh a roli čte Python z .venv repa:
 # před zapnutím timeru `uv sync --all-packages` v /srv/gexlens (bez .venv role chybí,

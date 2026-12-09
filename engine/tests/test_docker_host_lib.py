@@ -563,7 +563,7 @@ def test_skripty_nemaji_cestu_vhdx_tohoto_pc() -> None:
 def test_volne_misto_z_df() -> None:
     result = _pwsh(
         "@{ ok = ConvertFrom-DfAvail @('    Avail', '185758392320', '');"
-        " text = ConvertFrom-DfAvail \"Avail`n42`n\";"
+        ' text = ConvertFrom-DfAvail "Avail`n42`n";'
         " bad = ConvertFrom-DfAvail @('df: /var/lib/docker: No such file or directory');"
         " empty = ConvertFrom-DfAvail @() }"
     )
