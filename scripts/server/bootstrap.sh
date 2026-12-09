@@ -540,10 +540,12 @@ stage_repo() {
 # cesta /srv/gexlens v jednotkách se nahradí GEX_ROOT. Zapíná jen UNITS_ENABLE; ostatní časovače
 # (walk-forward) jen nainstaluje, zapne je migrace F12 #1809 (2 A). Nic nevypíná.
 stage_units() {
-  local src unit reload=0
+  local src unit content reload=0
   for src in "$ROOT"/scripts/systemd/*.service "$ROOT"/scripts/systemd/*.timer; do
     [[ -f $src ]] || continue
-    if sed "s#/srv/gexlens#$ROOT#g" "$src" | put_file "/etc/systemd/system/${src##*/}" 644 root:root; then
+    # Přes proměnnou, ne rourou: put_file v podshellu roury by nezapočítal změnu do CHANGES
+    content=$(sed "s#/srv/gexlens#$ROOT#g" "$src")
+    if put_file "/etc/systemd/system/${src##*/}" 644 root:root <<<"$content"; then
       reload=1
     fi
   done

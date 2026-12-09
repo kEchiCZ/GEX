@@ -26,7 +26,7 @@
 # časovač systemd `gexlens-docker-cleanup.timer` (sobota 08:00, bootstrap.sh).
 [CmdletBinding()]
 param(
-    # Kolik nejnovějších rollback image (`pre-*`) na jméno ponechat
+    # Kolik nejnovějších image se značkou `pre-*` nebo `sha-*` na jméno ponechat
     [int]$KeepTags = 3,
     # Build cache starší než tolik hodin se maže (168 = 7 dní)
     [int]$CacheAgeHours = 168,
@@ -52,17 +52,26 @@ Assert-DockerReady
 # ruční nasazení; do #1825 se hromadily po ~1,1 GB a VHDX narostl na 74 GB) a piny
 # `sha-*` (do #1567 se nemazaly, na PC ~10 GB). Image kontejneru, i zastaveného, zůstává.
 $services = @('gex-python', 'gex-frontend', 'gex-engine', 'gex-api', 'gex-news-engine')
+# Bez seznamu image nebo image kontejnerů se značky nemažou; chyba jde do alertu (sekce 5)
+# a hlídka místa níž proběhne i tak
+$problems = @()
+$stale = @()
 $rows = @(docker images --format '{{.CreatedAt}}|{{.Repository}}:{{.Tag}}|{{.ID}}')
-if ($LASTEXITCODE -ne 0) { throw "docker images skončil kódem $LASTEXITCODE — úklid značek nejde rozhodnout." }
+$listed = $LASTEXITCODE -eq 0
 $containers = @(docker ps -aq)
-if ($LASTEXITCODE -ne 0) { throw "docker ps skončil kódem $LASTEXITCODE — bez seznamu kontejnerů se značky nemažou." }
+$listed = $listed -and $LASTEXITCODE -eq 0
 $usedIds = @()
-if ($containers.Count -gt 0) {
+if ($listed -and $containers.Count -gt 0) {
     $usedIds = @(docker inspect --format '{{.Image}}' @containers)
-    if ($LASTEXITCODE -ne 0) { throw "docker inspect skončil kódem $LASTEXITCODE — bez image kontejnerů se značky nemažou." }
+    $listed = $LASTEXITCODE -eq 0
+}
+if ($listed) {
+    $stale = @(Select-StaleImageTags -Rows $rows -Names $services -Keep $KeepTags -UsedIds $usedIds)
+} else {
+    $problems += 'značky image nešly vypsat (docker images, ps nebo inspect selhal), nic se nesmazalo'
 }
 $removedTags = 0
-foreach ($tag in @(Select-StaleImageTags -Rows $rows -Names $services -Keep $KeepTags -UsedIds $usedIds)) {
+foreach ($tag in $stale) {
     if ($WhatIf) { Write-Step "WhatIf: smazal bych $tag"; continue }
     docker rmi $tag *> $null
     if ($LASTEXITCODE -eq 0) { $removedTags++; Write-Step "Smazána značka $tag" }
@@ -95,7 +104,6 @@ if ($WhatIf) {
 # ── 4) Report: docker system df + VHDX + volné místo ────────────────────
 docker system df | ForEach-Object { Write-Host "  $_" }
 
-$problems = @()
 # Linux (server, #1567): Docker Engine bez VHDX — volné místo disku s DockerRootDir
 if (-not $IsWindows) {
     $root = "$(docker info --format '{{.DockerRootDir}}')".Trim()
@@ -135,8 +143,8 @@ if ($vhdx) {
         }
     }
 } elseif ($IsWindows) {
-    # Bez disku by hlídka mlčela a kompaktace nikdy neproběhla (#1567)
-    $problems += "VHDX Docker Desktopu nenalezen (hledáno: $($found.Candidates -join ', ')), volné místo nejde změřit — zkontroluj Settings → Resources → Advanced → Disk image location"
+    # Upozornění na chybějící disk posílá kompaktace (compact-docker-vhdx.ps1, Noční údržba, #1567)
+    Write-Warning "VHDX Dockeru nenalezen (hledáno: $($found.Candidates -join ', ')) — hlídka místa přeskočena."
 }
 
 # ── 5) Alert do zvonku aplikace při nedostatku místa ────────────────────

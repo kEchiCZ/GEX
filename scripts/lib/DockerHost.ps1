@@ -301,8 +301,8 @@ function Get-ComposeBuildNeeded {
 
 # Datový disk Docker Desktopu (VHDX, #1567). Umístění drží nastavení Docker Desktopu
 # (Settings → Resources → Advanced → Disk image location = klíč CustomWslDistroDir
-# v %APPDATA%\Docker\settings-store.json), jinak výchozí %LOCALAPPDATA%\Docker\wsl. Klíč
-# dataFolder, který do #1567 četl docker-cleanup.ps1, soubor nemá. Čistá funkce kvůli testům:
+# v %APPDATA%\Docker\settings-store.json), jinak výchozí %LOCALAPPDATA%\Docker\wsl; jiný klíč
+# než CustomWslDistroDir se nečte (do #1567 se hledal neexistující). Čistá funkce kvůli testům:
 # $SettingsJson = obsah souboru nastavení ($null = soubor chybí), vrací kandidáty v pořadí.
 # Nastavené umístění je jediný kandidát: starý disk ve výchozím umístění by kompaktace
 # zpracovala zbytečně. Poškozený JSON = jako bez nastavení.

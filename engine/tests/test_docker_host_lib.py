@@ -560,6 +560,15 @@ def test_skripty_nemaji_cestu_vhdx_tohoto_pc() -> None:
         assert "Find-DockerVhdx" in text, name
 
 
+def test_kompaktace_bez_vhdx_upozorni_pred_zastavenim_dockeru() -> None:
+    # AC 2 (#1567): chybějící disk = upozornění Noční údržba a exit 1 dřív, než se na disk sáhne
+    script = (REPO / "scripts" / "compact-docker-vhdx.ps1").read_text(encoding="utf-8-sig")
+    find = script.index("Find-DockerVhdx")
+    alert = script.index("Send-OpsAlert $problem -Topic 'maintenance'")
+    assert find < alert < script.index("$before = (Get-Item -LiteralPath $vhdx)")
+    assert alert < script.index("Stop-DockerDesktop")
+
+
 def test_volne_misto_z_df() -> None:
     result = _pwsh(
         "@{ ok = ConvertFrom-DfAvail @('    Avail', '185758392320', '');"
@@ -581,7 +590,7 @@ _ROWS = [
     f"2026-11-24 08:59:04 +0100 CET|{_GHCR}:sha-b09ec72|764d29cc5ef1",
     f"2026-11-19 00:24:34 +0100 CET|{_GHCR}:sha-9535297|4cfe0ab66465",
     "2026-11-29 02:44:33 +0100 CET|ghcr.io/kechicz/gex-frontend:sha-e47270c|2a367e39b6db",
-    "2026-10-02 14:10:25 +0200 CEST|fafin-api:latest|3a9326f03f50",
+    "2026-10-02 14:10:25 +0200 CEST|jina-aplikace:latest|3a9326f03f50",
 ]
 
 

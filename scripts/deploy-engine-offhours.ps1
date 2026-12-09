@@ -185,7 +185,7 @@ if ($healthy) {
     # nedostatek místa hlásí skript sám alertem do zvonku.
     try {
         & (Join-Path $PSScriptRoot 'docker-cleanup.ps1') -KeepTags 3 -CacheAgeHours 168
-        if ($LASTEXITCODE -eq 2) { Write-Warning 'Úklid Dockeru: málo místa — viz alert disk_low a scripts/compact-docker-vhdx.ps1.' }
+        if ($LASTEXITCODE -eq 2) { Write-Warning 'Úklid Dockeru hlásí problém (málo místa, nezměřitelné místo nebo nevypsané značky) — viz alert disk_low a log úklidu.' }
     } catch { Write-Warning "Úklid Dockeru selhal: $_" }
     exit 0
 }
