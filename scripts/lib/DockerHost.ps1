@@ -276,6 +276,28 @@ function Resolve-GatewayAction {
     'none'
 }
 
+# Proxuje `tailscale serve` na $Target? (#1850, tailscale-serve-pc.ps1) Stejné čtení jako
+# krok stage_tailscale v bootstrap.sh: libovolný handler webu s Proxy = $Target. $StatusJson
+# je výstup `tailscale serve status --json` (prázdný = nic nenastaveno). Čistá funkce kvůli testům.
+function Test-TailscaleServeProxy([AllowEmptyString()][AllowNull()][string]$StatusJson, [Parameter(Mandatory)][string]$Target) {
+    if (-not "$StatusJson".Trim()) { return $false }
+    $web = ($StatusJson | ConvertFrom-Json -AsHashtable)['Web']
+    if (-not $web) { return $false }
+    foreach ($site in $web.Values) {
+        if (-not $site -or -not $site['Handlers']) { continue }
+        foreach ($handler in $site['Handlers'].Values) { if ($handler -and $handler['Proxy'] -eq $Target) { return $true } }
+    }
+    $false
+}
+
+# Je $Origin v hodnotě GEXLENS_ALLOWED_ORIGINS? Stejné dělení jako API
+# (`security.load_allowed_origins`: čárky, mezery, koncové lomítko). Čistá funkce kvůli testům.
+function Test-OriginListed([AllowEmptyString()][AllowNull()][string]$Value, [Parameter(Mandatory)][string]$Origin) {
+    $want = $Origin.Trim().TrimEnd('/')
+    foreach ($item in "$Value" -split ',') { if ($item.Trim().TrimEnd('/') -eq $want) { return $true } }
+    $false
+}
+
 # Smí noční záloha (#1804) připojit repo restic do kontejneru ops? Čistá funkce kvůli
 # testům; '' = ano, jinak důvod pro GEXLENS_BACKUP_SKIP_REASON (rozhoduje o něm Python,
 # gexlens_api.ops). Docker Desktop chybějící zdroj bind mountu založí i s

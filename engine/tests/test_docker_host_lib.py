@@ -706,3 +706,45 @@ def test_jednotky_gateway_a_bootstrap() -> None:
     assert 'ensure_dir "$ROOT/data/local" 2775 "$APP_UID:gex"' in bootstrap
     assert "gexlens-gateway.path" in bootstrap
     assert "sync --all-packages --no-dev --frozen" in bootstrap
+
+
+_SERVE = json.dumps(
+    {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {
+            "stroj.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8080"}}}
+        },
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("status", "target", "expected"),
+    [
+        (_SERVE, "http://127.0.0.1:8080", True),
+        (_SERVE, "http://127.0.0.1:8081", False),
+        ("", "http://127.0.0.1:8080", False),  # nic nenastaveno
+        ("{}", "http://127.0.0.1:8080", False),
+        (
+            json.dumps({"Web": {"x:443": {"Handlers": {"/": {"Path": "/srv"}}}}}),
+            "http://127.0.0.1:8080",
+            False,
+        ),
+    ],
+)
+def test_tailscale_serve_proxy(status: str, target: str, expected: bool) -> None:
+    quoted = status.replace("'", "''")
+    assert _pwsh(f"Test-TailscaleServeProxy '{quoted}' '{target}'") is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://stroj.example.ts.net", True),
+        ("https://jiny.example.ts.net, https://stroj.example.ts.net/", True),
+        ("https://jiny.example.ts.net", False),
+        ("", False),
+    ],
+)
+def test_origin_v_seznamu_jako_api(value: str, expected: bool) -> None:
+    assert _pwsh(f"Test-OriginListed '{value}' 'https://stroj.example.ts.net'") is expected
