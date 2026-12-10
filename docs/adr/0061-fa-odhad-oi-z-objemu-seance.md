@@ -147,6 +147,10 @@ issuecomment-6384662358) po retro dry-runu nad produkcí:
     objem je starší, je „nevíme“ a do mediánu nejde.
   - *Odvozeno (#1668):* ranní job dopočítá seance po posledním bodu symbolu v pořadí dnů, nejvýš 5
     (`CATCH_UP_SESSIONS`).
+  - *Odvozeno (#1952, #1965):* bez bodu je i seance, jejíž archiv OI nenese novou publikaci CME.
+    Rozhodují IBKR strany archivu D proti předchozímu obchodnímu dni. Při aspoň 10 společných
+    stranách do 1 % od podkladu je seance bez bodu, když se jich změnilo méně než 15 %; jinak
+    když se nezměnila žádná strana řetězu (`archive_without_publication`, Rozhodnuto 10. 12. v #1385).
 - **`--apply` (bod 5) — a:** retro ρ přepíše body α z midpointu téhož dne (klíč `fa_alpha_history`
   je symbol a den, 16 bodů na symbol). Staré body zůstanou v záloze PG před bumpem a v rozboru
   #1612. Pořadí v pauze s bumpem: záloha PG → nasazení v6 → `--apply`, po dotazu. Varianty b (jen

@@ -116,8 +116,8 @@ SOURCE_VOLUME = "volume"
 CATCH_UP_SESSIONS = 5
 #: Stráž částečné publikace (#1965): archiv seance nenese publikaci, když se
 #: z IBKR stran u podkladu (`NEAR_UNDERLYING`) změnilo méně než 15 %. Historie
-#: 4. 8.–9. 12. 2026 (kalibrovaný řetěz): běžný den NQ 5. percentil 23 %, ES 76 %;
-#: vyřadí NQ 4. 12. (0/96), 18. 8. (2/92) a 14. 8. (7/100) a ES 20. 8. a 4. 12. (0)
+#: 4. 8.–9. 12. 2026 (kalibrovaný řetěz): vyřadí NQ 4. 12. (0/96), 18. 8. (2/92) a 14. 8.
+#: (7/100) a ES 20. 8. a 4. 12. (0); nejnižší propuštěný den NQ 17. 9. 23 %, ES 14. 10. 71 %
 MIN_NEAR_CHANGED_SHARE = 0.15
 #: Pod tolika společnými stranami u podkladu (den bez `und_price`) rozhoduje
 #: pravidlo „žádná změna“ nad celým řetězem (#1952)

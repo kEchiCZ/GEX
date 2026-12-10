@@ -775,9 +775,9 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
       od podkladu (`NEAR_UNDERLYING`; podklad = medián `und_price` řádků expirace
       dne) změnilo méně než 15 % (`MIN_NEAR_CHANGED_SHARE`). Platí, pokud je takových
       společných stran aspoň 10 (`MIN_NEAR_SIDES`). NQ 4. 12. 2026: u podkladu 0 z 96
-      změněných, na křídlech 18 ze 116. V historii 4. 8.–9. 12. 2026 je u běžného
-      dne 5. percentil podílu u NQ 23 % a u ES 76 %. Stráž vyřadí NQ 14. 8., 18. 8.
-      a 4. 12. a ES 20. 8. a 4. 12. Log „Kalibrace ρ NQ 20261207 2026-12-04: archiv
+      změněných, na křídlech 18 ze 116. V historii 4. 8.–9. 12. 2026 stráž vyřadí
+      NQ 14. 8., 18. 8. a 4. 12. a ES 20. 8. a 4. 12.; nejnižší propuštěný podíl má
+      NQ 17. 9. (23 %) a ES 14. 10. (71 %). Log „Kalibrace ρ NQ 20261207 2026-12-04: archiv
       2026-12-04 nenese novou publikaci OI u podkladu (IBKR strany do 1 % od podkladu
       změněné proti 2026-12-03 ve 0/96, práh 15 %, #1965) — bod se neukládá“.
     - **Žádná změna** (#1952): pod 10 stranami u podkladu (den bez `und_price`)
