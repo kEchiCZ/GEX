@@ -15,11 +15,12 @@ o likviditě — rozhodnutí uživatele 13. 8. 2026).
 import asyncio
 import datetime as dt
 import logging
+import statistics
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from sqlalchemy import (
     Column,
@@ -101,6 +102,21 @@ _IBKR_ROW = oi_eod_table.c.captured_ts.is_not(None)
 
 #: Verze archivu expirace dne (#1605): (max `captured_ts`, max `tasty_captured_ts`)
 ArchiveVersion = tuple[dt.datetime | None, dt.datetime | None]
+
+#: Pásmo „u podkladu“ srovnání s předchozím dnem (#1965): strike nejvýš 1 % od podkladu
+NEAR_UNDERLYING = 0.01
+
+
+class IbkrArchiveChange(NamedTuple):
+    """Strany s IBKR měřením archivu dne proti předchozímu obchodnímu dni (#1952, #1965)."""
+
+    previous: dt.date
+    common: int
+    changed: int
+    #: Z toho strike do `NEAR_UNDERLYING` od podkladu dne (medián `und_price`
+    #: řádků expirace dne); 0, když den `und_price` nemá
+    near_common: int
+    near_changed: int
 
 
 @dataclass(frozen=True)
@@ -491,25 +507,63 @@ class OIEodRepository:
 
     def ibkr_vs_previous_day(
         self, symbol: str, expiry: str, day: dt.date
-    ) -> tuple[dt.date, int, int] | None:
-        """(předchozí obchodní den, společné, změněné) strany s IBKR měřením (#1952).
+    ) -> IbkrArchiveChange | None:
+        """Společné a změněné strany s IBKR měřením proti předchozímu obchodnímu dni (#1952).
 
         Protějšek `wings_changed_vs` pro řádky dne s `captured_ts` proti
         `latest_trading_day_before`; None = expirace předchozí obchodní den nemá.
         Nulová změna při nenulovém průniku znamená, že archiv dne nenese novou
         publikaci CME: 4. 12. 2026 se ES shodoval s 3. 12. ve 2 032 z 2 032
         řádků, běžně se shoduje 43 %. Finalita „dvě shodná čtení" (#463) ani
-        `captured_ts` po okně publikace (#1605) to nepoznají.
+        `captured_ts` po okně publikace (#1605) to nepoznají. Částečnou publikaci
+        ukáže až pásmo u podkladu (#1965): NQ 4. 12. 2026 se změnilo 0 z 96 stran
+        do 1 % od podkladu, ale 18 ze 116 na křídlech.
         """
         previous = self.latest_trading_day_before(symbol, expiry, day)
         if previous is None:
             return None
-        return (previous, *self._changed_vs(symbol, expiry, day, previous, ibkr=True))
+        common, changed = self._changed_vs(symbol, expiry, day, previous, ibkr=True)
+        underlying = self._median_underlying(symbol, expiry, day)
+        near_common, near_changed = (
+            (0, 0)
+            if underlying is None
+            else self._changed_vs(
+                symbol,
+                expiry,
+                day,
+                previous,
+                ibkr=True,
+                strikes=(underlying * (1 - NEAR_UNDERLYING), underlying * (1 + NEAR_UNDERLYING)),
+            )
+        )
+        return IbkrArchiveChange(previous, common, changed, near_common, near_changed)
+
+    def _median_underlying(self, symbol: str, expiry: str, day: dt.date) -> float | None:
+        """Podklad dne pro pásmo `NEAR_UNDERLYING` (#1965): medián `und_price` expirace dne."""
+        stmt = select(oi_eod_table.c.und_price).where(
+            oi_eod_table.c.symbol == symbol,
+            oi_eod_table.c.expiry == expiry,
+            oi_eod_table.c.date == day,
+            oi_eod_table.c.und_price.is_not(None),
+        )
+        with self._engine.connect() as conn:
+            prices = [float(price) for price in conn.execute(stmt).scalars()]
+        return statistics.median(prices) if prices else None
 
     def _changed_vs(
-        self, symbol: str, expiry: str, day: dt.date, previous: dt.date, *, ibkr: bool
+        self,
+        symbol: str,
+        expiry: str,
+        day: dt.date,
+        previous: dt.date,
+        *,
+        ibkr: bool,
+        strikes: tuple[float, float] | None = None,
     ) -> tuple[int, int]:
-        """Společné a změněné strany dne proti `previous`; `ibkr` vybírá původ řádků dne."""
+        """Společné a změněné strany dne proti `previous`.
+
+        `ibkr` vybírá původ řádků dne, `strikes` (od, do včetně) omezí striky.
+        """
         today = oi_eod_table.alias("today")
         before = oi_eod_table.alias("before")
         stmt = (
@@ -534,6 +588,8 @@ class OIEodRepository:
                 today.c.captured_ts.is_not(None) if ibkr else today.c.captured_ts.is_(None),
             )
         )
+        if strikes is not None:
+            stmt = stmt.where(today.c.strike.between(*strikes))
         with self._engine.connect() as conn:
             common, changed = conn.execute(stmt).one()
         return int(common), int(changed)

@@ -507,6 +507,12 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-10 — „aspoň jedna změněná strana“ publikaci OI nedokazuje (#1965).**
+  Stráž #1952 pustila bod ρ NQ 4. 12. 2026, protože se v archivu změnilo 18 z 212 IBKR stran.
+  CME tehdy vydalo nové OI jen na křídlech, u podkladu se nezměnilo 0 z 96 stran, a bod posunul
+  ρ NQ o 5 %. Odhalilo to srovnání podle vzdálenosti od podkladu, ne celkový počet změn. → Úplnost
+  publikace se posuzuje tam, kde data rozhodují (u podkladu), a podílem s prahem z historie, ne
+  nulovou změnou. Práh se bere z rozdělení přes všechny obchodní dny, ne z jednoho případu.
 - **2026-12-05 — zdi a flip závisely na poloze obálky striků a nic to neznačilo (#1940).**
   Restart 3. 12. přecentroval obálku ES a `total_gex` skočil z +61 na −340, put wall z 7250 na 7175
   bez tržní příčiny. I bez restartu ležela call wall ES do 25 b od okraje obálky v 5,8 % minut RTH.

@@ -67,7 +67,7 @@ from gexlens_engine.storage.fa_validation import (
     rows_in_window,
     side_keys,
 )
-from gexlens_engine.storage.oi_archive import OIEodRepository
+from gexlens_engine.storage.oi_archive import NEAR_UNDERLYING, OIEodRepository
 from gexlens_engine.storage.parquet_store import read_netflow_latest
 
 logger = logging.getLogger(__name__)
@@ -114,6 +114,14 @@ SOURCE_VOLUME = "volume"
 #: Ranní job dopočítá nejvýš tolik obchodních dnů bez bodu po posledním bodu
 #: (promeškaný den, #1668); starší mezeru dorovná zpětný dopočet ρ
 CATCH_UP_SESSIONS = 5
+#: Stráž částečné publikace (#1965): archiv seance nenese publikaci, když se
+#: z IBKR stran u podkladu (`NEAR_UNDERLYING`) změnilo méně než 15 %. Historie
+#: 4. 8.–9. 12. 2026 (kalibrovaný řetěz): vyřadí NQ 4. 12. (0/96), 18. 8. (2/92) a 14. 8.
+#: (7/100) a ES 20. 8. a 4. 12. (0); nejnižší propuštěný den NQ 17. 9. 23 %, ES 14. 10. 71 %
+MIN_NEAR_CHANGED_SHARE = 0.15
+#: Pod tolika společnými stranami u podkladu (den bez `und_price`) rozhoduje
+#: pravidlo „žádná změna“ nad celým řetězem (#1952)
+MIN_NEAR_SIDES = 10
 
 
 @dataclass(frozen=True)
@@ -416,18 +424,30 @@ def archive_without_publication(
     nebo toku jedné (ES 4. 12. 2026: archiv 12-04 = 12-03 ve 2 032 z 2 032
     řádků). Stráž „shodné archivy" níž hlídá jen dvojici D a D+1. Rozhodují
     strany řetězu s IBKR měřením v archivu D proti týmž kontraktům předchozího
-    obchodního dne: žádná změna při nenulovém průniku = archiv bez publikace.
-    Bez předchozího dne nebo bez průniku se nerozhoduje (None).
+    obchodního dne. Při aspoň `MIN_NEAR_SIDES` společných stranách u podkladu
+    nenese archiv publikaci, když se jich změnilo méně než `MIN_NEAR_CHANGED_SHARE`:
+    částečná publikace (#1965, NQ 4. 12. 2026) změnila 0 z 96 stran u podkladu
+    a 18 ze 116 na křídlech. Jinak (den bez `und_price`) platí žádná změna při
+    nenulovém průniku = archiv bez publikace. Bez předchozího dne nebo bez
+    průniku se nerozhoduje (None).
     """
     check = oi_repository.ibkr_vs_previous_day(symbol, expiry, day)
     if check is None:
         return None
-    previous, common, changed = check
-    if common == 0 or changed > 0:
+    if check.near_common >= MIN_NEAR_SIDES:
+        if check.near_changed >= MIN_NEAR_CHANGED_SHARE * check.near_common:
+            return None
+        return (
+            f"archiv {day} nenese novou publikaci OI u podkladu (IBKR strany do "
+            f"{NEAR_UNDERLYING * 100:.0f} % od podkladu změněné proti {check.previous} "
+            f"ve {check.near_changed}/{check.near_common}, práh "
+            f"{MIN_NEAR_CHANGED_SHARE * 100:.0f} %, #1965)"
+        )
+    if check.common == 0 or check.changed > 0:
         return None
     return (
-        f"archiv {day} nenese novou publikaci OI (IBKR strany shodné s {previous} "
-        f"ve {common}/{common}, #1952)"
+        f"archiv {day} nenese novou publikaci OI (IBKR strany shodné s {check.previous} "
+        f"ve {check.common}/{check.common}, #1952)"
     )
 
 

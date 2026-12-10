@@ -769,7 +769,7 @@ class InstrumentPipeline:
             check = await asyncio.to_thread(
                 self.oi_repository.ibkr_vs_previous_day, self.symbol, expiry, day
             )
-            fresh = None if check is None or check[1] == 0 else check[2] > 0
+            fresh = None if check is None or check.common == 0 else check.changed > 0
             self._ibkr_oi_compared = (key, fresh)
         self.ibkr_oi_published = self._ibkr_oi_compared[1]
 
