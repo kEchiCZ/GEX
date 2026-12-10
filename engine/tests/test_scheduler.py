@@ -15,6 +15,7 @@ from gexlens_engine.ibkr.mock import MockQuoteStreamer
 from gexlens_engine.ibkr.scheduler import (
     GREEKS_SOURCE_COMPUTED,
     GREEKS_SOURCE_MODEL,
+    GREEKS_WORSENED_SHARE,
     GreeksStallDetector,
     PartialQuote,
     QuoteSnapshot,
@@ -214,6 +215,39 @@ def test_greeks_stall_detector_ignores_noise_and_empty_sweeps() -> None:
     assert detector.observe(total=0, stale=0) is None
     assert detector.observe(total=100, stale=50) is None
     assert detector.observe(total=100, stale=50) == "stalled"
+
+
+def test_greeks_stall_detector_zhorseni_ohlasi_jednou() -> None:
+    """#1880 (NQ 24. 11. 2026): alert na 28 ze 122, po reconnectu 121 ze 122 bez
+    alertu. Výpadek ohlášený do 50 % ohlásí překročení 50 % ještě jednou; další
+    zhoršení ani kolísání nic nehlásí, obnova stav zapomene."""
+    assert GREEKS_WORSENED_SHARE == 0.5
+    detector = GreeksStallDetector(stale_share=0.1, stall_cycles=2)
+    assert detector.observe(total=122, stale=28) is None
+    assert detector.observe(total=122, stale=28) == "stalled"
+    assert detector.observe(total=122, stale=61) is None  # přesně 50 % = ještě ne
+    assert detector.observe(total=122, stale=121) == "worsened"
+    assert detector.observe(total=122, stale=40) is None
+    assert detector.observe(total=122, stale=121) is None
+    assert detector.observe(total=122, stale=0) == "recovered"
+    # nový výpadek se zhoršit smí znovu
+    assert detector.observe(total=122, stale=28) is None
+    assert detector.observe(total=122, stale=28) == "stalled"
+    assert detector.observe(total=122, stale=100) == "worsened"
+
+
+def test_greeks_stall_detector_vypadek_nad_polovinou_zhorseni_nehlasi() -> None:
+    """#1880: výpadek ohlášený už nad 50 % (24. 11. 08:38 „95 z 96“) zhoršení
+    nehlásí; zhoršení před ohlášením se nehlásí vůbec. Reset (hrana otevření trhu,
+    #1307) zapomene i zhoršení."""
+    detector = GreeksStallDetector(stale_share=0.1, stall_cycles=2)
+    assert detector.observe(total=96, stale=95) is None
+    assert detector.observe(total=96, stale=95) == "stalled"
+    assert detector.observe(total=96, stale=96) is None
+    detector.reset()
+    assert detector.observe(total=96, stale=20) is None
+    assert detector.observe(total=96, stale=20) == "stalled"
+    assert detector.observe(total=96, stale=90) == "worsened"
 
 
 # ── Repair backoff per kontrakt (#547) ─────────────────────────────

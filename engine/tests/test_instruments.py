@@ -33,6 +33,7 @@ from gexlens_engine.ibkr.scheduler import SubscriptionScheduler, SweepMetrics
 from gexlens_engine.ibkr.underlying import Bar, IncompleteMinute
 from gexlens_engine.instruments import (
     CYCLE_PHASE_S,
+    GATEWAY_HINT,
     OI_ARCHIVE_RESERVE_S,
     OI_RETRY_CYCLES,
     RECONNECT_GRACE_S,
@@ -2372,6 +2373,32 @@ async def test_greeks_kratky_vypadek_farmy_bez_alertu_delsi_s_alertem(
     message = str(alerts[0]["message"])
     assert f"48 z 96 kontraktů ES (50%) už ~{settings.greeks_stall_cycles} min" in message
     assert "TWS" not in message
+    assert message.endswith(GATEWAY_HINT)
+
+
+async def test_greeks_zhorseni_po_reconnectu_druhy_alert_s_radou_gateway(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+) -> None:
+    """#1880 (NQ 24. 11. 2026): alert odešel na 28 ze 122, skok na 121 ze 122 po
+    reconnectu už ticho prošel. Zhoršení přes 50 % pošle druhý `greeks_stalled`
+    s jiným začátkem zprávy (dedup Telegramu bere prvních 80 znaků) a s radou
+    na IB Gateway; obnova se ohlásí jednou."""
+    settings, writer, repository, publisher = env
+    pipeline = make_pipeline("NQ", 24000.0, settings, writer, repository, publisher)
+    pipeline.runtime.expiry = MONDAY_EXPIRY
+    start = dt.datetime(2026, 9, 24, 15, 0, tzinfo=dt.UTC)  # čtvrtek 10:00 CDT
+    sweeps = [22] * settings.greeks_stall_cycles + [95, 95, 0]
+    for minute, stale in enumerate(sweeps):
+        at = start + dt.timedelta(minutes=minute)
+        await pipeline._watch_greeks(at, stalled_metrics(stale=stale, stalled=0))
+
+    alerts = alerts_of(publisher, {"greeks_stalled", "greeks_recovered"})
+    assert [a["kind"] for a in alerts] == ["greeks_stalled", "greeks_stalled", "greeks_recovered"]
+    first, worse = str(alerts[0]["message"]), str(alerts[1]["message"])
+    assert first.startswith("IBKR nedodává Greeks pro 22 z 96 kontraktů NQ (23%)")
+    assert worse.startswith("Výpadek Greeks NQ se zhoršil: IBKR nedodává Greeks pro 95 z 96")
+    assert first[:80] != worse[:80]
+    assert first.endswith(GATEWAY_HINT) and worse.endswith(GATEWAY_HINT)
 
 
 async def test_otevreni_zahodi_repair_stav_ze_zavreneho_trhu(
