@@ -63,3 +63,14 @@ Env: `GEXLENS_QUOTE_MAX_AGE_S`, `GEXLENS_GREEKS_STALL_SHARE`,
   zůstávají, uvidí uživatel dál pruhy objemu ze zmrzlé kotace — jen se
   neprojeví v Dyn GEX křivce a v úrovních. `stale_age` teď nese skutečné
   stáří, takže panel má z čeho ztlumit; samotné ztlumení je otevřený úkol.
+
+## Doplněk (10. 12. 2026, #1870)
+
+- **`greeks_stall_cycles` 3 → 5** (Rozhodnuto 10. 12. v #1385). ES 20. 11. 2026 přišlo pět alertů
+  za 70 min. Šlo o výpadky farem IBKR a Wi-Fi PC v délce ~4, 4, 4, 4 a 10,5 min a všechny se obnovily
+  samy. Partice ukázaly, že zestárl celý řetěz rovnoměrně (ATM, OTM i ITM), takže nejde o striky,
+  pro které TWS přestala počítat modelGreeks. Při 5 sweepech by odešel jen alert na 10,5min výpadek.
+  Badge pokrytí greeks ukazuje výpadek hned, alert je pro výpadek, který trvá.
+- **Text alertu je bez rady „restart TWS“** (bod 3 výše). Spojení vede přes IB Gateway a krátké
+  výpadky se obnoví samy. Zpráva říká, jak dlouho výpadek trvá. Co dělat, když data po reconnectu
+  nechodí, řeší #1880.

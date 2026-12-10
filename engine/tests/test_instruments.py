@@ -2344,6 +2344,36 @@ async def test_otevreny_trh_greeks_a_striky_hlasi(
     assert len(alerts_of(publisher, {"greeks_stalled", "strikes_stalled"})) == 2
 
 
+async def test_greeks_kratky_vypadek_farmy_bez_alertu_delsi_s_alertem(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+) -> None:
+    """#1870 (ES 20. 11. 2026): výpadky farem IBKR a Wi-Fi ~4 min se obnovily samy,
+    s prahem 3 sweepy ale přišlo pět alertů s radou „restart TWS“. Výchozí práh je
+    5 sweepů: 4 špatné sweepy a obnova = ticho, 5 = jeden alert bez rady na TWS
+    s délkou výpadku, návrat se ohlásí."""
+    settings, writer, repository, publisher = env
+    assert Settings.model_fields["greeks_stall_cycles"].default == 5
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    pipeline.runtime.expiry = MONDAY_EXPIRY
+    start = dt.datetime(2026, 9, 24, 15, 0, tzinfo=dt.UTC)  # čtvrtek 10:00 CDT
+    kinds = {"greeks_stalled", "greeks_recovered"}
+    stale_runs = [settings.greeks_stall_cycles - 1, settings.greeks_stall_cycles]
+    minute = 0
+    for bad in stale_runs:
+        for stale in [48] * bad + [0]:
+            at = start + dt.timedelta(minutes=minute)
+            await pipeline._watch_greeks(at, stalled_metrics(stale=stale, stalled=0))
+            minute += 1
+        if bad < settings.greeks_stall_cycles:
+            assert alerts_of(publisher, kinds) == []
+
+    alerts = alerts_of(publisher, kinds)
+    assert [a["kind"] for a in alerts] == ["greeks_stalled", "greeks_recovered"]
+    message = str(alerts[0]["message"])
+    assert f"48 z 96 kontraktů ES (50%) už ~{settings.greeks_stall_cycles} min" in message
+    assert "TWS" not in message
+
+
 async def test_otevreni_zahodi_repair_stav_ze_zavreneho_trhu(
     env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
 ) -> None:
