@@ -284,6 +284,11 @@ profilu; nic z toho se nedosazuje (pravidlo 2, #465).
   nepoužije — pipeline čeká na IBKR.
 - Degradovaný start trvá ~2 min (3× timeout discovery podkladu) — vědomě,
   transientní výpadky sec-def farmy mají retry přednost.
+- **Doplněk 10. 12. 2026 (#1884):** záměrné odpojení s živým API (Přepojit IBKR
+  #950, změna spojení #446) není výpadek. Pipeline čekají na spojení nejvýš
+  60 s a degradovaný start platí až potom. 24. 11. vznikly z cache ve stejné
+  iteraci jako odpojení, ač IBKR bylo za 15 s zpět (řetěz ES 302 → 160 na hodiny,
+  backfill přeskočen).
 
 ## Dodatek 23. 11. 2026 — bar minuty z tisků tasty za výpadku barů IBKR (#1772)
 

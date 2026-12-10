@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from ib_async import IB, Contract, Future, RealTimeBarList, Ticker
@@ -108,8 +109,10 @@ from gexlens_engine.instance import (
     write_service_version,
 )
 from gexlens_engine.instruments import (
+    RECONNECT_GRACE_S,
     InstrumentPipeline,
     InstrumentSetupError,
+    ReconnectGrace,
     SetupCooldown,
     WatchlistReader,
     advance_oi_archives,
@@ -121,6 +124,7 @@ from gexlens_engine.instruments import (
     merge_symbols,
     next_cycle_wait,
     parse_multiplier,
+    partial_run_symbols,
     plan_instruments,
     read_watchlist,
 )
@@ -3554,6 +3558,50 @@ async def main() -> None:
             logger.info("Reconnect ruší cooldown setupu: %s", ", ".join(released))
 
     manager.on_resubscribe(release_cooldown_after_reconnect)
+
+    # Po záměrném odpojení IBKR čekají pipeline na spojení, ne na cache (#1884)
+    reconnect_grace = ReconnectGrace()
+    # Probuzení smyčky při vypršení odkladu (jen jedno, ruší ho návrat spojení)
+    grace_expiry: list[asyncio.TimerHandle] = []
+
+    def reconnect_ibkr(reason: str) -> None:
+        """Záměrné přepojení IBKR (#950, #446); s živým API pipeline počkají na spojení (#1884).
+
+        `force_reconnect` přepne stav na RECONNECTING hned. Holé `ib.disconnect()`
+        pozná supervisor až heartbeatem (≤ 30 s) a stráž startu by do té doby
+        viděla CONNECTED. Bylo-li API dole už předtím (Gateway vyhozená mobilem),
+        není na co čekat a platí degradovaný start (#1153).
+        """
+        if not manager.force_reconnect(reason):
+            return
+        reconnect_grace.disconnected(time.monotonic())
+        for handle in grace_expiry:
+            handle.cancel()
+        # Vypršení smyčku probudí, jinak by degradovaný start čekal až na další minutu
+        grace_expiry[:] = [
+            asyncio.get_running_loop().call_later(RECONNECT_GRACE_S, watchlist_listener.trigger)
+        ]
+        logger.info(
+            "Pipeline IBKR počkají na spojení nejvýš %.0f s, pak degradovaný start (#1884)",
+            RECONNECT_GRACE_S,
+        )
+
+    def end_reconnect_grace(event: StatusEvent) -> None:
+        """Spojení po záměrném odpojení je zpět: smyčku probudit, ať pipeline vzniknou hned.
+
+        Bez probuzení by se založily až v další minutě, stav CONNECTED přichází
+        až po obnově subskripcí (`ConnectionManager._try_connect`).
+        """
+        if event.state is not ConnectionState.CONNECTED:
+            return
+        if reconnect_grace.connected(time.monotonic()):
+            for handle in grace_expiry:
+                handle.cancel()
+            grace_expiry.clear()
+            logger.info("IBKR po záměrném odpojení zase připojeno — pipeline startují (#1884)")
+            watchlist_listener.trigger()
+
+    manager.on_status(end_reconnect_grace)
     desired = merge_symbols(settings.symbol_list, await read_watchlist(watchlist_reader))
     desired_symbols[:] = desired
     cycle = 0
@@ -3570,6 +3618,8 @@ async def main() -> None:
         reconnect_seen,
     )
     last_full_minute: dt.datetime | None = None
+    # Symboly, jejichž pipeline běžely v posledním plném běhu (minuta `last_full_minute`)
+    full_run_symbols: set[str] = set()
     # Minuta, na jejíž start smyčka čeká (#1713); po startu a NOTIFY probuzení není
     planned_minute: dt.datetime | None = None
 
@@ -3679,7 +3729,7 @@ async def main() -> None:
                     settings.ibkr_host,
                     settings.ibkr_port,
                 )
-                ib.disconnect()
+                reconnect_ibkr("změna připojení ze Settings (#446)")
                 restart_pipelines = True
                 # Cooldown patřil starému spojení — na novém portu/hostu se
                 # musí zkusit hned, jinak uživatel opraví Settings a graf
@@ -3692,7 +3742,7 @@ async def main() -> None:
                 if target == "ibkr":
                     # Odpojením se supervisor sám připojí znovu, stejně jako
                     # u změny hostu/portu výš; subskripce patřily starému spojení
-                    ib.disconnect()
+                    reconnect_ibkr("ruční přepojení z UI (#950)")
                     restart_pipelines = True
                     setup_cooldown.clear()
                 else:
@@ -3714,9 +3764,13 @@ async def main() -> None:
             # jsou IBKR volání, takže by cyklus co minutu spálil pokus, spadl
             # na ConnectionError a zaplnil log. Existující pipeline se NEruší —
             # `plan.stop` se řídí watchlistem, ne stavem spojení, aby krátký
-            # výpadek nezboural běžící instrumenty.
-            if manager.state is not ConnectionState.CONNECTED and not degraded_start_possible(
-                symbol
+            # výpadek nezboural běžící instrumenty. Po záměrném odpojení
+            # (ruční přepojení, změna spojení) se na spojení nejdřív čeká,
+            # jinak by pipeline vznikla degradovaně z cache (#1884).
+            if not reconnect_grace.allows_start(
+                connected=manager.state is ConnectionState.CONNECTED,
+                now_s=time.monotonic(),
+                degraded_possible=partial(degraded_start_possible, symbol),
             ):
                 continue
             try:
@@ -3822,13 +3876,20 @@ async def main() -> None:
         # NOTIFY probuzení uprostřed minuty (#207): plný cyklus téže minuty by
         # duplikoval zápisy (snapshoty se appendují) — běží jen nové pipeline,
         # status se pushuje jen z plného běhu (agregát přes všechny instrumenty).
+        # Symbol, který minutu v plném běhu už zapsal a byl mezitím založen znovu
+        # (přepojení IBKR, #1884), ji podruhé nezapisuje: 24. 11. tak vznikla
+        # minuta 08:36 ve `flow` dvakrát
         full_run = now != last_full_minute
         if full_run:
             run_list = list(pipelines.values())
+            full_run_symbols = set(pipelines)
             log_cycle_gap(now, last_full_minute)
             last_full_minute = now
         else:
-            run_list = [pipelines[symbol] for symbol in plan.start if symbol in pipelines]
+            run_list = [
+                pipelines[symbol]
+                for symbol in partial_run_symbols(plan.start, pipelines, full_run_symbols)
+            ]
         # Rozklad objemu na tisky (#1007) smí pod midpointem říkat „struktura"
         # jen když trade větev pro instrument opravdu běžela — jinak NULL.
         for run_pipe in run_list:

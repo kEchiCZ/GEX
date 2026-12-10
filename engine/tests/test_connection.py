@@ -12,6 +12,7 @@ import gexlens_engine.__main__ as engine_main
 from gexlens_engine.config import Settings
 from gexlens_engine.ibkr.connection import ConnectionManager, ConnectionState, StatusEvent
 from gexlens_engine.ibkr.mock import MockIB
+from gexlens_engine.instruments import ReconnectGrace
 from gexlens_engine.runtime import PublisherLike
 
 
@@ -468,6 +469,79 @@ async def test_selhana_vynucena_obnova_prepoji_spojeni() -> None:
     assert await manager.resubscribe_now() is False
     # Disconnect nastartuje reconnect; MockIB se nechá znovu připojit
     await wait_for_state(manager, ConnectionState.CONNECTED)
+    await manager.stop()
+
+
+async def test_rucni_prepojeni_drzi_stav_mimo_connected_az_do_navazani() -> None:
+    """#1884: po záměrném přepojení nesmí stav hlásit CONNECTED, dokud spojení není zpět.
+
+    Holé `ib.disconnect()` supervisor pozná až heartbeatem, takže stráž startu
+    pipeline viděla CONNECTED a `create_pipeline` šla degradovaně z cache (24. 11.).
+    `force_reconnect` přepne stav hned; CONNECTED přijde až po obnově subskripcí
+    a ukončí odklad startu (`ReconnectGrace`), jak to dělá `__main__`.
+    """
+    client = MockIB()
+    manager = ConnectionManager(
+        client, fast_settings(), heartbeat_interval_s=0.2, heartbeat_timeout_s=0.05
+    )
+    grace = ReconnectGrace()
+    wakes: list[float] = []
+
+    def on_status(event: StatusEvent) -> None:
+        if event.state is ConnectionState.CONNECTED and grace.connected(0.0):
+            wakes.append(event.ts)
+
+    manager.on_status(on_status)
+    await manager.start()
+    await wait_for_state(manager, ConnectionState.CONNECTED)
+
+    assert manager.force_reconnect("ruční přepojení z UI (#950)") is True
+    grace.disconnected(0.0)
+    # Ve stejné iteraci smyčky: stráž vidí výpadek a odklad drží start
+    assert manager.state is ConnectionState.RECONNECTING
+    assert not client.isConnected()
+    assert grace.holds_start(0.0) is True
+    assert wakes == []
+
+    await wait_for_state(manager, ConnectionState.CONNECTED)
+    assert len(wakes) == 1
+    assert grace.holds_start(0.0) is False
+    await manager.stop()
+
+
+async def test_prepojeni_behem_obnovy_subskripci_nehlasi_connected_nad_mrtvym_socketem() -> None:
+    """#1884: klik během resubskripce zavře socket — CONNECTED až po dalším připojení."""
+    client = MockIB()
+    manager = manager_with(client)
+    clicks = {"n": 0}
+    connected_on_dead: list[bool] = []
+
+    async def resubscribe() -> None:
+        if clicks["n"] == 0:
+            clicks["n"] += 1
+            manager.force_reconnect("ruční přepojení z UI (#950)")
+
+    def on_status(event: StatusEvent) -> None:
+        if event.state is ConnectionState.CONNECTED:
+            connected_on_dead.append(not client.isConnected())
+
+    manager.on_resubscribe(resubscribe)
+    manager.on_status(on_status)
+    await manager.start()
+    await wait_for_state(manager, ConnectionState.CONNECTED)
+    assert client.isConnected()
+    assert connected_on_dead == [False]
+    await manager.stop()
+
+
+async def test_rucni_prepojeni_bez_ziveho_api_vrati_false() -> None:
+    """API dole už předtím (Gateway vyhozená mobilem): není na co čekat, platí #1153."""
+    client = MockIB()
+    manager = manager_with(client)
+    await manager.start()
+    await wait_for_state(manager, ConnectionState.CONNECTED)
+    client.disconnect()
+    assert manager.force_reconnect("ruční přepojení z UI (#950)") is False
     await manager.stop()
 
 

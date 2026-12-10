@@ -35,9 +35,11 @@ from gexlens_engine.instruments import (
     CYCLE_PHASE_S,
     OI_ARCHIVE_RESERVE_S,
     OI_RETRY_CYCLES,
+    RECONNECT_GRACE_S,
     SETUP_RETRY_CYCLES,
     SETUP_RETRY_FIRST_CYCLES,
     InstrumentPipeline,
+    ReconnectGrace,
     SetupCooldown,
     WatchlistReader,
     advance_oi_archives,
@@ -48,6 +50,7 @@ from gexlens_engine.instruments import (
     merge_symbols,
     next_cycle_wait,
     parse_multiplier,
+    partial_run_symbols,
     plan_instruments,
 )
 from gexlens_engine.runtime import EngineRuntime, PublisherLike
@@ -339,6 +342,84 @@ def test_setup_cooldown_tick_na_prazdnem_nespadne() -> None:
     cooldown = SetupCooldown()
     cooldown.tick()
     assert not cooldown.blocked("ES")
+
+
+# ── Odklad degradovaného startu po záměrném odpojení IBKR (#1884) ──
+
+
+def test_reconnect_grace_rucni_prepojeni_ceka_na_spojeni_ne_na_cache() -> None:
+    """24. 11.: přepojení z UI v 08:36:49, IBKR zpět za 15 s — start až po spojení."""
+    grace = ReconnectGrace()
+    grace.disconnected(1000.0)
+    # Stejná iterace smyčky jako odpojení: pipeline nevzniká degradovaně z cache
+    assert grace.holds_start(1000.0) is True
+    assert grace.holds_start(1015.0) is True
+    # CONNECTED během odkladu ho ukončí a smyčka se má probudit; pak se zakládá plně
+    assert grace.connected(1015.0) is True
+    assert grace.holds_start(1015.0) is False
+    assert grace.connected(1016.0) is False
+
+
+def test_reconnect_grace_bez_spojeni_po_stropu_pusti_degradovany_start() -> None:
+    """Spojení se po přepojení nevrátí (Gateway vyhozená mobilem): po stropu platí #1153."""
+    grace = ReconnectGrace()
+    grace.disconnected(1000.0)
+    assert grace.holds_start(1000.0 + RECONNECT_GRACE_S - 0.1) is True
+    assert grace.holds_start(1000.0 + RECONNECT_GRACE_S) is False
+    # Pozdní návrat IBKR smyčku nebudí — degradované pipeline IBKR převezmou samy
+    assert grace.connected(1000.0 + RECONNECT_GRACE_S + 10.0) is False
+    assert grace.holds_start(1000.0 + RECONNECT_GRACE_S + 10.0) is False
+
+
+def test_reconnect_grace_bez_zamerneho_odpojeni_nic_neodklada() -> None:
+    """Skutečný výpadek IBKR (Error 1100, 9. 12. při rollu) jde dál cestou #1153."""
+    grace = ReconnectGrace()
+    assert grace.holds_start(0.0) is False
+    # CONNECTED po běžném reconnectu smyčku nebudí
+    assert grace.connected(0.0) is False
+
+
+def test_reconnect_grace_allows_start_jako_smycka() -> None:
+    """Stráž `plan.start` v `__main__`: se spojením vždy, bez něj ne během odkladu."""
+    grace = ReconnectGrace()
+    reads: list[str] = []
+
+    def cache_ok() -> bool:
+        reads.append("cache")
+        return True
+
+    assert grace.allows_start(connected=True, now_s=0.0, degraded_possible=cache_ok) is True
+    # Bez spojení a bez odkladu: degradovaný start podle cache (#1153)
+    assert grace.allows_start(connected=False, now_s=0.0, degraded_possible=cache_ok) is True
+    assert grace.allows_start(connected=False, now_s=0.0, degraded_possible=lambda: False) is False
+    reads.clear()
+    grace.disconnected(100.0)
+    # Během odkladu se pipeline nezakládá a cache se ani nečte
+    assert grace.allows_start(connected=False, now_s=110.0, degraded_possible=cache_ok) is False
+    assert reads == []
+    assert grace.allows_start(connected=True, now_s=110.0, degraded_possible=cache_ok) is True
+    # Po stropu zase degradovaně
+    after = 100.0 + RECONNECT_GRACE_S
+    assert grace.allows_start(connected=False, now_s=after, degraded_possible=cache_ok) is True
+
+
+def test_partial_run_symbols_znovu_zalozeny_symbol_minutu_nezapise_podruhe() -> None:
+    """24. 11.: přepojení v 08:36:49 po plném běhu 08:36 → ES a NQ by zapsaly 08:36 dvakrát."""
+    running = {"ES": object(), "NQ": object(), "CL": object()}
+    # ES a NQ minutu zapsaly (plný běh), CL přibyl z watchlistu (#207) a běží
+    assert partial_run_symbols(["ES", "NQ", "CL"], running, {"ES", "NQ"}) == ["CL"]
+    # Restart před plným během: minutu ještě nikdo nezapsal, probuzení ji doběhne
+    assert partial_run_symbols(["ES", "NQ"], running, set()) == ["ES", "NQ"]
+    # Setup, který selhal, pipeline nemá
+    assert partial_run_symbols(["GC"], running, set()) == []
+
+
+def test_reconnect_grace_nove_odpojeni_pocita_strop_znovu() -> None:
+    grace = ReconnectGrace(grace_s=60.0)
+    grace.disconnected(0.0)
+    grace.disconnected(50.0)
+    assert grace.holds_start(100.0) is True
+    assert grace.holds_start(110.0) is False
 
 
 # ── Watchlist z DB ─────────────────────────────────────────────────
