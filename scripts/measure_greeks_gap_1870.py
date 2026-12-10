@@ -11,8 +11,10 @@ porovná mezi dny: z jedné snapshot partice spočítá po 10minutových oknech 
   (0DTE, úrok zanedbaný; potřebuje bid i ask obou stran);
 - ATM = |K − S| ≤ `--atm` bodů, dál OTM a ITM po pásmech `--bands`.
 
-Čte jen potřebné sloupce jedné partice (pyarrow, bez pandas), nic nezapisuje.
-Partice se čtou po jedné seanci a podle pravidel RAM vlastníka.
+Čte jen potřebné sloupce jedné partice a jen řádky okna (filtr pyarrow při čtení,
+bez pandas), nic nezapisuje. Partice se čtou po jedné seanci a podle pravidel RAM
+vlastníka. Okno je v UTC: RTH je v zimním čase USA 14:30–21:00, v letním čase
+13:30–20:00 (16. 10. 2026 ještě CDT, settle EW3 20:00 UTC).
 
     python -I -X utf8 scripts/measure_greeks_gap_1870.py \
         --file data/snapshots/ES/20261120/2026-11-20.parquet --from 14:30 --to 21:00
@@ -77,13 +79,19 @@ def main() -> None:
     start = dt.time.fromisoformat(args.start)
     end = dt.time.fromisoformat(args.end)
 
-    table = pq.read_table(args.file, columns=COLUMNS)
+    day = dt.date.fromisoformat(args.file.stem)  # partice = UTC den
+    window_start = dt.datetime.combine(day, start, tzinfo=dt.UTC)
+    window_end = dt.datetime.combine(day, end, tzinfo=dt.UTC)
+    table = pq.read_table(
+        args.file,
+        columns=COLUMNS,
+        filters=[("ts_min", ">=", window_start), ("ts_min", "<", window_end)],
+    )
     rows = zip(*(table.column(name).to_pylist() for name in COLUMNS), strict=True)
     by_minute: dict[dt.datetime, list[tuple[float, str, float | None, float | None, float | None]]]
     by_minute = defaultdict(list)
     for ts, strike, right, bid, ask, gamma, stale_age in rows:
-        if start <= ts.time() < end:
-            by_minute[ts].append((strike, right, _mid(bid, ask), gamma, stale_age))
+        by_minute[ts].append((strike, right, _mid(bid, ask), gamma, stale_age))
     del table
 
     # okno → bucket → [řádků, bez greeks, stale > 60 s]
