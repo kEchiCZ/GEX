@@ -1485,6 +1485,10 @@ a (v bloku Tastytrade) **Přepojit tastytrade**:
 - Klik vyžádá potvrzení — přepojení je **~1–2 min díra ve sběru**, takže se
   nesmí spustit omylem během seance. **Volej ho jen mimo US RTH**, pokud to
   není nouze.
+- Když opční kotace a Greeks nechodí ani po přepojení, tlačítko nepomůže,
+  pomůže až **Reconnect nebo restart IB Gateway** (NQ 24. 11. 2026: dvě
+  přepojení API data nevrátila, restart Gateway ano; #1880). Radí to i alert
+  „IBKR nedodává Greeks …“.
 - Po potvrzení se u tlačítka objeví „vyžádáno v HH:MM — engine se přepojí do
   minuty"; IBKR se odpojí a supervisor se připojí znovu (včetně restartu
   pipeline), tastytrade zavře DXLink socket a znovu se přihlásí i se všemi
