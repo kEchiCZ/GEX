@@ -216,15 +216,20 @@ class ConnectionManager:
         )
         return True
 
-    def force_reconnect(self, reason: str) -> None:
-        """Vynucený reconnect (#877 C, 2. pokus remediace): disconnect klienta,
-        zbytek udělá supervisor standardní cestou (heartbeat výpadek pozná).
+    def force_reconnect(self, reason: str) -> bool:
+        """Vynucený reconnect (#877 C, 2. pokus remediace; ruční přepojení #950):
+        disconnect klienta, zbytek udělá supervisor standardní cestou (heartbeat
+        výpadek pozná). Stav RECONNECTING platí hned — holé `disconnect()` by
+        supervisor poznal až heartbeatem a do té doby by stav hlásil CONNECTED (#1884).
 
+        Vrací, jestli bylo API socket před odpojením připojené.
         Volat JEN mimo US RTH — reconnect je ~1–2 min díra ve sběru.
         """
+        was_connected = self._client.isConnected()
         self._set_state(ConnectionState.RECONNECTING, f"vynucený reconnect: {reason}")
         with contextlib.suppress(Exception):
             self._client.disconnect()
+        return was_connected
 
     def report_market_data_type(self, market_data_type: int) -> None:
         """Fail-fast na delayed data: cokoli jiného než live (1) je chybový stav."""

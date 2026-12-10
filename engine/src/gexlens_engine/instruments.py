@@ -241,11 +241,14 @@ class ReconnectGrace:
         """Záměrné odpojení v čase `now_s` (monotónní sekundy)."""
         self._since = now_s
 
-    def connected(self) -> bool:
-        """Spojení je navázané; True = ukončilo odklad (smyčka má pipeline založit hned)."""
-        ended = self._since is not None
+    def connected(self, now_s: float) -> bool:
+        """Spojení je navázané; True = odklad ještě držel start (smyčku probudit hned).
+
+        Po vypršení odkladu už pipeline běží degradovaně a IBKR převezmou samy (#1153).
+        """
+        holding = self.holds_start(now_s)
         self._since = None
-        return ended
+        return holding
 
     def holds_start(self, now_s: float) -> bool:
         """Start bez spojení se odkládá: od záměrného odpojení neuplynulo `grace_s`."""

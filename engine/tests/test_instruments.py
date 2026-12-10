@@ -353,10 +353,10 @@ def test_reconnect_grace_rucni_prepojeni_ceka_na_spojeni_ne_na_cache() -> None:
     # Stejná iterace smyčky jako odpojení: pipeline nevzniká degradovaně z cache
     assert grace.holds_start(1000.0) is True
     assert grace.holds_start(1015.0) is True
-    # CONNECTED ukončí odklad právě jednou (probuzení smyčky), pak se zakládá plně
-    assert grace.connected() is True
+    # CONNECTED během odkladu ho ukončí a smyčka se má probudit; pak se zakládá plně
+    assert grace.connected(1015.0) is True
     assert grace.holds_start(1015.0) is False
-    assert grace.connected() is False
+    assert grace.connected(1016.0) is False
 
 
 def test_reconnect_grace_bez_spojeni_po_stropu_pusti_degradovany_start() -> None:
@@ -365,6 +365,9 @@ def test_reconnect_grace_bez_spojeni_po_stropu_pusti_degradovany_start() -> None
     grace.disconnected(1000.0)
     assert grace.holds_start(1000.0 + RECONNECT_GRACE_S - 0.1) is True
     assert grace.holds_start(1000.0 + RECONNECT_GRACE_S) is False
+    # Pozdní návrat IBKR smyčku nebudí — degradované pipeline IBKR převezmou samy
+    assert grace.connected(1000.0 + RECONNECT_GRACE_S + 10.0) is False
+    assert grace.holds_start(1000.0 + RECONNECT_GRACE_S + 10.0) is False
 
 
 def test_reconnect_grace_bez_zamerneho_odpojeni_nic_neodklada() -> None:
@@ -372,7 +375,7 @@ def test_reconnect_grace_bez_zamerneho_odpojeni_nic_neodklada() -> None:
     grace = ReconnectGrace()
     assert grace.holds_start(0.0) is False
     # CONNECTED po běžném reconnectu smyčku nebudí
-    assert grace.connected() is False
+    assert grace.connected(0.0) is False
 
 
 def test_reconnect_grace_nove_odpojeni_pocita_strop_znovu() -> None:
