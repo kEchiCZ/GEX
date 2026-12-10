@@ -50,6 +50,7 @@ from gexlens_engine.instruments import (
     merge_symbols,
     next_cycle_wait,
     parse_multiplier,
+    partial_run_symbols,
     plan_instruments,
 )
 from gexlens_engine.runtime import EngineRuntime, PublisherLike
@@ -376,6 +377,41 @@ def test_reconnect_grace_bez_zamerneho_odpojeni_nic_neodklada() -> None:
     assert grace.holds_start(0.0) is False
     # CONNECTED po běžném reconnectu smyčku nebudí
     assert grace.connected(0.0) is False
+
+
+def test_reconnect_grace_allows_start_jako_smycka() -> None:
+    """Stráž `plan.start` v `__main__`: se spojením vždy, bez něj ne během odkladu."""
+    grace = ReconnectGrace()
+    reads: list[str] = []
+
+    def cache_ok() -> bool:
+        reads.append("cache")
+        return True
+
+    assert grace.allows_start(connected=True, now_s=0.0, degraded_possible=cache_ok) is True
+    # Bez spojení a bez odkladu: degradovaný start podle cache (#1153)
+    assert grace.allows_start(connected=False, now_s=0.0, degraded_possible=cache_ok) is True
+    assert grace.allows_start(connected=False, now_s=0.0, degraded_possible=lambda: False) is False
+    reads.clear()
+    grace.disconnected(100.0)
+    # Během odkladu se pipeline nezakládá a cache se ani nečte
+    assert grace.allows_start(connected=False, now_s=110.0, degraded_possible=cache_ok) is False
+    assert reads == []
+    assert grace.allows_start(connected=True, now_s=110.0, degraded_possible=cache_ok) is True
+    # Po stropu zase degradovaně
+    after = 100.0 + RECONNECT_GRACE_S
+    assert grace.allows_start(connected=False, now_s=after, degraded_possible=cache_ok) is True
+
+
+def test_partial_run_symbols_znovu_zalozeny_symbol_minutu_nezapise_podruhe() -> None:
+    """24. 11.: přepojení v 08:36:49 po plném běhu 08:36 → ES a NQ by zapsaly 08:36 dvakrát."""
+    running = {"ES": object(), "NQ": object(), "CL": object()}
+    # ES a NQ minutu zapsaly (plný běh), CL přibyl z watchlistu (#207) a běží
+    assert partial_run_symbols(["ES", "NQ", "CL"], running, {"ES", "NQ"}) == ["CL"]
+    # Restart před plným během: minutu ještě nikdo nezapsal, probuzení ji doběhne
+    assert partial_run_symbols(["ES", "NQ"], running, set()) == ["ES", "NQ"]
+    # Setup, který selhal, pipeline nemá
+    assert partial_run_symbols(["GC"], running, set()) == []
 
 
 def test_reconnect_grace_nove_odpojeni_pocita_strop_znovu() -> None:

@@ -254,6 +254,30 @@ class ReconnectGrace:
         """Start bez spojení se odkládá: od záměrného odpojení neuplynulo `grace_s`."""
         return self._since is not None and now_s - self._since < self._grace_s
 
+    def allows_start(
+        self, *, connected: bool, now_s: float, degraded_possible: Callable[[], bool]
+    ) -> bool:
+        """Smí smyčka pipeline založit (#756, #1153, #1884)?
+
+        Se spojením vždy. Bez spojení ne během odkladu po záměrném odpojení
+        (cache se ani nečte), po něm jen s možným degradovaným startem.
+        """
+        if connected:
+            return True
+        return not self.holds_start(now_s) and degraded_possible()
+
+
+def partial_run_symbols(
+    started: Sequence[str], running: Collection[str], written: Collection[str]
+) -> list[str]:
+    """Pipeline, které běží v neplném běhu minuty (NOTIFY probuzení, #207, #1884).
+
+    Jen nově založené (`started`, které běží), a z nich jen ty, jejichž symbol
+    minutu v plném běhu ještě nezapsal (`written`). Znovu založený symbol by
+    jinak minutu zapsal podruhé: 24. 11. minuta 08:36 ve `flow` dvakrát.
+    """
+    return [symbol for symbol in started if symbol in running and symbol not in written]
+
 
 def greeks_watch_applies(
     expiry: str,

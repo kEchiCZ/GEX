@@ -509,6 +509,31 @@ async def test_rucni_prepojeni_drzi_stav_mimo_connected_az_do_navazani() -> None
     await manager.stop()
 
 
+async def test_prepojeni_behem_obnovy_subskripci_nehlasi_connected_nad_mrtvym_socketem() -> None:
+    """#1884: klik během resubskripce zavře socket — CONNECTED až po dalším připojení."""
+    client = MockIB()
+    manager = manager_with(client)
+    clicks = {"n": 0}
+    connected_on_dead: list[bool] = []
+
+    async def resubscribe() -> None:
+        if clicks["n"] == 0:
+            clicks["n"] += 1
+            manager.force_reconnect("ruční přepojení z UI (#950)")
+
+    def on_status(event: StatusEvent) -> None:
+        if event.state is ConnectionState.CONNECTED:
+            connected_on_dead.append(not client.isConnected())
+
+    manager.on_resubscribe(resubscribe)
+    manager.on_status(on_status)
+    await manager.start()
+    await wait_for_state(manager, ConnectionState.CONNECTED)
+    assert client.isConnected()
+    assert connected_on_dead == [False]
+    await manager.stop()
+
+
 async def test_rucni_prepojeni_bez_ziveho_api_vrati_false() -> None:
     """API dole už předtím (Gateway vyhozená mobilem): není na co čekat, platí #1153."""
     client = MockIB()

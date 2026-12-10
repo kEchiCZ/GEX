@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from ib_async import IB, Contract, Future, RealTimeBarList, Ticker
@@ -123,6 +124,7 @@ from gexlens_engine.instruments import (
     merge_symbols,
     next_cycle_wait,
     parse_multiplier,
+    partial_run_symbols,
     plan_instruments,
     read_watchlist,
 )
@@ -3765,8 +3767,10 @@ async def main() -> None:
             # výpadek nezboural běžící instrumenty. Po záměrném odpojení
             # (ruční přepojení, změna spojení) se na spojení nejdřív čeká,
             # jinak by pipeline vznikla degradovaně z cache (#1884).
-            if manager.state is not ConnectionState.CONNECTED and (
-                reconnect_grace.holds_start(time.monotonic()) or not degraded_start_possible(symbol)
+            if not reconnect_grace.allows_start(
+                connected=manager.state is ConnectionState.CONNECTED,
+                now_s=time.monotonic(),
+                degraded_possible=partial(degraded_start_possible, symbol),
             ):
                 continue
             try:
@@ -3884,8 +3888,7 @@ async def main() -> None:
         else:
             run_list = [
                 pipelines[symbol]
-                for symbol in plan.start
-                if symbol in pipelines and symbol not in full_run_symbols
+                for symbol in partial_run_symbols(plan.start, pipelines, full_run_symbols)
             ]
         # Rozklad objemu na tisky (#1007) smí pod midpointem říkat „struktura"
         # jen když trade větev pro instrument opravdu běžela — jinak NULL.

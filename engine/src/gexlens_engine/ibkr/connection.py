@@ -222,8 +222,9 @@ class ConnectionManager:
         výpadek pozná). Stav RECONNECTING platí hned — holé `disconnect()` by
         supervisor poznal až heartbeatem a do té doby by stav hlásil CONNECTED (#1884).
 
-        Vrací, jestli bylo API socket před odpojením připojené.
-        Volat JEN mimo US RTH — reconnect je ~1–2 min díra ve sběru.
+        Vrací, jestli bylo API socket před odpojením připojené. Remediace #877
+        volá JEN mimo US RTH (reconnect je ~1–2 min díra ve sběru); ruční
+        přepojení z UI je rozhodnutí uživatele a jde kdykoli.
         """
         was_connected = self._client.isConnected()
         self._set_state(ConnectionState.RECONNECTING, f"vynucený reconnect: {reason}")
@@ -341,6 +342,12 @@ class ConnectionManager:
                     self._client.disconnect()
                 return False
 
+        if not self._client.isConnected():
+            # Socket zavřel souběžný `force_reconnect` (ruční přepojení během obnovy
+            # subskripcí): CONNECTED nad mrtvým socketem by pustil pipeline do
+            # degradovaného startu (#1884) — zpátky na reconnect
+            self._set_state(ConnectionState.RECONNECTING, "spojení zavřeno během obnovy subskripcí")
+            return False
         self._set_state(ConnectionState.CONNECTED, "spojení navázáno, subskripce obnoveny")
         return True
 
