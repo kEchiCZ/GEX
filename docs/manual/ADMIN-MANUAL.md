@@ -1944,6 +1944,12 @@ spojení s IBKR, nebo Gateway vyhozená souběhem s mobilem — API port odmít�
   tasty, řetěz/OI/svíčky fallbacky. Záznam se nepoužije, když je starší než
   14 dní, front kontrakt expiroval nebo nemá dnešní expiraci → pipeline pak
   čeká na IBKR (čistá instalace, roll během výpadku).
+- **Po záměrném odpojení** (Přepojit IBKR #950, změna spojení ze Settings #446)
+  se degradovaný start odkládá: pipeline čekají na spojení nejvýš 60 s
+  (`RECONNECT_GRACE_S`, #1884) a vzniknou hned po stavu CONNECTED s plnou discovery
+  a backfillem. Teprve když se IBKR do 60 s nevrátí, platí degradovaný start
+  z cache. Dřív vznikly degradovaně ve stejné iteraci jako odpojení (24. 11.
+  řetěz ES 302 → 160 kontraktů na hodiny, backfill přeskočen).
 - **Cyklus pipeline bere spot z tasty** (`spot_override`), takže GEX ani hlídač
   barů nepočítají nad cenou z doby výpadku. Pod mechanikou v6 (#1600, ADR-0057 doplněk
   23. 10.) má spot cyklu stáří (`compute/spot.resolve_spot`): IBKR `ticker.last` (tick ≤ 30 s,

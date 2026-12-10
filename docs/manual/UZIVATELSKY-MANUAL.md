@@ -1489,6 +1489,9 @@ a (v bloku Tastytrade) **Přepojit tastytrade**:
   minuty"; IBKR se odpojí a supervisor se připojí znovu (včetně restartu
   pipeline), tastytrade zavře DXLink socket a znovu se přihlásí i se všemi
   subskripcemi.
+- Graf IBKR naskočí hned po navázání spojení, s celým řetězem a doplněnou
+  historií (#1884). Když se IBKR do 60 s nevrátí, pipeline vzniknou
+  z posledního známého řetězu a dat z tastytrade (degradovaný start, #1153).
 - Rozhoduj se podle řádku **Zdroj dat** nad tlačítkem: když ukazuje `tasty`,
   IBKR data nedodává a přepojení IBKR je na místě; když je vše `ibkr` a graf
   přesto stojí, zkus nejdřív tastytrade.

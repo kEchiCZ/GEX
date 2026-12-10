@@ -215,6 +215,43 @@ class SetupCooldown:
         return released
 
 
+#: Jak dlouho po záměrném odpojení IBKR pipeline čekají na spojení, než smí
+#: startovat degradovaně z cache (#1884). Ruční přepojení 24. 11. 2026 trvalo 15 s
+#: (odpojení 08:36:49, `Synchronization complete` 08:37:04 UTC).
+RECONNECT_GRACE_S = 60.0
+
+
+class ReconnectGrace:
+    """Odklad degradovaného startu po záměrném odpojení IBKR (#1884).
+
+    Ruční přepojení z UI (#950) i změna spojení ze Settings (#446) odpojí API
+    a zastaví pipeline. Smyčka je zakládá znovu ve stejné iteraci, kdy spojení
+    ještě není navázané, takže je degradovaný start (#1153) postavil z cache:
+    24. 11. řetěz ES 302 → 160 kontraktů na hodiny a backfill přeskočen, ač IBKR
+    běželo za 15 s. Po záměrném odpojení se proto na spojení čeká nejvýš
+    `grace_s`; potom platí degradovaný start jako při skutečném výpadku.
+    Odklad končí navázáním spojení (`connected`).
+    """
+
+    def __init__(self, grace_s: float = RECONNECT_GRACE_S) -> None:
+        self._grace_s = grace_s
+        self._since: float | None = None
+
+    def disconnected(self, now_s: float) -> None:
+        """Záměrné odpojení v čase `now_s` (monotónní sekundy)."""
+        self._since = now_s
+
+    def connected(self) -> bool:
+        """Spojení je navázané; True = ukončilo odklad (smyčka má pipeline založit hned)."""
+        ended = self._since is not None
+        self._since = None
+        return ended
+
+    def holds_start(self, now_s: float) -> bool:
+        """Start bez spojení se odkládá: od záměrného odpojení neuplynulo `grace_s`."""
+        return self._since is not None and now_s - self._since < self._grace_s
+
+
 def greeks_watch_applies(
     expiry: str,
     now: dt.datetime,

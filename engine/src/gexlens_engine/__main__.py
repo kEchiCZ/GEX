@@ -110,6 +110,7 @@ from gexlens_engine.instance import (
 from gexlens_engine.instruments import (
     InstrumentPipeline,
     InstrumentSetupError,
+    ReconnectGrace,
     SetupCooldown,
     WatchlistReader,
     advance_oi_archives,
@@ -3554,6 +3555,21 @@ async def main() -> None:
             logger.info("Reconnect ruší cooldown setupu: %s", ", ".join(released))
 
     manager.on_resubscribe(release_cooldown_after_reconnect)
+
+    # Po záměrném odpojení IBKR čekají pipeline na spojení, ne na cache (#1884)
+    reconnect_grace = ReconnectGrace()
+
+    def end_reconnect_grace(event: StatusEvent) -> None:
+        """Spojení po záměrném odpojení je zpět: smyčku probudit, ať pipeline vzniknou hned.
+
+        Bez probuzení by se založily až v další minutě, stav CONNECTED přichází
+        až po obnově subskripcí (`ConnectionManager._try_connect`).
+        """
+        if event.state is ConnectionState.CONNECTED and reconnect_grace.connected():
+            logger.info("IBKR po záměrném odpojení zase připojeno — pipeline startují (#1884)")
+            watchlist_listener.trigger()
+
+    manager.on_status(end_reconnect_grace)
     desired = merge_symbols(settings.symbol_list, await read_watchlist(watchlist_reader))
     desired_symbols[:] = desired
     cycle = 0
@@ -3680,6 +3696,7 @@ async def main() -> None:
                     settings.ibkr_port,
                 )
                 ib.disconnect()
+                reconnect_grace.disconnected(time.monotonic())
                 restart_pipelines = True
                 # Cooldown patřil starému spojení — na novém portu/hostu se
                 # musí zkusit hned, jinak uživatel opraví Settings a graf
@@ -3693,6 +3710,7 @@ async def main() -> None:
                     # Odpojením se supervisor sám připojí znovu, stejně jako
                     # u změny hostu/portu výš; subskripce patřily starému spojení
                     ib.disconnect()
+                    reconnect_grace.disconnected(time.monotonic())
                     restart_pipelines = True
                     setup_cooldown.clear()
                 else:
@@ -3714,9 +3732,11 @@ async def main() -> None:
             # jsou IBKR volání, takže by cyklus co minutu spálil pokus, spadl
             # na ConnectionError a zaplnil log. Existující pipeline se NEruší —
             # `plan.stop` se řídí watchlistem, ne stavem spojení, aby krátký
-            # výpadek nezboural běžící instrumenty.
-            if manager.state is not ConnectionState.CONNECTED and not degraded_start_possible(
-                symbol
+            # výpadek nezboural běžící instrumenty. Po záměrném odpojení
+            # (ruční přepojení, změna spojení) se na spojení nejdřív čeká,
+            # jinak by pipeline vznikla degradovaně z cache (#1884).
+            if manager.state is not ConnectionState.CONNECTED and (
+                reconnect_grace.holds_start(time.monotonic()) or not degraded_start_possible(symbol)
             ):
                 continue
             try:

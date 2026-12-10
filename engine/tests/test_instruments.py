@@ -35,9 +35,11 @@ from gexlens_engine.instruments import (
     CYCLE_PHASE_S,
     OI_ARCHIVE_RESERVE_S,
     OI_RETRY_CYCLES,
+    RECONNECT_GRACE_S,
     SETUP_RETRY_CYCLES,
     SETUP_RETRY_FIRST_CYCLES,
     InstrumentPipeline,
+    ReconnectGrace,
     SetupCooldown,
     WatchlistReader,
     advance_oi_archives,
@@ -339,6 +341,46 @@ def test_setup_cooldown_tick_na_prazdnem_nespadne() -> None:
     cooldown = SetupCooldown()
     cooldown.tick()
     assert not cooldown.blocked("ES")
+
+
+# ── Odklad degradovaného startu po záměrném odpojení IBKR (#1884) ──
+
+
+def test_reconnect_grace_rucni_prepojeni_ceka_na_spojeni_ne_na_cache() -> None:
+    """24. 11.: přepojení z UI v 08:36:49, IBKR zpět za 15 s — start až po spojení."""
+    grace = ReconnectGrace()
+    grace.disconnected(1000.0)
+    # Stejná iterace smyčky jako odpojení: pipeline nevzniká degradovaně z cache
+    assert grace.holds_start(1000.0) is True
+    assert grace.holds_start(1015.0) is True
+    # CONNECTED ukončí odklad právě jednou (probuzení smyčky), pak se zakládá plně
+    assert grace.connected() is True
+    assert grace.holds_start(1015.0) is False
+    assert grace.connected() is False
+
+
+def test_reconnect_grace_bez_spojeni_po_stropu_pusti_degradovany_start() -> None:
+    """Spojení se po přepojení nevrátí (Gateway vyhozená mobilem): po stropu platí #1153."""
+    grace = ReconnectGrace()
+    grace.disconnected(1000.0)
+    assert grace.holds_start(1000.0 + RECONNECT_GRACE_S - 0.1) is True
+    assert grace.holds_start(1000.0 + RECONNECT_GRACE_S) is False
+
+
+def test_reconnect_grace_bez_zamerneho_odpojeni_nic_neodklada() -> None:
+    """Skutečný výpadek IBKR (Error 1100, 9. 12. při rollu) jde dál cestou #1153."""
+    grace = ReconnectGrace()
+    assert grace.holds_start(0.0) is False
+    # CONNECTED po běžném reconnectu smyčku nebudí
+    assert grace.connected() is False
+
+
+def test_reconnect_grace_nove_odpojeni_pocita_strop_znovu() -> None:
+    grace = ReconnectGrace(grace_s=60.0)
+    grace.disconnected(0.0)
+    grace.disconnected(50.0)
+    assert grace.holds_start(100.0) is True
+    assert grace.holds_start(110.0) is False
 
 
 # ── Watchlist z DB ─────────────────────────────────────────────────
