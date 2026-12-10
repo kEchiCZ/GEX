@@ -333,9 +333,13 @@ class Settings(BaseSettings):
     # Řádek snapshotu se zapíše dál, ale se skutečným stářím (ne sentinelem),
     # aby bylo zpětně poznat, co bylo čerstvé.
     quote_max_age_s: float = Field(default=900.0, gt=0)
-    # Alert greeks_stalled: podíl stale kontraktů nad prahem po N sweepech
+    # Alert greeks_stalled: podíl stale kontraktů nad prahem po N sweepech (sweep =
+    # minutový cyklus). 5 (#1870, Rozhodnuto 10. 12. v #1385): ES 20. 11. 2026 přišlo
+    # s prahem 3 pět alertů na výpadky farem IBKR a Wi-Fi ~4, 4, 4, 4 a 10,5 min,
+    # všechny obnovené samy; s 5 jen na ten 10,5min. Badge pokrytí greeks ukazuje
+    # výpadek hned, alert je pro výpadek, který trvá.
     greeks_stall_share: float = Field(default=0.1, gt=0, le=1)
-    greeks_stall_cycles: int = Field(default=3, ge=1)
+    greeks_stall_cycles: int = Field(default=5, ge=1)
 
     # Tichá ztráta 5s barů (#221): alert po N minutách bez baru při živém spotu
     bars_stall_alert_minutes: int = Field(default=3, ge=1)

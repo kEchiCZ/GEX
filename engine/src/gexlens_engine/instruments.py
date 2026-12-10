@@ -1886,24 +1886,28 @@ class InstrumentPipeline:
             return
         share = metrics.stale_count / metrics.total if metrics.total else 0.0
         if event == "stalled":
+            # Bez rady „restart TWS“ (#1870): spojení vede přes IB Gateway a výpadky
+            # farem IBKR nebo sítě (ES 20. 11. 2026, celý řetěz rovnoměrně) se
+            # obnoví samy. Co dělat, když data po reconnectu nechodí, řeší #1880.
+            cycles = self.settings.greeks_stall_cycles
             logger.error(
-                "Greeks %s nechodí pro %d z %d kontraktů (%.0f %%) ≥ %d sweepů — "
-                "TWS je přestala počítat; zvaž restart TWS",
+                "Greeks %s nechodí pro %d z %d kontraktů (%.0f %%) %d sweepů po sobě (#1870)",
                 self.symbol,
                 metrics.stale_count,
                 metrics.total,
                 share * 100,
-                self.settings.greeks_stall_cycles,
+                cycles,
             )
             await self.publisher.publish(
                 "alerts",
                 {
                     "kind": "greeks_stalled",
                     "symbol": self.symbol,
-                    "message": f"TWS nedodává Greeks pro {metrics.stale_count} z "
-                    f"{metrics.total} kontraktů {self.symbol} ({share:.0%}) — dotčené "
-                    "striky se přestaly počítat do GEX, zdí i Max Painu, aby výpočty "
-                    "nestály na zmrzlých datech. Pomáhá restart TWS.",
+                    "message": f"IBKR nedodává Greeks pro {metrics.stale_count} z "
+                    f"{metrics.total} kontraktů {self.symbol} ({share:.0%}) už ~{cycles} min "
+                    "— dotčené striky se přestaly počítat do GEX, zdí i Max Painu, aby "
+                    "výpočty nestály na zmrzlých datech. Krátké výpadky farem IBKR nebo "
+                    "sítě se obnoví samy, návrat se ohlásí.",
                     "ts": now.timestamp(),
                 },
             )
