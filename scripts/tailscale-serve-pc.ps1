@@ -8,10 +8,9 @@
 # Podmínky (krok vlastníka, ADMIN-MANUAL kap. 14): Tailscale na PC přihlášený (`tailscale up`)
 # a v admin konzoli tailnetu zapnuté MagicDNS a HTTPS Certificates.
 #
-# .env nemění (Defender „Řízený přístup ke složkám“ zápis pwsh do repa blokuje): když adresa
-# UI chybí v GEXLENS_ALLOWED_ORIGINS, vypíše, co doplnit; API ji načte až po recreate
-# (`docker compose up -d --no-deps api`, v pauze Globexu). Adresa ts.net patří jen do .env,
-# nikdy do repa.
+# GEXLENS_ALLOWED_ORIGINS netřeba: `tailscale serve` předá Host stránky, nginx ho pošle API
+# a kontrola Origin u WebSocketu (#542) projde jako same-origin (ověřeno 10. 12. 2026 v #1850:
+# vlastní Origin 101, cizí 403). Adresa ts.net do repa nepatří.
 #
 # Použití:  pwsh -NoProfile -File scripts/tailscale-serve-pc.ps1 [-WhatIf]
 [CmdletBinding(SupportsShouldProcess)]
@@ -23,7 +22,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib/DockerHost.ps1')
-. (Join-Path $PSScriptRoot 'lib/OpsAlert.ps1')
 
 if (-not $Tailscale) {
     $Tailscale = (Get-Command tailscale -ErrorAction SilentlyContinue).Source
@@ -62,11 +60,4 @@ if (Test-TailscaleServeProxy "$($serve.Out)" $Target) {
     Write-Step "ZMĚNA: tailscale serve $origin → $Target"
 }
 
-# Kontrola Origin u WebSocketu (#542): adresa UI musí být v GEXLENS_ALLOWED_ORIGINS
-if (Test-OriginListed (Get-OpsAlertSetting 'GEXLENS_ALLOWED_ORIGINS') $origin) {
-    Write-Step "GEXLENS_ALLOWED_ORIGINS adresu UI obsahuje."
-} else {
-    Write-Warning ("GEXLENS_ALLOWED_ORIGINS v .env adresu UI neobsahuje: doplň $origin (více adres oddělit čárkou), " +
-        'pak v pauze Globexu docker compose up -d --no-deps api. Bez toho UI z mobilu nedostane živá data (WebSocket 1008).')
-}
 Write-Step "UI PC v tailnetu: $origin"

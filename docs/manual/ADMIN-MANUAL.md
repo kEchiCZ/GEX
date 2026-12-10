@@ -2567,9 +2567,9 @@ adresu čte stav PC (pojistka dvou aktivních, F11 #1808). Agenta PC nepotřebuj
    `tailscale serve --bg --https=443 http://127.0.0.1:8080`; `tailscale.exe` hledá v PATH, pak vedle
    služby Tailscale (instalace mimo Program Files). Je to `serve`, ne `funnel`: nic mimo tailnet, porty PC
    na veřejné síti se nemění.
-3. Skript zkontroluje `GEXLENS_ALLOWED_ORIGINS` (kontrola `Origin` u WebSocketu, #542). `.env` sám nemění
-   (Defender blokuje zápis pwsh do repa); chybí-li adresa UI, vypíše, co doplnit, a API ji načte až po
-   `docker compose up -d --no-deps api` v pauze Globexu.
+3. `GEXLENS_ALLOWED_ORIGINS` na PC netřeba: `tailscale serve` předá Host stránky, nginx ho pošle API
+   a kontrola `Origin` u WebSocketu (#542) projde jako same-origin. Ověřeno 10. 12. 2026 (#1850):
+   `/api/ws/live` přes ts.net adresu s vlastním Origin 101, s cizím 403.
 4. **Kontejner na PC → server přes tailnet** (podmínka #1851): z kontejneru na PC musí projít
    `GET https://<server>.<tailnet>.ts.net/api/instance` a spojení na SSH (22) a sftp restic (2222)
    serveru (banner `SSH-2.0-…`). Ověření z image API (jen standardní knihovna), v Git Bash:
