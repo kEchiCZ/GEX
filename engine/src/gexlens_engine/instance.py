@@ -13,7 +13,8 @@ Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnov
   po SIGTERM (`docker stop`, nasazení, #1849) dopsal minutu a recordery a odpojil se od zdrojů.
   Čeká na ně orchestrace přepnutí (#1808), se změnou role ho páruje `role_changed_at`.
 - `gateway_state.json` (#1850) a `idle.json` (#1806) zapisují služby hostitele, API je jen
-  přeposílá v `GET /instance`.
+  přeposílá v `GET /instance`. Služba Gateway serveru (`scripts/gateway-control.ps1`) píše
+  přes CLI níže (`gateway-state`), tvar souboru tak drží jen tento modul.
 - `versions/<služba>.json`: revize image, kterou služba zapsala při startu (#1848).
 
 Role se čte na začátku každé minuty. Poškozený soubor je chyba, role se z něj nehádá: při
@@ -58,6 +59,8 @@ BUILD_SHA_ENV = "GEXLENS_BUILD_SHA"
 IBKR_KEYS = ("ibkr_host", "ibkr_port", "ibkr_client_id")
 #: Přepínač „IBKR na serveru“ (ADR-0063 bod 8): čte ho služba Gateway na serveru (#1850)
 IBKR_ON_SERVER_KEY = "ibkr_on_server"
+#: Bez klíče v souboru stroje je přepínač zapnutý (výchozí podle #1850)
+IBKR_ON_SERVER_DEFAULT = True
 #: Adresa druhého stroje (`https://…`, jediný zdroj, #1848): `GET /instance` a 409 v prohlížení
 PEER_URL_KEY = "peer_url"
 MACHINE_KEYS = (*IBKR_KEYS, IBKR_ON_SERVER_KEY, PEER_URL_KEY)
@@ -309,6 +312,84 @@ def write_role(
         {"role": role.value, "epoch": epoch, "changed_at": _iso(changed_at)},
     )
     return InstanceState(role, epoch, changed_at, present=True), True
+
+
+class GatewayState(StrEnum):
+    """Stav kontejneru IB Gateway na serveru v `gateway_state.json` (#1850)."""
+
+    RUNNING = "running"
+    STOPPED = "stopped"
+
+
+class GatewayReason(StrEnum):
+    """Proč Gateway běží nebo stojí (#1850; F18b #1976 přidá čekání na přihlášení)."""
+
+    #: role aktivní a přepínač „IBKR na serveru“ zapnutý
+    ACTIVE = "active"
+    #: role prohlížení: IBKR drží aktivní stroj (ADR-0063 bod 2)
+    VIEWER = "viewer"
+    #: přepínač „IBKR na serveru“ vypnutý: server jede jen přes tasty (ADR-0063 bod 8)
+    IBKR_OFF = "ibkr_off"
+    #: stav stroje nejde přečíst nebo zásah do kontejneru selhal; Gateway zůstala, jak byla
+    ERROR = "error"
+
+
+#: Délka `detail` v `gateway_state.json`, stejný strop jako u požadavků z UI
+GATEWAY_DETAIL_MAX = 500
+
+
+def read_ibkr_on_server(data_dir: Path) -> bool:
+    """Přepínač „IBKR na serveru“ z `instance_settings.json`; bez souboru nebo klíče zapnuto.
+
+    Čte jen tento klíč: chyba jiného nastavení stroje (např. `peer_url`) Gateway neřídí.
+    Neplatná hodnota je `InstanceError`, přepínač se z ní nehádá.
+    """
+    path = local_dir(data_dir) / SETTINGS_FILE
+    data = _read_json_object(path)
+    if data is None:
+        return IBKR_ON_SERVER_DEFAULT
+    parsed = _parse_machine(data, path, (IBKR_ON_SERVER_KEY,))
+    return bool(parsed.get(IBKR_ON_SERVER_KEY, IBKR_ON_SERVER_DEFAULT))
+
+
+def gateway_target(role: Role, ibkr_on_server: bool) -> tuple[GatewayState, GatewayReason]:
+    """Má Gateway na serveru běžet? (#1850, ADR-0063 body 2 a 8)
+
+    Běží jen na aktivním stroji se zapnutým přepínačem; prohlížení má přednost před přepínačem.
+    """
+    if role is Role.VIEWER:
+        return GatewayState.STOPPED, GatewayReason.VIEWER
+    if not ibkr_on_server:
+        return GatewayState.STOPPED, GatewayReason.IBKR_OFF
+    return GatewayState.RUNNING, GatewayReason.ACTIVE
+
+
+def write_gateway_state(
+    data_dir: Path,
+    state: GatewayState,
+    reason: GatewayReason,
+    detail: str | None = None,
+    *,
+    now: Callable[[], dt.datetime] = _utcnow,
+) -> bool:
+    """Zapíše `gateway_state.json`, jen když se stav, důvod nebo detail změnil; vrací, zda psal.
+
+    `changed_at` je čas poslední změny: služba Gateway běží při každém zápisu role nebo
+    nastavení stroje i po startu systému a beze změny soubor nepřepisuje. Poškozený soubor
+    se přepíše novým stavem.
+    """
+    text = detail.strip()[:GATEWAY_DETAIL_MAX] if detail and detail.strip() else None
+    record: dict[str, object] = {"state": state.value, "reason": reason.value, "detail": text}
+    try:
+        current = read_local_object(data_dir, GATEWAY_STATE_FILE)
+    except InstanceError as exc:
+        logger.error("Poškozený stav Gateway se přepíše: %s", exc)
+        current = None
+    if current is not None and all(current.get(key) == value for key, value in record.items()):
+        return False
+    changed_at = now().astimezone(dt.UTC).replace(microsecond=0)
+    write_local_object(data_dir, GATEWAY_STATE_FILE, {**record, "changed_at": _iso(changed_at)})
+    return True
 
 
 def read_local_object(data_dir: Path, name: str) -> dict[str, object] | None:
@@ -701,24 +782,63 @@ def _viewer_status(gate: RoleGate) -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="python -m gexlens_engine.instance",
-        description="Role stroje (data/local/instance.json, #1847)",
-    )
-    parser.add_argument("command", choices=("role",), help="role: vypíše active nebo viewer")
-    parser.add_argument(
+    """CLI pro úlohy hostitele (#1857) a službu Gateway serveru (#1850).
+
+    - `role`: vypíše `active` nebo `viewer`;
+    - `gateway`: JSON s rolí, přepínačem IBKR a cílovým stavem Gateway (`gateway_target`);
+    - `gateway-state STAV DŮVOD [--detail TEXT]`: zapíše `gateway_state.json` (jen při změně)
+      a vypíše `changed` nebo `unchanged`.
+    Neplatný soubor stavu stroje = text chyby na stderr a kód 2.
+    """
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
         "--data-dir",
         type=Path,
         default=Path(os.environ.get("GEXLENS_DATA_DIR", "data")),
         help="datový adresář (výchozí GEXLENS_DATA_DIR, jinak ./data)",
     )
+    parser = argparse.ArgumentParser(
+        prog="python -m gexlens_engine.instance",
+        description="Stav stroje v data/local/ (#1847, #1850)",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("role", parents=[common], help="vypíše active nebo viewer")
+    commands.add_parser(
+        "gateway", parents=[common], help="JSON: role, ibkr_on_server, state, reason (#1850)"
+    )
+    state_cmd = commands.add_parser(
+        "gateway-state", parents=[common], help="zapíše gateway_state.json (#1850)"
+    )
+    state_cmd.add_argument("state", choices=[item.value for item in GatewayState])
+    state_cmd.add_argument("reason", choices=[item.value for item in GatewayReason])
+    state_cmd.add_argument("--detail", default=None)
     args = parser.parse_args(argv)
+    data_dir: Path = args.data_dir
     try:
-        state = read_instance(args.data_dir)
+        if args.command == "role":
+            print(read_instance(data_dir).role.value)
+        elif args.command == "gateway":
+            role = read_instance(data_dir).role
+            ibkr_on_server = read_ibkr_on_server(data_dir)
+            state, reason = gateway_target(role, ibkr_on_server)
+            payload = {
+                "role": role.value,
+                "ibkr_on_server": ibkr_on_server,
+                "state": state.value,
+                "reason": reason.value,
+            }
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            changed = write_gateway_state(
+                data_dir,
+                GatewayState(args.state),
+                GatewayReason(args.reason),
+                args.detail,
+            )
+            print("changed" if changed else "unchanged")
     except InstanceError as exc:
         print(f"chyba: {exc}", file=sys.stderr)
         return 2
-    print(state.role.value)
     return 0
 
 
