@@ -801,3 +801,125 @@ def test_cli_role_poskozeny_soubor(tmp_path: Path, capsys: pytest.CaptureFixture
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "chyba" in captured.err
+
+
+# --- služba Gateway serveru (#1850) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("role", "machine", "expected"),
+    [
+        # bez souborů: role aktivní, přepínač výchozí zapnuto → Gateway běží
+        (None, None, ("active", True, "running", "active")),
+        ("active", {}, ("active", True, "running", "active")),
+        ("active", {"ibkr_on_server": True}, ("active", True, "running", "active")),
+        ("active", {"ibkr_on_server": False}, ("active", False, "stopped", "ibkr_off")),
+        # prohlížení má přednost před zapnutým přepínačem
+        ("viewer", {"ibkr_on_server": True}, ("viewer", True, "stopped", "viewer")),
+        ("viewer", {"ibkr_on_server": False}, ("viewer", False, "stopped", "viewer")),
+        # chyba jiného klíče stroje Gateway neřídí
+        ("active", {"peer_url": "ftp://x"}, ("active", True, "running", "active")),
+    ],
+)
+def test_cli_gateway(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    role: str | None,
+    machine: dict[str, object] | None,
+    expected: tuple[str, bool, str, str],
+) -> None:
+    if role is not None:
+        write_role(tmp_path, role)
+    if machine is not None:
+        write_machine(tmp_path, machine)
+
+    assert instance.main(["gateway", "--data-dir", str(tmp_path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["role"], out["ibkr_on_server"], out["state"], out["reason"]) == expected
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"instance.json": "{"},
+        {"instance_settings.json": json.dumps({"ibkr_on_server": "ano"})},
+        {"instance_settings.json": "[]"},
+    ],
+)
+def test_cli_gateway_neplatny_soubor_je_chyba(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str]
+) -> None:
+    (tmp_path / "local").mkdir()
+    for name, content in files.items():
+        (tmp_path / "local" / name).write_text(content, encoding="utf-8")
+
+    assert instance.main(["gateway", "--data-dir", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "chyba" in captured.err
+
+
+def test_gateway_state_zapis_jen_pri_zmene(tmp_path: Path) -> None:
+    times = iter([T0, T0 + dt.timedelta(minutes=5), T0 + dt.timedelta(minutes=9)])
+
+    def now() -> dt.datetime:
+        return next(times)
+
+    state_file = tmp_path / "local" / "gateway_state.json"
+    assert instance.write_gateway_state(
+        tmp_path, instance.GatewayState.RUNNING, instance.GatewayReason.ACTIVE, now=now
+    )
+    first = json.loads(state_file.read_text(encoding="utf-8"))
+    assert first == {
+        "state": "running",
+        "reason": "active",
+        "detail": None,
+        "changed_at": "2026-12-02T15:30:00Z",
+    }
+    # týž stav: soubor ani changed_at se nemění (služba běží při každém zápisu role)
+    assert not instance.write_gateway_state(
+        tmp_path, instance.GatewayState.RUNNING, instance.GatewayReason.ACTIVE, "  ", now=now
+    )
+    assert json.loads(state_file.read_text(encoding="utf-8")) == first
+    # jiný důvod je změna
+    assert instance.write_gateway_state(
+        tmp_path, instance.GatewayState.STOPPED, instance.GatewayReason.VIEWER, now=now
+    )
+    second = json.loads(state_file.read_text(encoding="utf-8"))
+    assert (second["state"], second["reason"], second["changed_at"]) == (
+        "stopped",
+        "viewer",
+        "2026-12-02T15:35:00Z",
+    )
+
+
+def test_gateway_state_poskozeny_soubor_prepise_a_zkrati_detail(tmp_path: Path) -> None:
+    (tmp_path / "local").mkdir()
+    state_file = tmp_path / "local" / "gateway_state.json"
+    state_file.write_text("{", encoding="utf-8")
+
+    assert instance.write_gateway_state(
+        tmp_path,
+        instance.GatewayState.RUNNING,
+        instance.GatewayReason.ERROR,
+        "x" * 900,
+        now=lambda: T0,
+    )
+    data = json.loads(state_file.read_text(encoding="utf-8"))
+    assert data["reason"] == "error"
+    assert data["detail"] == "x" * instance.GATEWAY_DETAIL_MAX
+
+
+def test_cli_gateway_state(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["gateway-state", "stopped", "ibkr_off", "--data-dir", str(tmp_path)]
+    assert instance.main(args) == 0
+    assert capsys.readouterr().out.strip() == "changed"
+    assert instance.main(args) == 0
+    assert capsys.readouterr().out.strip() == "unchanged"
+    stored = instance.read_local_object(tmp_path, instance.GATEWAY_STATE_FILE)
+    assert stored is not None
+    assert (stored["state"], stored["reason"]) == ("stopped", "ibkr_off")
+    # neznámý stav odmítne argparse (kód 2), soubor zůstane
+    with pytest.raises(SystemExit) as excinfo:
+        instance.main(["gateway-state", "waiting", "active", "--data-dir", str(tmp_path)])
+    assert excinfo.value.code == 2

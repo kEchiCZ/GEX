@@ -630,3 +630,145 @@ def test_parametry_ulohy_do_prikazu() -> None:
     )
     target = r" -BackupTarget 'E:\Zálohy PG\it''s'"
     assert result == {"empty": "", "none": "", "target": target}
+
+
+# --- služba Gateway serveru (#1850) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("target", "container", "expected"),
+    [
+        ("running", "running", "none"),  # běžící Gateway se nerestartuje (push IB Key)
+        ("running", "restarting", "none"),
+        ("running", "paused", "none"),
+        ("running", "exited", "start"),
+        ("running", "created", "start"),
+        ("running", "dead", "start"),
+        ("running", "", "start"),  # kontejner není (první start, po `compose down`)
+        ("stopped", "running", "stop"),
+        ("stopped", "restarting", "stop"),
+        ("stopped", " paused\n", "stop"),
+        ("stopped", "exited", "none"),
+        ("stopped", "", "none"),
+    ],
+)
+def test_gateway_akce_podle_cile_a_kontejneru(target: str, container: str, expected: str) -> None:
+    assert _pwsh(f"Resolve-GatewayAction -Target '{target}' -Container \"{container}\"") == expected
+
+
+def test_gateway_neznamy_cil_se_odmitne() -> None:
+    assert PWSH is not None
+    done = subprocess.run(
+        [
+            PWSH,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f". '{LIB / 'DockerHost.ps1'}'; Resolve-GatewayAction -Target 'waiting' -Container ''",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode != 0
+
+
+def test_sluzba_gateway_cte_parser_enginu_a_nerestartuje() -> None:
+    script = (REPO / "scripts" / "gateway-control.ps1").read_text(encoding="utf-8-sig")
+    # Rozhodnuto 10. 12. v #1094, 2 A: role a přepínač z parseru enginu, stav týmž modulem
+    assert "@('gateway')" in script
+    assert "'gateway-state'" in script
+    assert "Resolve-GatewayAction" in script
+    assert "ConvertFrom-Json" in script
+    # běžící Gateway se nikdy nerestartuje (nový login = push IB Key)
+    assert "restart" not in script.replace("nerestartuje", "")
+    assert "@('up', '-d', 'ib-gateway')" in script
+    assert "@('stop', 'ib-gateway')" in script
+    # -WhatIf nic nemění
+    assert "SupportsShouldProcess" in script
+    assert "ShouldProcess('ib-gateway'" in script
+
+
+def test_jednotky_gateway_a_bootstrap() -> None:
+    systemd = REPO / "scripts" / "systemd"
+    path_unit = (systemd / "gexlens-gateway.path").read_text(encoding="utf-8")
+    service = (systemd / "gexlens-gateway.service").read_text(encoding="utf-8")
+    assert "PathChanged=/srv/gexlens/data/local/instance.json" in path_unit
+    assert "PathChanged=/srv/gexlens/data/local/instance_settings.json" in path_unit
+    assert "Also=gexlens-gateway.service" in path_unit
+    assert "User=gex" in service
+    assert "scripts/gateway-control.ps1" in service
+    assert "WantedBy=multi-user.target" in service  # po rebootu se stav řídí souborem
+    bootstrap = (REPO / "scripts" / "server" / "bootstrap.sh").read_text(encoding="utf-8")
+    # Rozhodnuto 10. 12. v #1094: 3 A data/local se skupinou gex, 4 A zapnutí jednotky
+    assert 'ensure_dir "$ROOT/data/local" 2775 "$APP_UID:gex"' in bootstrap
+    assert "gexlens-gateway.path" in bootstrap
+    assert "sync --all-packages --no-dev --frozen" in bootstrap
+
+
+_SERVE = json.dumps(
+    {
+        "TCP": {"443": {"HTTPS": True}},
+        "Web": {
+            "stroj.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8080"}}}
+        },
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("status", "target", "expected"),
+    [
+        (_SERVE, "http://127.0.0.1:8080", True),
+        (_SERVE, "http://127.0.0.1:8081", False),
+        ("", "http://127.0.0.1:8080", False),  # nic nenastaveno
+        ("{}", "http://127.0.0.1:8080", False),
+        (
+            json.dumps({"Web": {"x:443": {"Handlers": {"/": {"Path": "/srv"}}}}}),
+            "http://127.0.0.1:8080",
+            False,
+        ),
+    ],
+)
+def test_tailscale_serve_proxy(status: str, target: str, expected: bool) -> None:
+    quoted = status.replace("'", "''")
+    assert _pwsh(f"Test-TailscaleServeProxy '{quoted}' '{target}'") is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://stroj.example.ts.net", True),
+        ("https://jiny.example.ts.net, https://stroj.example.ts.net/", True),
+        ("https://jiny.example.ts.net", False),
+        ("", False),
+    ],
+)
+def test_origin_v_seznamu_jako_api(value: str, expected: bool) -> None:
+    assert _pwsh(f"Test-OriginListed '{value}' 'https://stroj.example.ts.net'") is expected
+
+
+def test_bootstrap_instaluje_kazdou_zapinanou_jednotku() -> None:
+    # Nález ověřovatele #1850: glob kroku jednotek bez *.path by gexlens-gateway.path
+    # nenainstaloval a bootstrap by skončil na „jednotka … chybí“
+    bootstrap = (REPO / "scripts" / "server" / "bootstrap.sh").read_text(encoding="utf-8")
+    loop = next(line for line in bootstrap.splitlines() if "scripts/systemd/*." in line)
+    enabled = next(
+        line for line in bootstrap.splitlines() if line.startswith("readonly UNITS_ENABLE=")
+    )
+    units = enabled.split("(", 1)[1].split(")", 1)[0].split()
+    assert "gexlens-gateway.path" in units
+    for unit in units:
+        assert (REPO / "scripts" / "systemd" / unit).is_file(), unit
+        assert f"/scripts/systemd/*.{unit.rsplit('.', 1)[1]}" in loop, unit
+
+
+def test_obnova_serveru_nespusti_gateway_mimo_sluzbu() -> None:
+    # Holé `up -d` by Gateway spustilo i v roli prohlížení (push IB Key); rozhoduje služba
+    restore = (REPO / "scripts" / "restore.sh").read_text(encoding="utf-8")
+    assert "\ndocker compose up -d\n" not in restore
+    assert "grep -vx -e ib-gateway -e ib-gateway-init" in restore
+    assert 'docker compose up -d --no-deps "${services[@]}"' in restore
+    assert "scripts/gateway-control.ps1" in restore

@@ -1,8 +1,8 @@
 # Docker a WSL na hostiteli — sdílené funkce provozních skriptů, které Docker
 # zastavují, restartují nebo aktualizují (kompaktace VHDX #1127, aktualizace WSL
 # a Docker Desktop v pauze a hlídač Dockeru #1552), a brány úloh hostitele: zavřený
-# trh (Test-MarketClosed) a role stroje (Get-MachineRole, Resolve-RoleAction, #1857).
-# Jedna definice místo kopií.
+# trh (Test-MarketClosed) a role stroje (Get-MachineRole, Resolve-RoleAction, #1857),
+# služba Gateway serveru (Resolve-GatewayAction, #1850). Jedna definice místo kopií.
 #
 # Použití:  . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
 #           . (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
@@ -250,6 +250,52 @@ function Resolve-RoleAction {
         'viewer' { if ($Task -eq 'docker-watchdog') { return 'docker-only' } return 'skip' }
         default { return 'run-alert' }
     }
+}
+
+# Běží kontejner IB Gateway? (#1850) Stav z `docker compose ps -a --format '{{.State}}'`:
+# running, restarting a paused = Gateway drží (nebo zkouší) relaci IBKR; created, exited,
+# dead a '' (kontejner není) = stojí. Čistá funkce kvůli testům.
+function Test-GatewayUp([AllowEmptyString()][AllowNull()][string]$Container) {
+    "$Container".Trim() -in 'running', 'restarting', 'paused'
+}
+
+# Co služba Gateway serveru (#1850, ADR-0063 body 2 a 8) udělá s kontejnerem ib-gateway —
+# čistá funkce kvůli testům:
+#   $Target     cílový stav z `python -m gexlens_engine.instance gateway` (gateway_target)
+#   $Container  stav kontejneru (Test-GatewayUp)
+# Vrací start | stop | none. Běžící Gateway se nerestartuje: nový login = push IB Key
+# na telefon vlastníka (Rozhodnuto 19. 11.).
+function Resolve-GatewayAction {
+    param(
+        [Parameter(Mandatory)][ValidateSet('running', 'stopped')][string]$Target,
+        [AllowEmptyString()][AllowNull()][string]$Container = ''
+    )
+    $up = Test-GatewayUp $Container
+    if ($Target -eq 'running') { if ($up) { return 'none' } return 'start' }
+    if ($up) { return 'stop' }
+    'none'
+}
+
+# Proxuje `tailscale serve` na $Target? (#1850, tailscale-serve-pc.ps1) Stejné čtení jako
+# krok stage_tailscale v bootstrap.sh: libovolný handler webu s Proxy = $Target. $StatusJson
+# je výstup `tailscale serve status --json` (prázdný = nic nenastaveno). Čistá funkce kvůli testům.
+function Test-TailscaleServeProxy([AllowEmptyString()][AllowNull()][string]$StatusJson, [Parameter(Mandatory)][string]$Target) {
+    if (-not "$StatusJson".Trim()) { return $false }
+    $web = ($StatusJson | ConvertFrom-Json -AsHashtable)['Web']
+    if (-not $web) { return $false }
+    foreach ($site in $web.Values) {
+        if (-not $site -or -not $site['Handlers']) { continue }
+        foreach ($handler in $site['Handlers'].Values) { if ($handler -and $handler['Proxy'] -eq $Target) { return $true } }
+    }
+    $false
+}
+
+# Je $Origin v hodnotě GEXLENS_ALLOWED_ORIGINS? Stejné dělení jako API
+# (`security.load_allowed_origins`: čárky, mezery, koncové lomítko). Čistá funkce kvůli testům.
+function Test-OriginListed([AllowEmptyString()][AllowNull()][string]$Value, [Parameter(Mandatory)][string]$Origin) {
+    $want = $Origin.Trim().TrimEnd('/')
+    foreach ($item in "$Value" -split ',') { if ($item.Trim().TrimEnd('/') -eq $want) { return $true } }
+    $false
 }
 
 # Smí noční záloha (#1804) připojit repo restic do kontejneru ops? Čistá funkce kvůli

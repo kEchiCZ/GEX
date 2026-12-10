@@ -274,9 +274,9 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
 - **Týdenní IB Key na serveru:** plný login **neděle 22:30** (TZ Europe/Prague,
   `TWS_COLD_RESTART`); nepotvrzený push → ještě 2 pokusy po ~10 min (**nejvýš 3 pushe**), pak
   Gateway stojí a server jede přes tasty. Po otevření trhu Telegram a tlačítko „Přihlásit IBKR
-  na serveru“ (#1850). Denní restart bez hesla zůstává **vždy v pauze Globexu**: dnešní
+  na serveru“ (F18b #1976). Denní restart bez hesla zůstává **vždy v pauze Globexu**: dnešní
   `AUTO_RESTART_TIME` 23:05 Europe/Prague padne v týdnech posunu letního času do otevřeného
-  trhu, proto ho #1850 převede do pásma America/Chicago (16:05 CT, Rozhodnuto 19. 11.). Nedělní
+  trhu, proto ho F18b #1976 převede do pásma America/Chicago (16:05 CT, Rozhodnuto 19. 11.). Nedělní
   plný login zůstává
   22:30 Europe/Prague.
 

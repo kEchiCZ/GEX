@@ -322,7 +322,8 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
 | `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine a news-engine při startu procesu (v obou rolích) | `GET /instance` |
 | `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807, #1850), `GET /instance` |
-| `gateway_state.json`, `idle.json` | stav Gateway serveru (#1850), stav nečinnosti (#1806); tvar určí ty fáze | služby hostitele | `GET /instance` (přeposílá beze změny) |
+| `gateway_state.json` | stav IB Gateway serveru (#1850): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, `viewer`, `ibkr_off` = přepínač „IBKR na serveru“ vypnutý, `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
+| `idle.json` | stav nečinnosti (#1806); tvar určí ta fáze | služba hostitele | `GET /instance` (přeposílá beze změny) |
 
 **Bez `instance.json` je role aktivní** a PC se chová přesně jako před #1847. Engine
 i news-engine čtou roli **na začátku každé minuty**.
@@ -381,7 +382,7 @@ Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
   Obnova DB z druhého stroje by jinak doplnila cizí hodnotu: PC má v PG `ibkr_port 4001`,
   server nic, takže při migraci PC → server by engine serveru šel na port TWS PC.
 - **Settings UI zapisuje** `ibkr_host`, `ibkr_port`, `ibkr_client_id`, `ibkr_on_server`
-  a `peer_url` stávajícím `PUT /settings/{klíč}` do souboru, ne do PG, a probudí engine
+  (bez klíče zapnuto; čte ho služba Gateway serveru, kap. 14) a `peer_url` stávajícím `PUT /settings/{klíč}` do souboru, ne do PG, a probudí engine
   (NOTIFY jako u ostatních nastavení). `GET /settings` je ukazuje ze souboru. Neplatná hodnota
   je 422 a soubor se nezmění; `null` klíč odebere (pak platí `.env`).
 - **Jednorázová migrace:** bez souboru ho API založí při startu (a při prvním čtení Settings
@@ -2342,9 +2343,12 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 | GEXLens update-offhours | WSL a Docker Desktop aktualizovat jen v pauze Globexu, před aktualizací Docker Desktopu záloha PG (#1552, kap. 13.4) | denně 23:10 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-update-offhours-task.ps1` (cíl zálohy PG `-BackupTarget`) | `%LOCALAPPDATA%\GEXLens\logs\update-offhours.log` | ne (WSL ani Docker Desktop tam nejsou); automatické aktualizace systému nastavit tak, aby Docker nerestartovaly mimo pauzu |
 | GEXLens compact-vhdx | kompaktace VHDX Docker Desktopu nad prahem (VHDX ≥ 40 GB a ≥ 10 GB k vrácení; #1127, #1277, kap. 13.4) | po, st, pá 23:05 a so 10:00 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-compact-vhdx-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\compact-vhdx.log` | ne (VHDX má jen Docker Desktop) |
 | GEXLens docker úklid | rollback tagy a piny `sha-*` (3 image na jméno, image kontejneru nikdy, #1825, #1567), build cache starší 7 dnů, osiřelé image; alert `disk_low` do zvonku (#1127, kap. 13.4) | so 08:00 | obě, role se nečte | `pwsh -File scripts/register-docker-cleanup-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log` | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` (so 08:00 Europe/Prague, týž skript, hlídka místa přes `df`, log `journalctl -u gexlens-docker-cleanup`); instaluje a zapíná `bootstrap.sh` (#1567) |
-| GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}` (`OnCalendar` v Europe/Prague bez ohledu na pásmo serveru, `PATH` s `/usr/local/bin` pro `uv`; uživatele `gex` ve skupině `docker` zakládá `bootstrap.sh`); jednotku instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 spolu s `uv sync --all-packages` v `/srv/gexlens` (role a rozvrh trhu z `.venv`; 9. 12. 2026 tam `.venv` není; Rozhodnuto 9. 12. v #1094, 2 A) |
+| GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}` (`OnCalendar` v Europe/Prague bez ohledu na pásmo serveru, `PATH` s `/usr/local/bin` pro `uv`; uživatele `gex` ve skupině `docker` zakládá `bootstrap.sh`); jednotku instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A); role a rozvrh trhu z `.venv`, který zakládá `bootstrap.sh` (`uv sync --all-packages --no-dev --frozen`, #1850) |
 | GEXLens backup-postgres (na PC odregistrovaná 9. 12. 2026, nahradila ji backup-nightly, Rozhodnuto 9. 12. v #1094) | noční záloha PostgreSQL: `backup-postgres.ps1` (dump, hlavička PGDMP, celé čtení `pg_restore`, rotace 14 dumpů v `D:\Programy\GEX\zalohy-pg`) s limitem 20 min; čeká na zámek údržby (kompaktace, aktualizace), deploy a ruční zálohu; selhání dumpu = upozornění Noční údržba, přeskočení (aplikace vypnutá, Docker neodpovídá) jen při dumpu starším 36 h (#1566) | denně 23:50 | jen aktivní; v prohlížení tichý konec ještě před hlídkou stáří dumpu (PG je kopie ze synchronizace) | `pwsh -File scripts/register-backup-postgres-task.ps1` (cíl dumpů `-Target`) | `%LOCALAPPDATA%\GEXLens\logs\backup-postgres.log` | potřeba: timer systemd s `pg_dump` a kopie mimo server (#1094) |
 | GEXLens backup-nightly | noční záloha restic do repa na T7 (#1804, kap. 14 „Noční záloha restic“): čeká na zámek údržby a deploy, repo připojí jen s hotovým repem, tj. se souborem `config` (`Get-BackupRepoState`; repo je bez hesla, Rozhodnuto 6. 12. B), spustí kontejner `ops` v revizi image běžícího API; řádky `ALERT:` a selhání = upozornění Noční údržba. Jediný spouštěč bez dohánění zmeškaných nocí (Rozhodnuto 19. 11. v #1094) | denně 23:15 | rozhoduje `ops`: jen aktivní, v prohlížení stav „přeskočeno — prohlížení“ | `pwsh -File scripts/register-backup-nightly-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-nightly.log` | časovač systemd se stejným `docker compose run` (F7b #1805) |
+
+Jen na serveru běží navíc **služba Gateway** (`scripts/systemd/gexlens-gateway.{path,service}`, #1850): IB Gateway
+podle role stroje a přepínače „IBKR na serveru“ (kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník.
 
 Jednorázové úlohy `GEXLens-deploy-engine` a `GEXLens-deploy-engine-600` ze srpna 2026 (odložený deploy
 přes `scripts/deploy-engine-offhours.cmd`) už proběhly a vlastník je 15. 10. 2026 smazal; nepřenášejí se. Pravidelnou zálohu PG dělá od #1566
@@ -2369,7 +2373,7 @@ Dumpy leží na D:, stejně jako VHDX — selhání disku D: přežije jen kopie
    Spustitelný soubor akce Task Scheduler v PATH uživatele nehledá, proto plná cesta; skripty pak PATH
    uživatele vidí (`uv` v `~\.local\bin` stačí). Hlídač, update-offhours a backup-postgres volají pwsh přes
    `conhost.exe --headless` (bez okna).
-4. `uv sync --all-packages`: hlídač Dockeru bere rozvrh trhu se svátky z Pythonu v `.venv` repa
+4. `uv sync --all-packages` (na serveru ho dělá `bootstrap.sh` bez dev závislostí, #1850): hlídač Dockeru bere rozvrh trhu se svátky z Pythonu v `.venv` repa
    (bez něj náhradou `Get-GlobexClock` bez svátků, s varováním v logu). Hlídač, walk-forward a backup-postgres
    z něj čtou i roli stroje (kap. 5, #1857); bez `.venv` upozorní a běží jako na aktivním stroji.
    Walk-forward potřebuje `uv`.
@@ -2496,16 +2500,72 @@ zprovoznění serveru jsou v epice #1094 (bootstrap #1802). Co k tomu má repo d
 | IB Gateway jako služba | `compose.server.yml` | vždy `-f compose.yml -f compose.server.yml`; image `ghcr.io/gnzsnz/ib-gateway:stable` (IBC + Xvfb), **API na `ib-gateway:4003`** (socat relay — 4001 je uvnitř kontejneru jen localhost), nic nepublikuje, VNC vypnuté |
 | Username a heslo | `.env` → `IBKR_DATA_USERID`; `secrets/ibkr_password` (mimo git; práva 644 v `secrets/` s právy 700) | **druhý (datový) username** účtu (#737), nikdy hlavní — souběh s PC nebo mobilem by shodil Gateway. Do zaplacení subskripce druhého username IBKR market data nedodá (354, zpožděná engine odmítá) a server bere data z tasty fallbackem (kap. 11): dočasná odchylka od R5 a R1, konec po #1856 (ADR-0063 bod 8). Heslo zapisuje vlastník přes SSH bez ozvěny: `read -rs P; printf '%s' "$P" > secrets/ibkr_password; unset P`, pak `chmod 644` — Gateway v kontejneru čte jako uid 1000 (ne `gex`) a compose mimo Swarm `uid`/`mode` secretu ignoruje, takže s 600 skončí na Permission denied (#1803); soubor na hostiteli chrání adresář 700 |
 | Založení druhého username | Client Portal hlavním uživatelem: Settings → Users & Access Rights → **+** u Users | druhý username je nový **uživatel** k obchodnímu účtu, ne nový účet a ne reset hesla. Na „Is this a secondary user for the primary account holder?“ odpovědět **Yes** (údaje převezme z účtu). Práva: User Settings — nechat Market Data a Subscriber Status (k tomu Security Question Changes, IP Restrictions), zbytek vypnout; **Trading Access → TWS zapnuté** (IB Gateway bez obchodního přístupu nepřihlásí, objednávky blokuje `READ_ONLY_API`); Funding Access a Account Settings Access vše vypnout (výchozí stav je vše zaškrtnuté; poplatky za data platí účet, právo vkladu netřeba). Pak hlavní uživatel potvrdí v Pending Items **Trader Authorization**, nový uživatel se poprvé přihlásí do Client Portalu (potvrzení e-mailu, **změna hesla** — do secretu jde až nové heslo, status Non-Professional, nic nekupovat). IBKR žádost zpracuje do dalšího pracovního dne (přijetí do 11:00 ET). IB Key pro nového uživatele: IBKR Mobile → More → Two-Factor Authentication → Add User (Android), na iPhonu z přihlašovací obrazovky IB Key Authentication → Add User. **Před prvním startem Gateway se nový uživatel jednou přihlásí do Client Portalu na webu** (push IB Key + jednorázové ověření e-mailem): do té doby push pro login Gateway nechodil vůbec, přihlášení v mobilní aplikaci nestačilo (#1803, 24. 11.). Druhým username se pak nepřihlašovat do TWS ani k obchodování v mobilu (shodí Gateway na serveru) |
-| Reautentizace | `AUTO_RESTART_TIME` 23:05 (denně bez hesla; v týdnech posunu letního času padne do otevřeného trhu, #1850 ho převede do America/Chicago 16:05 CT), `TWS_COLD_RESTART` neděle 22:30 (plný login, TZ kontejneru Europe/Prague) | IB Key push v neděli 22:30 potvrzuje vlastník na telefonu. Podle ADR-0063 bod 11 nejvýš 3 pushe (první + 2 pokusy po ~10 min), pak Gateway stojí, server jede přes tasty, po otevření trhu Telegram a tlačítko „Přihlásit IBKR na serveru“ — limit pokusů implementuje #1850; do té doby `RELOGIN_AFTER_TWOFA_TIMEOUT=yes` login po 180 s opakuje bez limitu, dokud vlastník push nepotvrdí (samotné `TWOFA_TIMEOUT_ACTION=restart` nový push nepošle, IBC jen čeká — #1803). Přihlášení druhého username jinde (web, mobil) odhlásí běžící Gateway: „Re-login is required“, IBC se znovu přihlásí a přijde nový push |
+| Reautentizace | `AUTO_RESTART_TIME` 23:05 (denně bez hesla; v týdnech posunu letního času padne do otevřeného trhu, F18b #1976 ho převede do America/Chicago 16:05 CT), `TWS_COLD_RESTART` neděle 22:30 (plný login, TZ kontejneru Europe/Prague) | IB Key push v neděli 22:30 potvrzuje vlastník na telefonu. Podle ADR-0063 bod 11 nejvýš 3 pushe (první + 2 pokusy po ~10 min), pak Gateway stojí, server jede přes tasty, po otevření trhu Telegram a tlačítko „Přihlásit IBKR na serveru“ — limit pokusů implementuje F18b #1976; do té doby `RELOGIN_AFTER_TWOFA_TIMEOUT=yes` login po 180 s opakuje bez limitu, dokud vlastník push nepotvrdí (samotné `TWOFA_TIMEOUT_ACTION=restart` nový push nepošle, IBC jen čeká — #1803). Přihlášení druhého username jinde (web, mobil) odhlásí běžící Gateway: „Re-login is required“, IBC se znovu přihlásí a přijde nový push |
 | Past host/port v DB | Settings UI → host `ib-gateway`, port `4003` | hodnota z DB přebíjí `.env` i compose (#446/#992); po obnově dumpu z PC tam zůstal domácí `4001`. Trvale řeší nastavení stroje mimo synchronizaci (ADR-0063 bod 3, #1847, #1848) |
 | Název projektu | `compose.yml` → `name: gex` | kontejnery `gex-*` a image `gex-engine` nezávisle na názvu adresáře (`/srv/gexlens`) — deploy skript a rollback tag s nimi počítají |
 | Deploy | `pwsh scripts/deploy-engine-offhours.ps1 -Server` | `-Server` přidá override; zóna Chicago se hledá jako `America/Chicago` i `Central Standard Time` |
-| Walk-forward | `scripts/systemd/gexlens-walkforward.{service,timer}` | náhrada Task Scheduleru; po–pá 23:30 Europe/Prague, `Persistent=true`; instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (`sudo systemctl enable --now gexlens-walkforward.timer` po `uv sync --all-packages`) |
+| Walk-forward | `scripts/systemd/gexlens-walkforward.{service,timer}` | náhrada Task Scheduleru; po–pá 23:30 Europe/Prague, `Persistent=true`; instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (`sudo systemctl enable --now gexlens-walkforward.timer`; `.venv` zakládá `bootstrap.sh`) |
 | Úklid Dockeru a hlídka místa | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` | `docker-cleanup.ps1` jako `gex` v sobotu 08:00 Europe/Prague; málo místa = alert `disk_low` do zvonku a jednotka `failed`; instaluje a zapíná `bootstrap.sh` (#1567); ruční běh nanečisto `sudo -u gex pwsh -File /srv/gexlens/scripts/docker-cleanup.ps1 -WhatIf`, stav `systemctl list-timers 'gexlens-*'` |
+| Gateway podle role a přepínače | `scripts/systemd/gexlens-gateway.{path,service}`, `scripts/gateway-control.ps1` | viz „Služba Gateway“ níže (#1850) |
 | Ostatní úlohy hostitele | kap. 13.6 | co z Task Scheduleru PC na serveru odpadá a co chybí (upozornění na výpadek Dockeru, záloha PG #1566) |
-| Přístup k UI | `tailscale serve --bg --https=443 http://127.0.0.1:8080` (nastaví `bootstrap.sh`) | `GEXLENS_BIND_ADDR` zůstává loopback, `GEXLENS_ALLOWED_ORIGINS=https://<host>.<tailnet>.ts.net` (bootstrap ho doplní do `.env`); na veřejném rozhraní nic dovnitř, SSH přes Tailscale |
+| Přístup k UI | `tailscale serve --bg --https=443 http://127.0.0.1:8080` (nastaví `bootstrap.sh`; na PC `scripts/tailscale-serve-pc.ps1`, viz „PC v tailnetu“ níže) | `GEXLENS_BIND_ADDR` zůstává loopback, `GEXLENS_ALLOWED_ORIGINS=https://<host>.<tailnet>.ts.net` (bootstrap ho doplní do `.env`); na veřejném rozhraní nic dovnitř, SSH přes Tailscale |
 | Docker × firewall | řetězec `DOCKER-USER` zahazuje vše z veřejného rozhraní do kontejnerů; Oracle v `/etc/iptables/rules.v4`, jinde v `/etc/ufw/after.rules` (`bootstrap.sh`) | druhá pojistka vedle loopback bindu; kontrola vždy `nmap` zvenčí |
 | Swap | `zram-tools`, `ALGO=zstd`, `PERCENT=25` (`bootstrap.sh`) | naměřeno 5,3 GB (kap. 13.2 + `docker stats` 9. 9. 2026): Oracle A1 12 GB (~44 %), plán B 8 GB; zram kryje špičky RTH, práh pro větší plán je 85 % (brána F6, ADR-0063 bod 11) |
+
+#### Služba Gateway (#1850, ADR-0063 body 2 a 8)
+
+IB Gateway běží jen na aktivním stroji se zapnutým přepínačem **IBKR na serveru** (nastavení stroje
+`ibkr_on_server` v `data/local/instance_settings.json`, bez klíče zapnuto). Server jede na druhém username,
+takže TWS na PC ani mobil neruší; v roli prohlížení by ale Gateway zbytečně držela relaci a paměť
+a po každém odhlášení posílala žádost o IB Key.
+
+| Role | Přepínač | Gateway | `gateway_state.json` |
+|---|---|---|---|
+| aktivní | zapnuto (i bez klíče) | běží; běžící se **nerestartuje** (nový login = push IB Key) | `running` / `active` |
+| aktivní | vypnuto | `docker compose stop ib-gateway`, engine jede přes tasty (degradovaný start #1153) | `stopped` / `ibkr_off` |
+| prohlížení | cokoli | `docker compose stop ib-gateway` | `stopped` / `viewer` |
+
+- **Spouštění:** `gexlens-gateway.path` sleduje `data/local/instance.json` a `instance_settings.json`
+  (API je zapisuje přes přejmenování, `PathChanged=` to zachytí) a spustí `gexlens-gateway.service`
+  (`scripts/gateway-control.ps1`). Služba běží i po startu systému, takže **po rebootu se stav Gateway
+  řídí souborem**: zastavenou Gateway Docker s `restart: unless-stopped` nespustí a služba ji případně dorovná.
+  Změna role nebo přepínače během zásahu = další kolo (nejvýš 5).
+- **Zdroj pravdy:** roli a přepínač čte parser enginu `python -m gexlens_engine.instance gateway` z `.venv`
+  repa (Rozhodnuto 10. 12. v #1094, 2 A; `.venv` zakládá `bootstrap.sh`), stav zapisuje týž modul
+  (`gateway-state`). Poškozený soubor stavu stroje = Gateway se nemění, stav `error` s důvodem, jednotka `failed`.
+- **Práva:** služba běží jako `gex` (skupina `docker`); `data/local` má 2775 se skupinou `gex` jako
+  `data/reports` (Rozhodnuto 10. 12., 3 A). Kontejnery docker socket nemají (#542).
+- **Nasazení:** `bootstrap.sh` jednotky instaluje a `gexlens-gateway.path` zapíná (Rozhodnuto 10. 12., 4 A);
+  první stav zapíše `sudo systemctl start gexlens-gateway.service`. Stack se na serveru nasazuje vždy
+  s `--no-deps` a výčtem služeb (`up -d --no-deps engine api news-engine frontend`): samotné `up -d`
+  nebo `up -d engine` by zastavenou Gateway spustilo (engine na ni má `depends_on`).
+- **Kontrola:** `journalctl -u gexlens-gateway` (řádek `Role …, IBKR na serveru … → Gateway …; akce: …`),
+  `python scripts/prod.py --target server api instance` (`gateway_state`), nanečisto
+  `sudo -u gex pwsh -NoProfile -File /srv/gexlens/scripts/gateway-control.ps1 -WhatIf`.
+- **Mimo tuto službu (F18b #1976):** limit 3 pushů IB Key, stav „čeká na přihlášení“, požadavek
+  `ibkr_login` z tlačítka, Telegram a denní restart v čase America/Chicago.
+
+#### PC v tailnetu (#1850)
+
+Když je aktivní PC, otevře se jeho UI z mobilu přes `https://<stroj>.<tailnet>.ts.net` a server přes tuto
+adresu čte stav PC (pojistka dvou aktivních, F11 #1808). Agenta PC nepotřebuje, TWS přihlašuje vlastník.
+
+1. **Krok vlastníka (jednou):** Tailscale na PC přihlášený (`tailscale up`); v admin konzoli tailnetu
+   zapnuté MagicDNS a HTTPS Certificates (už platí pro server).
+2. `pwsh -NoProfile -File scripts/tailscale-serve-pc.ps1` (nanečisto `-WhatIf`): idempotentně
+   `tailscale serve --bg --https=443 http://127.0.0.1:8080`; `tailscale.exe` hledá v PATH, pak vedle
+   služby Tailscale (instalace mimo Program Files). Je to `serve`, ne `funnel`: nic mimo tailnet, porty PC
+   na veřejné síti se nemění.
+3. Skript zkontroluje `GEXLENS_ALLOWED_ORIGINS` (kontrola `Origin` u WebSocketu, #542). `.env` sám nemění
+   (Defender blokuje zápis pwsh do repa); chybí-li adresa UI, vypíše, co doplnit, a API ji načte až po
+   `docker compose up -d --no-deps api` v pauze Globexu.
+4. **Kontejner na PC → server přes tailnet** (podmínka #1851): z kontejneru na PC musí projít
+   `GET https://<server>.<tailnet>.ts.net/api/instance` a spojení na SSH (22) a sftp restic (2222)
+   serveru (banner `SSH-2.0-…`). Ověření z image API (jen standardní knihovna), v Git Bash:
+   ```bash
+   docker run --rm --entrypoint python ghcr.io/kechicz/gex-python:latest -c "import socket, sys, urllib.request as u; h = sys.argv[1]; print(u.urlopen(f'https://{h}/api/instance', timeout=10).status); [print(p, socket.create_connection((h, p), 5).recv(64)) for p in (22, 2222)]" <server>.<tailnet>.ts.net
+   ```
+   Výsledek naživo je v #1850.
 
 #### Naměřeno při prvním startu na serveru (24. 11. 2026, #1803)
 
@@ -2915,7 +2975,9 @@ neověřuje manifest, sha256 zkontroluj sám (`sha256sum`, ve Windows `Get-FileH
 **Jiný poskytovatel (plán B) nebo nový server:** `bootstrap.sh` (výše), `git clone`,
 `.env` z `config/env.template` a tajemství ze správce hesel (heslo IB Gateway do
 `secrets/ibkr_password`), pak `scripts/restore.sh <balíček>`. Server po bootstrapu má jen
-`data/local/instance.json` a prázdnou DB, takže `--overwrite` není potřeba.
+`data/local/instance.json` a prázdnou DB, takže `--overwrite` není potřeba. `restore.sh` na závěr
+spustí stack bez IB Gateway (`up -d --no-deps` a výčet služeb) a o Gateway rozhodne služba Gateway
+podle role a přepínače (#1850): server po bootstrapu je v prohlížení, Gateway tedy zůstane stát.
 
 ### Noční záloha restic (F7a #1804, ADR-0063 bod 7)
 

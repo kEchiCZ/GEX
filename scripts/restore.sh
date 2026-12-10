@@ -4,7 +4,8 @@
 # Zastaví zapisující služby (engine, news-engine, api; postgres a IB Gateway běží
 # dál), spustí `python -m gexlens_api.restore` v kontejneru api přes
 # `docker compose run --rm` se zdrojem připojeným jen pro čtení, po úspěchu
-# nastartuje stack (`up -d`) a ověří /status. Ověření zdroje, pojistka cíle
+# nastartuje stack (`up -d` bez IB Gateway; tu spustí, nebo nechá stát služba
+# Gateway podle role a přepínače IBKR, #1850) a ověří /status. Ověření zdroje, pojistka cíle
 # i samotná obnova jsou v api/src/gexlens_api/restore.py (ADMIN-MANUAL kap. 14
 # „Obnova ze zálohy“). Protějšek pro PC je scripts/restore.ps1.
 #
@@ -79,7 +80,14 @@ if ((code != 0)); then
 fi
 
 echo "Startuji stack…"
-docker compose up -d
+# IB Gateway ne: holé `up -d` by ji spustilo i v roli prohlížení (bootstrap zakládá server
+# v prohlížení) a login by poslal push IB Key. O Gateway rozhoduje služba Gateway (#1850).
+mapfile -t services < <(docker compose config --services | grep -vx -e ib-gateway -e ib-gateway-init)
+docker compose up -d --no-deps "${services[@]}"
+if docker compose config --services | grep -qx ib-gateway; then
+  pwsh -NoProfile -File scripts/gateway-control.ps1 ||
+    echo "Služba Gateway selhala — IB Gateway podle role nastav ručně (journalctl -u gexlens-gateway, ADMIN-MANUAL kap. 14)" >&2
+fi
 address=$(docker compose port api 8000 | head -n 1)
 for _ in $(seq 1 30); do
   if body=$(curl -fsS --max-time 5 "http://$address/status"); then

@@ -28,9 +28,12 @@
 #     (port 22 adresy tailnetu obsluhuje Tailscale SSH), chroot /srv/restic, bez shellu a docker;
 #   - PowerShell 7 a uv (tarball s ověřeným sha256, stejné verze jako PC);
 #   - /srv/gexlens: git clone, data/ pro uid 10001 (#542), .env 600 a secrets/ 700 prázdné
-#     (hodnoty vkládá vlastník), data/local/instance.json s rolí prohlížení (epocha 0).
-#   - jednotky systemd ze scripts/systemd/ do /etc/systemd/system (#1567): zapne jen úklid Dockeru
-#     (sobota 08:00); walk-forward zapíná až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A).
+#     (hodnoty vkládá vlastník), data/local/instance.json s rolí prohlížení (epocha 0);
+#     data/local se skupinou gex se zápisem (stav Gateway, #1850);
+#   - .venv repa pro úlohy hostitele (`uv sync`, bez dev závislostí, #1850);
+#   - jednotky systemd ze scripts/systemd/ do /etc/systemd/system (#1567): zapne úklid Dockeru
+#     (sobota 08:00) a službu Gateway podle role a přepínače IBKR (#1850); walk-forward zapíná
+#     až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A).
 # Co nedělá: tajemství, `tailscale up` (přihlášení vlastníka), stack a IB Gateway (F6 #1803).
 #
 # Proměnné prostředí:
@@ -54,7 +57,8 @@ readonly DOCKER_PKGS=(docker-ce docker-ce-cli docker-ce-rootless-extras docker-b
 readonly STATE_DIR=/etc/gexlens
 readonly CLOSED_MARKER=$STATE_DIR/public-ssh-closed
 readonly PWSH_VERSION=7.6.9 UV_VERSION=0.11.26
-readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer) # jednotky zapnuté bootstrapem (#1567)
+# Jednotky zapnuté bootstrapem: úklid Dockeru (#1567), služba Gateway (#1850, Rozhodnuto 10. 12. v #1094, 4 A)
+readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer gexlens-gateway.path)
 
 CHANGES=0
 TODO=()
@@ -511,7 +515,9 @@ stage_repo() {
     changed "git clone $REPO_URL → $ROOT"
   fi
   ensure_dir "$ROOT/data" 755 "$APP_UID:$APP_UID"
-  ensure_dir "$ROOT/data/local" 755 "$APP_UID:$APP_UID"
+  # data/local: stav stroje píše API (uid 10001), stav Gateway služba Gateway jako gex (#1850,
+  # Rozhodnuto 10. 12. v #1094, 3 A): skupina gex se zápisem a setgid jako data/reports níže
+  ensure_dir "$ROOT/data/local" 2775 "$APP_UID:gex"
   # data/reports je verzovaný (git clone ho založí pro gex), zapisuje do něj engine (uid 10001,
   # KPI tasty) i gex (walk-forward, git pull): vlastník 10001, skupina gex se zápisem a setgid
   ensure_dir "$ROOT/data/reports" 2775 "$APP_UID:gex"
@@ -536,12 +542,25 @@ stage_repo() {
   fi
 }
 
+# Python z .venv repa pro úlohy hostitele (#1850, Rozhodnuto 10. 12. v #1094, 2 A): roli a přepínač
+# IBKR čte služba Gateway parserem enginu, zavřený trh `marketclock` (Test-MarketClosed). Podle
+# uv.lock bez dev závislostí; změnu zámku po `git pull` dorovná další běh bootstrapu.
+stage_venv() {
+  local uv=(sudo -u gex -H /usr/local/bin/uv --directory "$ROOT" sync --all-packages --no-dev --frozen)
+  if "${uv[@]}" --check -q >/dev/null 2>&1; then return 0; fi
+  if "${uv[@]}" -q; then
+    changed "$ROOT/.venv (uv sync --all-packages --no-dev --frozen)"
+  else
+    todo "uv sync v $ROOT selhal (služba Gateway bez .venv roli nepřečte): oprav příčinu, pak bootstrap znovu"
+  fi
+}
+
 # Jednotky systemd z klonu (#1567, Rozhodnuto 9. 12. v #1094, 1 A): instalace jen při rozdílu,
 # cesta /srv/gexlens v jednotkách se nahradí GEX_ROOT. Zapíná jen UNITS_ENABLE; ostatní časovače
 # (walk-forward) jen nainstaluje, zapne je migrace F12 #1809 (2 A). Nic nevypíná.
 stage_units() {
   local src unit content reload=0
-  for src in "$ROOT"/scripts/systemd/*.service "$ROOT"/scripts/systemd/*.timer; do
+  for src in "$ROOT"/scripts/systemd/*.service "$ROOT"/scripts/systemd/*.timer "$ROOT"/scripts/systemd/*.path; do
     [[ -f $src ]] || continue
     # Přes proměnnou, ne rourou: put_file v podshellu roury by nezapočítal změnu do CHANGES
     content=$(sed "s#/srv/gexlens#$ROOT#g" "$src")
@@ -638,6 +657,7 @@ main() {
   stage_sshd
   stage_tools
   stage_repo
+  stage_venv
   stage_units
   ((close_requested)) && close_public_ssh
   ((CLOSE_PUBLIC_SSH)) || todo "po ověření Tailscale SSH z PC: bootstrap --close-public-ssh (před vložením tajemství)"
