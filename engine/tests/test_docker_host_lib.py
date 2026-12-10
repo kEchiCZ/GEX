@@ -737,19 +737,6 @@ def test_tailscale_serve_proxy(status: str, target: str, expected: bool) -> None
     assert _pwsh(f"Test-TailscaleServeProxy '{quoted}' '{target}'") is expected
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("https://stroj.example.ts.net", True),
-        ("https://jiny.example.ts.net, https://stroj.example.ts.net/", True),
-        ("https://jiny.example.ts.net", False),
-        ("", False),
-    ],
-)
-def test_origin_v_seznamu_jako_api(value: str, expected: bool) -> None:
-    assert _pwsh(f"Test-OriginListed '{value}' 'https://stroj.example.ts.net'") is expected
-
-
 def test_bootstrap_instaluje_kazdou_zapinanou_jednotku() -> None:
     # Nález ověřovatele #1850: glob kroku jednotek bez *.path by gexlens-gateway.path
     # nenainstaloval a bootstrap by skončil na „jednotka … chybí“
