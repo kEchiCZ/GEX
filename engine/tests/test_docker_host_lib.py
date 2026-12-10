@@ -748,3 +748,27 @@ def test_tailscale_serve_proxy(status: str, target: str, expected: bool) -> None
 )
 def test_origin_v_seznamu_jako_api(value: str, expected: bool) -> None:
     assert _pwsh(f"Test-OriginListed '{value}' 'https://stroj.example.ts.net'") is expected
+
+
+def test_bootstrap_instaluje_kazdou_zapinanou_jednotku() -> None:
+    # Nález ověřovatele #1850: glob kroku jednotek bez *.path by gexlens-gateway.path
+    # nenainstaloval a bootstrap by skončil na „jednotka … chybí“
+    bootstrap = (REPO / "scripts" / "server" / "bootstrap.sh").read_text(encoding="utf-8")
+    loop = next(line for line in bootstrap.splitlines() if "scripts/systemd/*." in line)
+    enabled = next(
+        line for line in bootstrap.splitlines() if line.startswith("readonly UNITS_ENABLE=")
+    )
+    units = enabled.split("(", 1)[1].split(")", 1)[0].split()
+    assert "gexlens-gateway.path" in units
+    for unit in units:
+        assert (REPO / "scripts" / "systemd" / unit).is_file(), unit
+        assert f"/scripts/systemd/*.{unit.rsplit('.', 1)[1]}" in loop, unit
+
+
+def test_obnova_serveru_nespusti_gateway_mimo_sluzbu() -> None:
+    # Holé `up -d` by Gateway spustilo i v roli prohlížení (push IB Key); rozhoduje služba
+    restore = (REPO / "scripts" / "restore.sh").read_text(encoding="utf-8")
+    assert "\ndocker compose up -d\n" not in restore
+    assert "grep -vx -e ib-gateway -e ib-gateway-init" in restore
+    assert 'docker compose up -d --no-deps "${services[@]}"' in restore
+    assert "scripts/gateway-control.ps1" in restore

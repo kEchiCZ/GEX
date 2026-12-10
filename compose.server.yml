@@ -1,7 +1,10 @@
 # GEXLens — override pro Linux server (#1094, ADR-0063): IB Gateway jako kontejner.
 #
 # Použití (vždy S produkčním compose.yml, pořadí je závazné):
-#   docker compose -f compose.yml -f compose.server.yml up -d
+#   docker compose -f compose.yml -f compose.server.yml up -d --no-deps <služby>
+# IB Gateway spouští a zastavuje služba Gateway podle role a přepínače IBKR (#1850,
+# scripts/gateway-control.ps1): holé `up -d` nebo `up -d engine` (depends_on) by ji
+# spustilo i v roli prohlížení, proto nasazení vždy s --no-deps a výčtem služeb.
 #
 # Na PC (Docker Desktop) se TENTO soubor nepoužívá — tam TWS/Gateway běží na
 # hostiteli a engine chodí přes host.docker.internal (compose.yml).
@@ -25,7 +28,7 @@
 #   - Reautentizace IBKR: denní AUTO_RESTART_TIME bez hesla, týdenní cyklus
 #     řeší nedělní TWS_COLD_RESTART 22:30 + potvrzení IB Key push na telefonu.
 #     ADR-0063 bod 11: nejvýš 3 pushe (první + 2 pokusy po ~10 min), pak
-#     Gateway stojí a server jede přes tasty. Limit pokusů implementuje #1850;
+#     Gateway stojí a server jede přes tasty. Limit pokusů implementuje F18b #1976;
 #     do té doby RELOGIN_AFTER_TWOFA_TIMEOUT=yes opakuje login po 180 s bez
 #     limitu, dokud vlastník push nepotvrdí (v neděli 22:30 klidně celou noc;
 #     TWOFA_TIMEOUT_ACTION=restart sám nový push nepošle).

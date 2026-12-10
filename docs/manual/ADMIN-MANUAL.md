@@ -2975,7 +2975,9 @@ neověřuje manifest, sha256 zkontroluj sám (`sha256sum`, ve Windows `Get-FileH
 **Jiný poskytovatel (plán B) nebo nový server:** `bootstrap.sh` (výše), `git clone`,
 `.env` z `config/env.template` a tajemství ze správce hesel (heslo IB Gateway do
 `secrets/ibkr_password`), pak `scripts/restore.sh <balíček>`. Server po bootstrapu má jen
-`data/local/instance.json` a prázdnou DB, takže `--overwrite` není potřeba.
+`data/local/instance.json` a prázdnou DB, takže `--overwrite` není potřeba. `restore.sh` na závěr
+spustí stack bez IB Gateway (`up -d --no-deps` a výčet služeb) a o Gateway rozhodne služba Gateway
+podle role a přepínače (#1850): server po bootstrapu je v prohlížení, Gateway tedy zůstane stát.
 
 ### Noční záloha restic (F7a #1804, ADR-0063 bod 7)
 

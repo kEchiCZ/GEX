@@ -560,7 +560,7 @@ stage_venv() {
 # (walk-forward) jen nainstaluje, zapne je migrace F12 #1809 (2 A). Nic nevypíná.
 stage_units() {
   local src unit content reload=0
-  for src in "$ROOT"/scripts/systemd/*.service "$ROOT"/scripts/systemd/*.timer; do
+  for src in "$ROOT"/scripts/systemd/*.service "$ROOT"/scripts/systemd/*.timer "$ROOT"/scripts/systemd/*.path; do
     [[ -f $src ]] || continue
     # Přes proměnnou, ne rourou: put_file v podshellu roury by nezapočítal změnu do CHANGES
     content=$(sed "s#/srv/gexlens#$ROOT#g" "$src")
