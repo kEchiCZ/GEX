@@ -766,16 +766,27 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
     v 18:09 UTC, pak bez objemu až do řezu). Log bodu: „Kalibrace ρ ES 20261023
     2026-10-22: N stran s V ≥ 25, vyřazeno … bez měření po publikaci, … bez objemu
     u řezu“, den bez bodu „… — den bez bodu (ADR-0061 bod 3)“.
-  - **Archiv bez publikace** (`archive_without_publication`, #1952, pro ρ i α):
-    seance D bod nedá, když se strany řetězu s IBKR měřením v archivu D proti týmž
-    kontraktům předchozího obchodního dne (`OIEodRepository.ibkr_vs_previous_day`,
-    víkend se přeskočí) nezměnily ani jednou. CME tehdy OI za D−1 nevydalo a ΔOI
-    D+1 − D by sčítalo tok dvou seancí proti objemu jedné (ES 4. 12. 2026: archiv
-    12-04 = 12-03 ve 2 032 z 2 032 řádků, běžně se shoduje 43 %). Stráž „archivy
-    shodné“ hlídá jen dvojici D a D+1. Bez předchozího dne nebo bez společných stran
-    se nerozhoduje. Log „Kalibrace ρ ES 20261207 2026-12-04: archiv 2026-12-04 nenese
-    novou publikaci OI (IBKR strany shodné s 2026-12-03 ve N/N, #1952) — bod se
-    neukládá“. Zpětný dopočet (`scripts/recompute_fa_rho.py`) volá tutéž funkci.
+  - **Archiv bez publikace** (`archive_without_publication`, #1952 a #1965, pro ρ i α):
+    rozhodují strany řetězu s IBKR měřením v archivu D proti týmž kontraktům
+    předchozího obchodního dne (`OIEodRepository.ibkr_vs_previous_day`, víkend se
+    přeskočí). Když CME OI za D−1 nevydá, ΔOI D+1 − D sčítá tok dvou seancí proti
+    objemu jedné. Stráž „archivy shodné“ hlídá jen dvojici D a D+1.
+    - **Částečná publikace** (#1965): seance D bod nedá, když se ze stran do 1 %
+      od podkladu (`NEAR_UNDERLYING`; podklad = medián `und_price` řádků expirace
+      dne) změnilo méně než 15 % (`MIN_NEAR_CHANGED_SHARE`). Platí, pokud je takových
+      společných stran aspoň 10 (`MIN_NEAR_SIDES`). NQ 4. 12. 2026: u podkladu 0 z 96
+      změněných, na křídlech 18 ze 116. V historii 4. 8.–9. 12. 2026 je u běžného
+      dne 5. percentil podílu u NQ 23 % a u ES 76 %. Stráž vyřadí NQ 14. 8., 18. 8.
+      a 4. 12. a ES 20. 8. a 4. 12. Log „Kalibrace ρ NQ 20261207 2026-12-04: archiv
+      2026-12-04 nenese novou publikaci OI u podkladu (IBKR strany do 1 % od podkladu
+      změněné proti 2026-12-03 ve 0/96, práh 15 %, #1965) — bod se neukládá“.
+    - **Žádná změna** (#1952): pod 10 stranami u podkladu (den bez `und_price`)
+      seance bod nedá, když se strany řetězu nezměnily ani jednou (ES 4. 12. 2026:
+      archiv 12-04 = 12-03 ve 2 032 z 2 032 řádků, běžně se shoduje 43 %). Log
+      „… nenese novou publikaci OI (IBKR strany shodné s 2026-12-03 ve N/N, #1952)“.
+    - Bez předchozího dne nebo bez společných stran se nerozhoduje. Zpětný dopočet
+      (`scripts/recompute_fa_rho.py`) volá tutéž funkci. Značka `ibkr_oi_published`
+      ve `/status` (#1952 C) zůstává u pravidla „aspoň jedna změněná strana“.
   - **Dopočet promeškaných dnů** (`pending_rho_sessions`, #1668): ranní job projde
     seance po posledním bodu symbolu (`last_history_day`, bod jakéhokoli zdroje)
     až do předchozí seance, v pořadí dnů (EMA), nejvýš 5 (`CATCH_UP_SESSIONS`).

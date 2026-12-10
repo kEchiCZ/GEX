@@ -17,6 +17,7 @@ from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.ibkr.mock import MockOIFetcher
 from gexlens_engine.storage.oi_archive import (
     ContractSnapshot,
+    IbkrArchiveChange,
     OIArchiver,
     OIEodRepository,
     OIMiss,
@@ -662,3 +663,35 @@ def test_archive_version_nese_posledni_zapis_obou_zdroju(repository: OIEodReposi
     )
 
     assert repository.archive_version("ES", GUARD_EXPIRY, DAY_1) == (ibkr_at, tasty_at)
+
+
+def test_ibkr_vs_previous_day_pasmo_u_podkladu(repository: OIEodRepository) -> None:
+    """#1965: strany u podkladu = IBKR strany do 1 % od mediánu `und_price` řádků
+    expirace dne, okraje pásma včetně. Tasty řádek ani strana bez protějšku
+    předchozího dne se nepočítají."""
+    expiry = "20260720"
+    captured = dt.datetime(2026, 7, 16, 14, 0, tzinfo=dt.UTC)
+    repository.upsert_many(
+        [
+            OIRecord("ES", expiry, 7425.0, "C", DAY_2, 100.0, und_price=7490.0),
+            OIRecord("ES", expiry, 7500.0, "C", DAY_2, 100.0, und_price=7500.0),
+            OIRecord("ES", expiry, 7575.0, "C", DAY_2, 100.0, und_price=7600.0),
+            OIRecord("ES", expiry, 7580.0, "C", DAY_2, 100.0),  # mimo pásmo 7425–7575
+            OIRecord("ES", expiry, 7550.0, "P", DAY_2, 100.0),  # bez protějšku
+        ],
+        captured,
+    )
+    repository.upsert_many(
+        [OIRecord("ES", expiry, 7510.0, "C", DAY_2, 100.0)], tasty_captured_ts=captured
+    )
+    repository.upsert_many(
+        [
+            OIRecord("ES", expiry, strike, "C", DAY_1, oi)
+            for strike, oi in ((7425.0, 90.0), (7500.0, 100.0), (7575.0, 100.0))
+            + ((7580.0, 90.0), (7510.0, 90.0))
+        ],
+        captured - dt.timedelta(days=1),
+    )
+    assert repository.ibkr_vs_previous_day("ES", expiry, DAY_2) == IbkrArchiveChange(
+        DAY_1, common=4, changed=2, near_common=3, near_changed=1
+    )

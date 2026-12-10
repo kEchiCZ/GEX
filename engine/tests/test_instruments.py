@@ -60,6 +60,7 @@ from gexlens_engine.storage.meta import settings_table, watchlist_table
 from gexlens_engine.storage.oi_archive import (
     ArchiveResult,
     ContractSnapshot,
+    IbkrArchiveChange,
     OIArchiver,
     OIEodRepository,
     OIMiss,
@@ -3485,7 +3486,7 @@ async def test_publikace_oi_ibkr_az_po_cteni_po_okne_a_srovnani_jen_po_cteni(
     calls: list[dt.date] = []
     original = repository.ibkr_vs_previous_day
 
-    def counting(symbol: str, expiry: str, day: dt.date) -> tuple[dt.date, int, int] | None:
+    def counting(symbol: str, expiry: str, day: dt.date) -> IbkrArchiveChange | None:
         calls.append(day)
         return original(symbol, expiry, day)
 

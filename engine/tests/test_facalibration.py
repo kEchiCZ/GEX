@@ -1052,6 +1052,76 @@ def test_v6_bez_publikace_rozhoduji_jen_strany_s_ibkr_merenim(
     assert result is not None and result.day == monday
 
 
+NEAR = [7430.0 + 5 * i for i in range(20)]  # do 1 % od podkladu 7500 (#1965)
+WINGS = [7700.0 + 10 * i for i in range(10)]
+
+
+def _seed_partial(
+    settings: Settings,
+    oi_repo: OIEodRepository,
+    *,
+    near_changed: int,
+    und_price: float | None = 7500.0,
+    near: list[float] = NEAR,
+) -> None:
+    """Seance PREV s bodem ρ a archiv předchozího obchodního dne (4. 8.), proti kterému
+    se archiv seance změnil na všech křídlech, ale u podkladu jen na prvních
+    `near_changed` stranách (#1965, vzor NQ 4. 12. 2026)."""
+    before = dt.date(2026, 8, 4)
+    strikes = near + WINGS
+    _seed_rho(settings, oi_repo, strikes=strikes, doi=40.0)
+    oi_repo.upsert_many(
+        [
+            OIRecord("ES", EXPIRY_D1, strike, "C", PREV, 1000.0, und_price=und_price)
+            for strike in strikes
+        ],
+        _after_pub(settings, PREV),
+    )  # archiv seance s podkladem z denního snímku (#519)
+    oi_repo.upsert_many(
+        [
+            OIRecord("ES", EXPIRY_D1, strike, "C", before, 990.0 if i < near_changed else 1000.0)
+            for i, strike in enumerate(near)
+        ]
+        + [OIRecord("ES", EXPIRY_D1, strike, "C", before, 990.0) for strike in WINGS],
+        _after_pub(settings, before),
+    )
+
+
+@pytest.mark.parametrize(("near_changed", "point"), [(0, False), (2, False), (3, True), (20, True)])
+def test_v6_castecna_publikace_u_podkladu_bod_neda(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, near_changed: int, point: bool
+) -> None:
+    """#1965 (NQ 4. 12. 2026): CME vydalo nové OI jen na křídlech, u podkladu nese
+    archiv seance stav předchozího dne (0/96, na křídlech 18/116). Stráž „žádná
+    změna“ (#1952) to nepozná. Rozhoduje podíl změněných stran do 1 % od podkladu
+    s prahem 15 %: 2/20 bod nedá, 3/20 ano."""
+    settings, oi_repo, alpha_repo = _repos(tmp_path)
+    _seed_partial(settings, oi_repo, near_changed=near_changed)
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.fa_calibration"):
+        result = _collect_v6(settings, oi_repo, alpha_repo)
+    if point:
+        assert result is not None and result.day == PREV
+        assert result.point.ratio_median == pytest.approx(0.4)
+    else:
+        assert result is None
+        assert "archiv 2026-08-05 nenese novou publikaci OI u podkladu" in caplog.text
+        assert f"proti 2026-08-04 ve {near_changed}/20, práh 15 %, #1965" in caplog.text
+        assert not alpha_repo.history_exists("ES", PREV)
+
+
+@pytest.mark.parametrize("und_price", [7500.0, None])
+def test_v6_malo_stran_u_podkladu_rozhoduje_zadna_zmena(
+    tmp_path: Path, und_price: float | None
+) -> None:
+    """#1965: pod 10 společnými stranami u podkladu (i den bez `und_price`) se podíl
+    nepočítá a platí „žádná změna“ nad celým řetězem (#1952). Změněná křídla bod
+    pustí, i když se 9 stran u podkladu nezměnilo."""
+    settings, oi_repo, alpha_repo = _repos(tmp_path)
+    _seed_partial(settings, oi_repo, near_changed=0, und_price=und_price, near=NEAR[:9])
+    result = _collect_v6(settings, oi_repo, alpha_repo)
+    assert result is not None and result.day == PREV
+
+
 def test_v5_archiv_dne_netflow_bez_nove_publikace_bod_neda(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
