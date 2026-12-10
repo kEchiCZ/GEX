@@ -74,3 +74,20 @@ Env: `GEXLENS_QUOTE_MAX_AGE_S`, `GEXLENS_GREEKS_STALL_SHARE`,
 - **Text alertu je bez rady „restart TWS“** (bod 3 výše). Spojení vede přes IB Gateway a krátké
   výpadky se obnoví samy. Zpráva říká, jak dlouho výpadek trvá. Co dělat, když data po reconnectu
   nechodí, řeší #1880.
+
+## Doplněk (10. 12. 2026, #1880)
+
+Rozhodnuto 10. 12. v #1385 (#1880: 1 A a 2 A).
+
+- **Zhoršení trvajícího výpadku se ohlásí ještě jednou.** Výpadek, který měl při ohlášení podíl
+  bez Greeks do 50 % (`GREEKS_WORSENED_SHARE`) a pak ho překročí, pošle druhý `greeks_stalled`
+  se začátkem „Výpadek Greeks … se zhoršil“. Bod 3 hlásil jen hranu: NQ 24. 11. 2026 odešel alert
+  na 28 ze 122 a skok na 121 ze 122 po reconnectu prošel bez alertu. Obnova a hrana otevření trhu
+  zhoršení zapomenou. Dedup Telegramu bere druh, symbol a prvních 80 znaků zprávy, takže zpráva
+  projde.
+- **Rada v každém `greeks_stalled`:** „Když data nechodí ani po přepojení IBKR, pomůže Reconnect
+  nebo restart IB Gateway — tlačítko Přepojit IBKR v aplikaci nepomůže.“ 24. 11. kotace nevrátila
+  dvě přepojení API, až restart IB Gateway. Opce engine přihlašuje v každém sweepu znovu
+  (`IbQuoteStreamer`: přihlásit → načíst → odhlásit), takže po reconnectu nemá co obnovovat.
+  Hypotéza, že vadný stav drží Gateway pro konkrétní kontrakty (27. 11. a 9. 12. měly kontrakty
+  nového řetězu po rollu kotace hned), ověřená není (#1880).

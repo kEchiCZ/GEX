@@ -279,6 +279,15 @@ def partial_run_symbols(
     return [symbol for symbol in started if symbol in running and symbol not in written]
 
 
+#: Rada v alertu `greeks_stalled` (#1880, Rozhodnuto 10. 12. v #1385: 2 A): NQ 24. 11. 2026
+#: kotace nevrátila dvě přepojení API (automatické i tlačítkem v aplikaci), až restart
+#: IB Gateway — vadný stav držela Gateway, ne engine
+GATEWAY_HINT = (
+    "Když data nechodí ani po přepojení IBKR, pomůže Reconnect nebo restart IB Gateway — "
+    "tlačítko Přepojit IBKR v aplikaci nepomůže."
+)
+
+
 def greeks_watch_applies(
     expiry: str,
     now: dt.datetime,
@@ -1885,10 +1894,32 @@ class InstrumentPipeline:
         if event is None:
             return
         share = metrics.stale_count / metrics.total if metrics.total else 0.0
-        if event == "stalled":
+        if event == "worsened":
+            # Zhoršení trvajícího výpadku (#1880): týž druh alertu, jiný začátek zprávy
+            # (dedup Telegramu má klíč druh, symbol a prvních 80 znaků zprávy)
+            logger.error(
+                "Výpadek Greeks %s se zhoršil: nechodí pro %d z %d kontraktů (%.0f %%) (#1880)",
+                self.symbol,
+                metrics.stale_count,
+                metrics.total,
+                share * 100,
+            )
+            await self.publisher.publish(
+                "alerts",
+                {
+                    "kind": "greeks_stalled",
+                    "symbol": self.symbol,
+                    "message": f"Výpadek Greeks {self.symbol} se zhoršil: IBKR nedodává "
+                    f"Greeks pro {metrics.stale_count} z {metrics.total} kontraktů "
+                    f"({share:.0%}) — dotčené striky se nepočítají do GEX, zdí ani Max "
+                    f"Painu. {GATEWAY_HINT}",
+                    "ts": now.timestamp(),
+                },
+            )
+        elif event == "stalled":
             # Bez rady „restart TWS“ (#1870): spojení vede přes IB Gateway a výpadky
             # farem IBKR nebo sítě (ES 20. 11. 2026, celý řetěz rovnoměrně) se
-            # obnoví samy. Co dělat, když data po reconnectu nechodí, řeší #1880.
+            # obnoví samy. Rada pro výpadek, který přepojení nevyřeší (#1880).
             cycles = self.settings.greeks_stall_cycles
             logger.error(
                 "Greeks %s nechodí pro %d z %d kontraktů (%.0f %%) %d sweepů po sobě (#1870)",
@@ -1907,7 +1938,7 @@ class InstrumentPipeline:
                     f"{metrics.total} kontraktů {self.symbol} ({share:.0%}) už ~{cycles} min "
                     "— dotčené striky se přestaly počítat do GEX, zdí i Max Painu, aby "
                     "výpočty nestály na zmrzlých datech. Krátké výpadky farem IBKR nebo "
-                    "sítě se obnoví samy, návrat se ohlásí.",
+                    f"sítě se obnoví samy, návrat se ohlásí. {GATEWAY_HINT}",
                     "ts": now.timestamp(),
                 },
             )

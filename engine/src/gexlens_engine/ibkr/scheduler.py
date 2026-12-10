@@ -144,6 +144,11 @@ def repair_delay_s(rounds: int, base_s: float, max_s: float) -> float:
     return min(base_s * 2.0 ** (rounds - 2), max_s)
 
 
+#: Zhoršení trvajícího výpadku Greeks (#1880, Rozhodnuto 10. 12. v #1385: 1 A): podíl stale
+#: nad touto hranicí detektor ohlásí ještě jednou, pokud ji výpadek při ohlášení nepřekročil
+GREEKS_WORSENED_SHARE = 0.5
+
+
 class GreeksStallDetector:
     """Detekce tichého výpadku Greeks (#306) — obdoba `BarsStallDetector` (#221).
 
@@ -154,7 +159,9 @@ class GreeksStallDetector:
 
     Podíl stale kontraktů nad prahem po `stall_cycles` po sobě jdoucích sweepech
     ohlásí `"stalled"`, návrat pod práh `"recovered"` — obojí právě jednou.
-    Sweep bez kontraktů se nehodnotí (není z čeho).
+    Výpadek, který při ohlášení měl podíl do `GREEKS_WORSENED_SHARE` a pak ji
+    překročí, ohlásí jednou `"worsened"` (#1880: NQ 24. 11. 2026 alert na 28 ze 122,
+    po reconnectu 121 ze 122 bez alertu). Sweep bez kontraktů se nehodnotí.
     """
 
     def __init__(self, stale_share: float, stall_cycles: int) -> None:
@@ -162,6 +169,7 @@ class GreeksStallDetector:
         self._stall_cycles = stall_cycles
         self._bad_cycles = 0
         self._stalled = False
+        self._escalated = False
 
     @property
     def stalled(self) -> bool:
@@ -171,20 +179,29 @@ class GreeksStallDetector:
         """Zapomene sérii i stav bez hlášení (#1307: hrana otevření trhu)."""
         self._bad_cycles = 0
         self._stalled = False
+        self._escalated = False
 
     def observe(self, *, total: int, stale: int) -> str | None:
         if total <= 0:
             return None
-        if stale / total <= self._stale_share:
+        share = stale / total
+        if share <= self._stale_share:
             self._bad_cycles = 0
+            self._escalated = False
             if self._stalled:
                 self._stalled = False
                 return "recovered"
             return None
         self._bad_cycles += 1
-        if not self._stalled and self._bad_cycles >= self._stall_cycles:
+        if not self._stalled:
+            if self._bad_cycles < self._stall_cycles:
+                return None
             self._stalled = True
+            self._escalated = share > GREEKS_WORSENED_SHARE
             return "stalled"
+        if not self._escalated and share > GREEKS_WORSENED_SHARE:
+            self._escalated = True
+            return "worsened"
         return None
 
 
