@@ -19,7 +19,8 @@
 #   - unattended-upgrades bez rebootu a bez Dockeru (balíky Dockeru apt-mark hold a na blacklistu,
 #     needrestart Docker ani containerd nerestartuje; Docker jen ručně v pauze Globexu, kap. 14);
 #   - journald strop 500 MB, Docker Engine + compose plugin z download.docker.com, log limity;
-#   - uživatel gex ve skupině docker (přístup jen přes Tailscale SSH, žádný klíč);
+#   - uživatel gex ve skupině docker (přístup jen přes Tailscale SSH, žádný klíč) a ve skupině
+#     gexlens s gid 10001 = skupina kontejnerů (#542), přes ni zapisuje do data/local a data/reports;
 #   - Tailscale z pkgs.tailscale.com; po přihlášení vlastníka Tailscale SSH a
 #     `tailscale serve` HTTPS 443 → 127.0.0.1:8080 (nginx stacku);
 #   - firewall: na veřejném rozhraní nic dovnitř (do zavření jen dočasné 22), DOCKER-USER zahodí
@@ -29,7 +30,7 @@
 #   - PowerShell 7 a uv (tarball s ověřeným sha256, stejné verze jako PC);
 #   - /srv/gexlens: git clone, data/ pro uid 10001 (#542), .env 600 a secrets/ 700 prázdné
 #     (hodnoty vkládá vlastník), data/local/instance.json s rolí prohlížení (epocha 0);
-#     data/local se skupinou gex se zápisem (stav Gateway, #1850);
+#     data/local a data/reports 2775 10001:10001 jako po startu kontejnerů (stav Gateway, #1850);
 #   - .venv repa pro úlohy hostitele (`uv sync`, bez dev závislostí, #1850);
 #   - jednotky systemd ze scripts/systemd/ do /etc/systemd/system (#1567): zapne úklid Dockeru
 #     (sobota 08:00) a službu Gateway podle role a přepínače IBKR (#1850); walk-forward zapíná
@@ -50,7 +51,8 @@ readonly ROOT=${GEX_ROOT:-/srv/gexlens}
 readonly REPO_URL=${GEX_REPO_URL:-https://github.com/kEchiCZ/GEX.git}
 readonly TEMP_KEY_COMMENT=${GEX_TEMP_KEY_COMMENT:-gex-pc}
 readonly TZ_WANT=Europe/Prague
-readonly APP_UID=10001 # uživatel kontejnerů engine, api a news-engine (#542)
+readonly APP_UID=10001 # uživatel a skupina kontejnerů engine, api a news-engine (#542)
+readonly APP_GROUP=gexlens # jméno skupiny s gid APP_UID na hostiteli (#1850, Rozhodnuto 11. 12. v #1094, A)
 readonly RESTIC_USER=restic RESTIC_CHROOT=/srv/restic RESTIC_HOME=/var/lib/restic-sftp RESTIC_PORT=2222
 readonly SERVE_TARGET=http://127.0.0.1:8080
 readonly DOCKER_PKGS=(docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin containerd.io)
@@ -267,6 +269,23 @@ stage_user() {
   elif ! id -nG gex | tr ' ' '\n' | grep -qx docker; then
     usermod -aG docker gex
     changed "gex do skupiny docker"
+  fi
+  # docker/entrypoint.sh (#542) při každém startu kontejnerů předá vše v data/ s jiným vlastníkem
+  # nebo skupinou na 10001:10001. Vlastní skupina gex by v data/local a data/reports nevydržela,
+  # gex proto zapisuje jako člen skupiny s gid 10001 (#1850, Rozhodnuto 11. 12. v #1094, A).
+  # Služba s User=gex bere doplňkové skupiny z databáze skupin při každém startu (systemd.exec).
+  local name_of_gid gid_of_name
+  name_of_gid=$(getent group "$APP_UID" | cut -d: -f1) || true
+  gid_of_name=$(getent group "$APP_GROUP" | cut -d: -f3) || true
+  if [[ -z $name_of_gid && -z $gid_of_name ]]; then
+    groupadd -g "$APP_UID" "$APP_GROUP"
+    changed "skupina $APP_GROUP (gid $APP_UID)"
+  elif [[ $name_of_gid != "$APP_GROUP" || $gid_of_name != "$APP_UID" ]]; then
+    die "gid $APP_UID má skupina '${name_of_gid:--}' a skupina $APP_GROUP má gid '${gid_of_name:--}', čekám $APP_GROUP = $APP_UID: oprav ručně (groupmod), pak bootstrap znovu"
+  fi
+  if ! id -nG gex | tr ' ' '\n' | grep -qx "$APP_GROUP"; then
+    usermod -aG "$APP_GROUP" gex
+    changed "gex do skupiny $APP_GROUP"
   fi
 }
 
@@ -515,12 +534,13 @@ stage_repo() {
     changed "git clone $REPO_URL → $ROOT"
   fi
   ensure_dir "$ROOT/data" 755 "$APP_UID:$APP_UID"
-  # data/local: stav stroje píše API (uid 10001), stav Gateway služba Gateway jako gex (#1850,
-  # Rozhodnuto 10. 12. v #1094, 3 A): skupina gex se zápisem a setgid jako data/reports níže
-  ensure_dir "$ROOT/data/local" 2775 "$APP_UID:gex"
-  # data/reports je verzovaný (git clone ho založí pro gex), zapisuje do něj engine (uid 10001,
-  # KPI tasty) i gex (walk-forward, git pull): vlastník 10001, skupina gex se zápisem a setgid
-  ensure_dir "$ROOT/data/reports" 2775 "$APP_UID:gex"
+  # Do data/local a data/reports zapisují kontejnery (uid 10001) i gex: v data/local stav stroje
+  # API a stav Gateway služba Gateway (#1850), data/reports je verzovaný (git clone ho založí pro
+  # gex) a píše do něj engine (KPI tasty) i gex (walk-forward, git pull). Vlastník a skupina
+  # 10001 jako po entrypointu kontejnerů (#542), gex zapisuje přes skupinu gexlens (stage_user);
+  # setgid dá novým souborům skupinu 10001 (Rozhodnuto 11. 12. v #1094, A; nahrazuje F18 3 A).
+  ensure_dir "$ROOT/data/local" 2775 "$APP_UID:$APP_UID"
+  ensure_dir "$ROOT/data/reports" 2775 "$APP_UID:$APP_UID"
   ensure_dir "$ROOT/secrets" 700 gex:gex
   if [[ ! -f $ROOT/.env ]]; then
     put_file "$ROOT/.env" 600 gex:gex </dev/null || true
@@ -639,7 +659,7 @@ main() {
     '') ;;
     --close-public-ssh) CLOSE_PUBLIC_SSH=2 ;;
     -h | --help)
-      sed -n '2,40p' "$0"
+      sed -n '2,/^set -euo pipefail$/{/^set -euo pipefail$/!p}' "$0"
       exit 0
       ;;
     *) die "neznámý parametr $1 (jen --close-public-ssh)" ;;

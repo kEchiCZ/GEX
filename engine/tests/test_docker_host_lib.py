@@ -702,8 +702,19 @@ def test_jednotky_gateway_a_bootstrap() -> None:
     assert "scripts/gateway-control.ps1" in service
     assert "WantedBy=multi-user.target" in service  # po rebootu se stav řídí souborem
     bootstrap = (REPO / "scripts" / "server" / "bootstrap.sh").read_text(encoding="utf-8")
-    # Rozhodnuto 10. 12. v #1094: 3 A data/local se skupinou gex, 4 A zapnutí jednotky
-    assert 'ensure_dir "$ROOT/data/local" 2775 "$APP_UID:gex"' in bootstrap
+    # Rozhodnuto 11. 12. v #1094, A (nahrazuje 10. 12. 3 A): entrypoint kontejnerů (#542) vrací
+    # data/ na 10001:10001, gex proto zapisuje přes skupinu gexlens s gid 10001
+    assert "readonly APP_UID=10001 " in bootstrap
+    assert "readonly APP_GROUP=gexlens" in bootstrap
+    assert 'groupadd -g "$APP_UID" "$APP_GROUP"' in bootstrap
+    assert 'usermod -aG "$APP_GROUP" gex' in bootstrap
+    assert 'ensure_dir "$ROOT/data/local" 2775 "$APP_UID:$APP_UID"' in bootstrap
+    assert 'ensure_dir "$ROOT/data/reports" 2775 "$APP_UID:$APP_UID"' in bootstrap
+    assert '"$APP_UID:gex"' not in bootstrap
+    entrypoint = (REPO / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "RUN_UID=10001" in entrypoint
+    assert "RUN_GID=10001" in entrypoint
+    # 4 A z 10. 12.: zapnutí jednotky
     assert "gexlens-gateway.path" in bootstrap
     assert "sync --all-packages --no-dev --frozen" in bootstrap
 
