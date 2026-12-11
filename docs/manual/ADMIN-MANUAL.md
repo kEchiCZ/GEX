@@ -2365,12 +2365,14 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 | GEXLens update-offhours | WSL a Docker Desktop aktualizovat jen v pauze Globexu, před aktualizací Docker Desktopu záloha PG (#1552, kap. 13.4) | denně 23:10 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-update-offhours-task.ps1` (cíl zálohy PG `-BackupTarget`) | `%LOCALAPPDATA%\GEXLens\logs\update-offhours.log` | ne (WSL ani Docker Desktop tam nejsou); automatické aktualizace systému nastavit tak, aby Docker nerestartovaly mimo pauzu |
 | GEXLens compact-vhdx | kompaktace VHDX Docker Desktopu nad prahem (VHDX ≥ 40 GB a ≥ 10 GB k vrácení; #1127, #1277, kap. 13.4) | po, st, pá 23:05 a so 10:00 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-compact-vhdx-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\compact-vhdx.log` | ne (VHDX má jen Docker Desktop) |
 | GEXLens docker úklid | rollback tagy a piny `sha-*` (3 image na jméno, image kontejneru nikdy, #1825, #1567), build cache starší 7 dnů, osiřelé image; alert `disk_low` do zvonku (#1127, kap. 13.4) | so 08:00 | obě, role se nečte | `pwsh -File scripts/register-docker-cleanup-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log` | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` (so 08:00 Europe/Prague, týž skript, hlídka místa přes `df`, log `journalctl -u gexlens-docker-cleanup`); instaluje a zapíná `bootstrap.sh` (#1567) |
-| GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}` (`OnCalendar` v Europe/Prague bez ohledu na pásmo serveru, `PATH` s `/usr/local/bin` pro `uv`; uživatele `gex` ve skupině `docker` zakládá `bootstrap.sh`); jednotku instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A); role a rozvrh trhu z `.venv`, který zakládá `bootstrap.sh` (`uv sync --all-packages --no-dev --frozen`, #1850) |
+| GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}` (`OnCalendar` v Europe/Prague bez ohledu na pásmo serveru, `PATH` s `/usr/local/bin` pro `uv`; uživatele `gex` ve skupinách `docker` a `gexlens` zakládá `bootstrap.sh`, report do `data/reports` 2775 `10001:10001` píše přes skupinu `gexlens`, kap. 14 „Služba Gateway“); jednotku instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A); role a rozvrh trhu z `.venv`, který zakládá `bootstrap.sh` (`uv sync --all-packages --no-dev --frozen`, #1850) |
 | GEXLens backup-postgres (na PC odregistrovaná 9. 12. 2026, nahradila ji backup-nightly, Rozhodnuto 9. 12. v #1094) | noční záloha PostgreSQL: `backup-postgres.ps1` (dump, hlavička PGDMP, celé čtení `pg_restore`, rotace 14 dumpů v `D:\Programy\GEX\zalohy-pg`) s limitem 20 min; čeká na zámek údržby (kompaktace, aktualizace), deploy a ruční zálohu; selhání dumpu = upozornění Noční údržba, přeskočení (aplikace vypnutá, Docker neodpovídá) jen při dumpu starším 36 h (#1566) | denně 23:50 | jen aktivní; v prohlížení tichý konec ještě před hlídkou stáří dumpu (PG je kopie ze synchronizace) | `pwsh -File scripts/register-backup-postgres-task.ps1` (cíl dumpů `-Target`) | `%LOCALAPPDATA%\GEXLens\logs\backup-postgres.log` | potřeba: timer systemd s `pg_dump` a kopie mimo server (#1094) |
 | GEXLens backup-nightly | noční záloha restic do repa na T7 (#1804, kap. 14 „Noční záloha restic“): čeká na zámek údržby a deploy, repo připojí jen s hotovým repem, tj. se souborem `config` (`Get-BackupRepoState`; repo je bez hesla, Rozhodnuto 6. 12. B), spustí kontejner `ops` v revizi image běžícího API; řádky `ALERT:` a selhání = upozornění Noční údržba. Jediný spouštěč bez dohánění zmeškaných nocí (Rozhodnuto 19. 11. v #1094) | denně 23:15 | rozhoduje `ops`: jen aktivní, v prohlížení stav „přeskočeno — prohlížení“ | `pwsh -File scripts/register-backup-nightly-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-nightly.log` | časovač systemd se stejným `docker compose run` (F7b #1805) |
 
 Jen na serveru běží navíc **služba Gateway** (`scripts/systemd/gexlens-gateway.{path,service}`, #1850): IB Gateway
 podle role stroje a přepínače „IBKR na serveru“ (kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník.
+Úlohy hostitele na serveru běží jako `gex` a do `data/local` a `data/reports` zapisují přes skupinu `gexlens`
+(gid 10001), protože kontejnery vracejí `data/` na `10001:10001` (#542).
 
 Jednorázové úlohy `GEXLens-deploy-engine` a `GEXLens-deploy-engine-600` ze srpna 2026 (odložený deploy
 přes `scripts/deploy-engine-offhours.cmd`) už proběhly a vlastník je 15. 10. 2026 smazal; nepřenášejí se. Pravidelnou zálohu PG dělá od #1566
@@ -2555,8 +2557,14 @@ a po každém odhlášení posílala žádost o IB Key.
 - **Zdroj pravdy:** roli a přepínač čte parser enginu `python -m gexlens_engine.instance gateway` z `.venv`
   repa (Rozhodnuto 10. 12. v #1094, 2 A; `.venv` zakládá `bootstrap.sh`), stav zapisuje týž modul
   (`gateway-state`). Poškozený soubor stavu stroje = Gateway se nemění, stav `error` s důvodem, jednotka `failed`.
-- **Práva:** služba běží jako `gex` (skupina `docker`); `data/local` má 2775 se skupinou `gex` jako
-  `data/reports` (Rozhodnuto 10. 12., 3 A). Kontejnery docker socket nemají (#542).
+- **Práva:** služba běží jako `gex` se skupinami `docker` a `gexlens` (doplňkové skupiny bere systemd
+  při každém startu z databáze skupin). `data/local` i `data/reports` mají 2775 `10001:10001`:
+  `docker/entrypoint.sh` při každém startu kontejnerů vrací vše v `data/` na `10001:10001` (#542),
+  takže `gex` do nich zapisuje přes skupinu `gexlens` s gid 10001, kterou zakládá `bootstrap.sh`
+  (Rozhodnuto 11. 12., A; skupina `gex` z 10. 12. po restartu kontejnerů zmizela a stav Gateway
+  nešel zapsat). Kontrola: `id gex` obsahuje `gexlens`, `stat -c '%a %u:%g %n'
+  /srv/gexlens/data/local /srv/gexlens/data/reports` = `2775 10001:10001` (`ls -l` ukáže skupinu
+  jménem `gexlens`). Kontejnery docker socket nemají (#542).
 - **Nasazení:** `bootstrap.sh` jednotky instaluje a `gexlens-gateway.path` zapíná (Rozhodnuto 10. 12., 4 A);
   první stav zapíše `sudo systemctl start gexlens-gateway.service`. Stack se na serveru nasazuje vždy
   s `--no-deps` a výčtem služeb (`up -d --no-deps engine api news-engine frontend`): samotné `up -d`
@@ -2720,7 +2728,8 @@ Kroky v konzoli a přihlášení dělá vlastník; hesla ani klíče nejdou do c
    po něm `sudo reboot` kvůli jádru (bootstrap to hlásí v `ZBÝVÁ:`).
    Co skript nastaví, je v jeho hlavičce (Docker z oficiálního repa, Tailscale, firewall,
    zram, unattended-upgrades bez rebootu a bez Dockeru, PowerShell 7 a uv se sha256, uživatel
-   `gex` ve skupině `docker`, `/srv/gexlens`, `data/local/instance.json` s rolí prohlížení,
+   `gex` ve skupinách `docker` a `gexlens` (gid 10001 = uživatel kontejnerů, #542), `/srv/gexlens`
+   s `data/local` a `data/reports` 2775 `10001:10001`, `data/local/instance.json` s rolí prohlížení,
    jednotky systemd ze `scripts/systemd/` se zapnutým úklidem Dockeru, #1567).
    Po změně jednotek v repu (po `git pull`) se na server dostanou dalším během bootstrapu v pauze Globexu.
    Tajemství nezakládá: `.env` (600) a `secrets/` (700) zůstanou prázdné.
