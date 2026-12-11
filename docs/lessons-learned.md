@@ -16,6 +16,20 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-11 — služba Gateway po rebootu nezapsala `gateway_state.json` (#1850).**
+  - **Symptom:** server 11. 12. 02:09 spustil Gateway, ale služba skončila `PermissionError` na
+    `data/local/gateway_state.json.<pid>.tmp` a `GET /instance` dál hlásil `stopped / ibkr_off`.
+  - **Příčina:** `docker/entrypoint.sh` (#542) při **každém startu** kontejnerů engine, api a
+    news-engine předá vše v `data/` s jiným vlastníkem **nebo skupinou** na `10001:10001`.
+    Bootstrap dal `data/local` a `data/reports` skupinu `gex` (2775). Reboot ve 23:06 skupinu vrátil
+    na 10001, setgid zůstal a uživatel `gex` ztratil zápis.
+  - **Co to odhalilo:** až první zápis stavu po rebootu. Testy jen textové a AC 1 běžel před prvním
+    restartem kontejnerů po bootstrapu.
+  - **Prevence:** práva sdílených adresářů hostitel × kontejner stavět na tom, co entrypoint
+    nechá být: skupina `gexlens` s gid 10001 na hostiteli, `gex` v ní, adresáře `10001:10001` 2775
+    (test drží `APP_UID` bootstrapu i `RUN_GID` entrypointu). Zápis úlohy hostitele do `data/`
+    ověřit i po `docker restart` kontejneru a zapisovat přes dočasný soubor a přejmenování: soubor
+    od `gex` entrypoint převlastní a přepis na místě (`write_text`) by pak selhal.
 - **2026-12-09 — příkaz obnovy z manuálu by na produkčním daemonu buildil (#1971).**
   - **Symptom:** ADMIN-MANUAL kap. 14 dával pro dev stack `restore.ps1 -ComposeFile compose.dev.yml`.
     Služby `compose.dev.yml` mají jen `build:` a image `gexdev-*` na PC nebyly, takže `docker compose

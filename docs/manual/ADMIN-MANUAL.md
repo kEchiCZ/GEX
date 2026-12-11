@@ -2370,8 +2370,9 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 | GEXLens backup-nightly | noční záloha restic do repa na T7 (#1804, kap. 14 „Noční záloha restic“): čeká na zámek údržby a deploy, repo připojí jen s hotovým repem, tj. se souborem `config` (`Get-BackupRepoState`; repo je bez hesla, Rozhodnuto 6. 12. B), spustí kontejner `ops` v revizi image běžícího API; řádky `ALERT:` a selhání = upozornění Noční údržba. Jediný spouštěč bez dohánění zmeškaných nocí (Rozhodnuto 19. 11. v #1094) | denně 23:15 | rozhoduje `ops`: jen aktivní, v prohlížení stav „přeskočeno — prohlížení“ | `pwsh -File scripts/register-backup-nightly-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-nightly.log` | časovač systemd se stejným `docker compose run` (F7b #1805) |
 
 Jen na serveru běží navíc **služba Gateway** (`scripts/systemd/gexlens-gateway.{path,service}`, #1850): IB Gateway
-podle role stroje a přepínače „IBKR na serveru“ (kap. 14). Úlohy hostitele na serveru běží jako `gex` a do `data/local`
-a `data/reports` zapisují přes skupinu `gexlens` (gid 10001), protože kontejnery vracejí `data/` na `10001:10001` (#542). Na PC protějšek nemá, TWS přihlašuje vlastník.
+podle role stroje a přepínače „IBKR na serveru“ (kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník.
+Úlohy hostitele na serveru běží jako `gex` a do `data/local` a `data/reports` zapisují přes skupinu `gexlens`
+(gid 10001), protože kontejnery vracejí `data/` na `10001:10001` (#542).
 
 Jednorázové úlohy `GEXLens-deploy-engine` a `GEXLens-deploy-engine-600` ze srpna 2026 (odložený deploy
 přes `scripts/deploy-engine-offhours.cmd`) už proběhly a vlastník je 15. 10. 2026 smazal; nepřenášejí se. Pravidelnou zálohu PG dělá od #1566
@@ -2561,8 +2562,9 @@ a po každém odhlášení posílala žádost o IB Key.
   `docker/entrypoint.sh` při každém startu kontejnerů vrací vše v `data/` na `10001:10001` (#542),
   takže `gex` do nich zapisuje přes skupinu `gexlens` s gid 10001, kterou zakládá `bootstrap.sh`
   (Rozhodnuto 11. 12., A; skupina `gex` z 10. 12. po restartu kontejnerů zmizela a stav Gateway
-  nešel zapsat). Kontrola: `id gex` obsahuje `gexlens`, `ls -ld /srv/gexlens/data/local
-  /srv/gexlens/data/reports` = `drwxrwsr-x 10001 10001`. Kontejnery docker socket nemají (#542).
+  nešel zapsat). Kontrola: `id gex` obsahuje `gexlens`, `stat -c '%a %u:%g %n'
+  /srv/gexlens/data/local /srv/gexlens/data/reports` = `2775 10001:10001` (`ls -l` ukáže skupinu
+  jménem `gexlens`). Kontejnery docker socket nemají (#542).
 - **Nasazení:** `bootstrap.sh` jednotky instaluje a `gexlens-gateway.path` zapíná (Rozhodnuto 10. 12., 4 A);
   první stav zapíše `sudo systemctl start gexlens-gateway.service`. Stack se na serveru nasazuje vždy
   s `--no-deps` a výčtem služeb (`up -d --no-deps engine api news-engine frontend`): samotné `up -d`
