@@ -1,13 +1,15 @@
-# IB Gateway podle role stroje a přepínače „IBKR na serveru“ (#1850, ADR-0063 body 2 a 8):
-# role prohlížení nebo vypnutý přepínač = Gateway stojí, jinak běží; běžící se nerestartuje.
-# Spouští ji gexlens-gateway.path (změna souborů v data/local/) a start systému (po rebootu
-# se stav Gateway řídí souborem). Instaluje a zapíná scripts/server/bootstrap.sh.
+# IB Gateway podle role stroje a přepínače „IBKR na serveru“ (#1850, ADR-0063 body 2, 8 a 11):
+# role prohlížení nebo vypnutý přepínač = Gateway stojí, jinak běží s nejvýš 3 pushi IB Key
+# za kolo loginu (#1976); přihlášená se restartuje jen nedělním loginem 22:30 Europe/Prague.
+# Spouští ji gexlens-gateway.path (změna souborů v data/local/), gexlens-gateway.timer každých
+# 5 min a start systému (po rebootu se stav Gateway řídí souborem, kontejner má restart "no").
+# Instaluje a zapíná scripts/server/bootstrap.sh.
 # Běží jako gex se skupinami docker a gexlens (gid 10001) z databáze skupin; do data/local/
 # (2775 10001:10001, Rozhodnuto 11. 12. v #1094, A) píše přes skupinu gexlens jen
 # gateway_state.json. Roli čte Python z .venv repa (bootstrap, Rozhodnuto 10. 12., 2 A).
 # Log: journalctl -u gexlens-gateway
 [Unit]
-Description=GEXLens: IB Gateway podle role a přepínače IBKR (#1850)
+Description=GEXLens: IB Gateway podle role a přepínače IBKR, limit pushů IB Key (#1850, #1976)
 After=docker.service
 Requires=docker.service
 

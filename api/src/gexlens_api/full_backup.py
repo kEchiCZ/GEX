@@ -173,7 +173,6 @@ ENV_KEY_KINDS: dict[str, KeyKind] = {
     "GEXLENS_BIND_ADDR": _C,
     "IBKR_DATA_USERID": _S,  # username IBKR — do správce hesel k heslu Gateway
     "IBKR_TRADING_MODE": _C,
-    "IBKR_GATEWAY_TZ": _C,
     "GEXLENS_DATABASE_URL": _K,  # nese heslo PG
     "GEXLENS_DATA_DIR": _K,
     "GEXLENS_RETENTION_DAYS": _C,
