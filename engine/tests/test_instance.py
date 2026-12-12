@@ -836,6 +836,41 @@ def test_cli_gateway(
     assert instance.main(["gateway", "--data-dir", str(tmp_path)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert (out["role"], out["ibkr_on_server"], out["state"], out["reason"]) == expected
+    # bez gateway_state.json služba ještě nic neuložila (#1976)
+    assert (out["saved"], out["saved_error"]) == (None, None)
+
+
+def test_cli_gateway_nese_ulozeny_stav_i_poskozeny(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Kolo loginu (#1976): skript dostane cíl i uložený stav jedním voláním
+    instance.write_gateway_state(
+        tmp_path,
+        instance.GatewayState.RUNNING,
+        instance.GatewayReason.LOGIN,
+        "push IB Key 2/3",
+        pushes=2,
+        push_at=T0,
+        now=lambda: T0,
+    )
+    assert instance.main(["gateway", "--data-dir", str(tmp_path)]) == 0
+    saved = json.loads(capsys.readouterr().out)["saved"]
+    assert saved == {
+        "state": "running",
+        "reason": "login",
+        "detail": "push IB Key 2/3",
+        "pushes": 2,
+        "push_at": "2026-12-02T15:30:00Z",
+        "alerted": False,
+        "changed_at": "2026-12-02T15:30:00Z",
+    }
+    # poškozený stav služby cíl neblokuje: saved null a důvod, kód 0
+    (tmp_path / "local" / "gateway_state.json").write_text("{", encoding="utf-8")
+    assert instance.main(["gateway", "--data-dir", str(tmp_path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "running"
+    assert out["saved"] is None
+    assert "neplatný JSON" in out["saved_error"]
 
 
 @pytest.mark.parametrize(
@@ -874,6 +909,9 @@ def test_gateway_state_zapis_jen_pri_zmene(tmp_path: Path) -> None:
         "state": "running",
         "reason": "active",
         "detail": None,
+        "pushes": 0,
+        "push_at": None,
+        "alerted": False,
         "changed_at": "2026-12-02T15:30:00Z",
     }
     # týž stav: soubor ani changed_at se nemění (služba běží při každém zápisu role)
@@ -891,6 +929,87 @@ def test_gateway_state_zapis_jen_pri_zmene(tmp_path: Path) -> None:
         "viewer",
         "2026-12-02T15:35:00Z",
     )
+
+
+def test_gateway_state_pole_kola_loginu(tmp_path: Path) -> None:
+    # #1976: soubor ze služby před F18b pole kola nemá — výchozí hodnoty ho nepřepíšou
+    (tmp_path / "local").mkdir()
+    state_file = tmp_path / "local" / "gateway_state.json"
+    legacy = {
+        "state": "running",
+        "reason": "active",
+        "detail": None,
+        "changed_at": "2026-12-11T12:13:42Z",
+    }
+    state_file.write_text(json.dumps(legacy), encoding="utf-8")
+    assert not instance.write_gateway_state(
+        tmp_path, instance.GatewayState.RUNNING, instance.GatewayReason.ACTIVE, now=lambda: T0
+    )
+    assert json.loads(state_file.read_text(encoding="utf-8")) == legacy
+    stored = instance.read_gateway_state(tmp_path)
+    assert stored is not None
+    assert (stored["pushes"], stored["push_at"], stored["alerted"]) == (0, None, False)
+
+    # další push v kole je změna; push_at bez mikrosekund v UTC
+    push_at = (T0 + dt.timedelta(microseconds=123456)).astimezone(
+        dt.timezone(dt.timedelta(hours=1))
+    )
+    assert instance.write_gateway_state(
+        tmp_path,
+        instance.GatewayState.RUNNING,
+        instance.GatewayReason.LOGIN,
+        pushes=1,
+        push_at=push_at,
+        now=lambda: T0,
+    )
+    assert instance.write_gateway_state(
+        tmp_path,
+        instance.GatewayState.RUNNING,
+        instance.GatewayReason.LOGIN,
+        pushes=2,
+        push_at=push_at,
+        now=lambda: T0,
+    )
+    data = json.loads(state_file.read_text(encoding="utf-8"))
+    assert (data["pushes"], data["push_at"]) == (2, "2026-12-02T15:30:00Z")
+    # odeslané upozornění je změna, opakovaný zápis už ne
+    for expected in (True, False):
+        assert (
+            instance.write_gateway_state(
+                tmp_path,
+                instance.GatewayState.STOPPED,
+                instance.GatewayReason.AWAITING_LOGIN,
+                pushes=3,
+                push_at=push_at,
+                alerted=True,
+                now=lambda: T0,
+            )
+            is expected
+        )
+    with pytest.raises(ValueError, match="pushes"):
+        instance.write_gateway_state(
+            tmp_path, instance.GatewayState.RUNNING, instance.GatewayReason.LOGIN, pushes=-1
+        )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"state": "running", "reason": "spim"},
+        {"state": "waiting", "reason": "active"},
+        {"state": "running", "reason": "login", "pushes": -1},
+        {"state": "running", "reason": "login", "pushes": True},
+        {"state": "running", "reason": "login", "push_at": "2026-12-12T22:30:00"},
+        {"state": "stopped", "reason": "awaiting_login", "alerted": "ano"},
+    ],
+)
+def test_read_gateway_state_neplatny_soubor_je_chyba(
+    tmp_path: Path, content: dict[str, object]
+) -> None:
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / "gateway_state.json").write_text(json.dumps(content), encoding="utf-8")
+    with pytest.raises(InstanceError):
+        instance.read_gateway_state(tmp_path)
 
 
 def test_gateway_state_poskozeny_soubor_prepise_a_zkrati_detail(tmp_path: Path) -> None:
@@ -923,3 +1042,23 @@ def test_cli_gateway_state(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     with pytest.raises(SystemExit) as excinfo:
         instance.main(["gateway-state", "waiting", "active", "--data-dir", str(tmp_path)])
     assert excinfo.value.code == 2
+
+    # pole kola loginu (#1976)
+    login = ["gateway-state", "stopped", "awaiting_login", "--data-dir", str(tmp_path)]
+    login += ["--pushes", "3", "--push-at", "2026-12-13T21:30:30Z", "--alerted"]
+    assert instance.main(login) == 0
+    assert capsys.readouterr().out.strip() == "changed"
+    stored = instance.read_gateway_state(tmp_path)
+    assert stored is not None
+    assert (stored["reason"], stored["pushes"], stored["push_at"], stored["alerted"]) == (
+        "awaiting_login",
+        3,
+        "2026-12-13T21:30:30Z",
+        True,
+    )
+    # čas bez zóny a záporný počet jsou chyba (kód 2), soubor zůstane
+    for bad in (["--push-at", "2026-12-13T21:30:30"], ["--pushes", "-1"]):
+        args = ["gateway-state", "running", "login", "--data-dir", str(tmp_path), *bad]
+        assert instance.main(args) == 2
+        assert "chyba" in capsys.readouterr().err
+    assert instance.read_gateway_state(tmp_path) == stored

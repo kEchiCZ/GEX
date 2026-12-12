@@ -322,7 +322,7 @@ class GatewayState(StrEnum):
 
 
 class GatewayReason(StrEnum):
-    """Proč Gateway běží nebo stojí (#1850; F18b #1976 přidá čekání na přihlášení)."""
+    """Proč Gateway běží nebo stojí (#1850, #1976)."""
 
     #: role aktivní a přepínač „IBKR na serveru“ zapnutý
     ACTIVE = "active"
@@ -332,10 +332,19 @@ class GatewayReason(StrEnum):
     IBKR_OFF = "ibkr_off"
     #: stav stroje nejde přečíst nebo zásah do kontejneru selhal; Gateway zůstala, jak byla
     ERROR = "error"
+    #: služba Gateway spustila login a čeká na potvrzení pushe IB Key (#1976): `pushes`
+    #: je počet startů v kole, `push_at` čas posledního
+    LOGIN = "login"
+    #: po `GATEWAY_MAX_PUSHES` nepotvrzených pushích Gateway stojí a čeká na přihlášení (#1976,
+    #: ADR-0063 bod 11); server jede přes tasty
+    AWAITING_LOGIN = "awaiting_login"
 
 
 #: Délka `detail` v `gateway_state.json`, stejný strop jako u požadavků z UI
 GATEWAY_DETAIL_MAX = 500
+
+#: Výchozí hodnoty polí kola loginu (#1976); soubor ze služby před F18b je nemá
+_GATEWAY_LOGIN_DEFAULTS: dict[str, object] = {"pushes": 0, "push_at": None, "alerted": False}
 
 
 def read_ibkr_on_server(data_dir: Path) -> bool:
@@ -370,26 +379,75 @@ def write_gateway_state(
     reason: GatewayReason,
     detail: str | None = None,
     *,
+    pushes: int = 0,
+    push_at: dt.datetime | None = None,
+    alerted: bool = False,
     now: Callable[[], dt.datetime] = _utcnow,
 ) -> bool:
-    """Zapíše `gateway_state.json`, jen když se stav, důvod nebo detail změnil; vrací, zda psal.
+    """Zapíše `gateway_state.json`, jen když se něco změnilo; vrací, zda psal.
 
     `changed_at` je čas poslední změny: služba Gateway běží při každém zápisu role nebo
-    nastavení stroje i po startu systému a beze změny soubor nepřepisuje. Poškozený soubor
-    se přepíše novým stavem.
+    nastavení stroje, po startu systému a z časovače každých 5 min (#1976) a beze změny soubor
+    nepřepisuje. Pole kola loginu (#1976): `pushes` = počet startů Gateway v kole, `push_at` =
+    čas posledního startu (po úspěšném loginu zůstává kvůli nedělnímu loginu), `alerted` =
+    upozornění „čeká na přihlášení“ odešlo. Chybějící pole (soubor ze služby před #1976) mají
+    výchozí hodnoty, takže se kvůli nim soubor nepřepíše. Poškozený soubor se přepíše novým stavem.
     """
+    if pushes < 0:
+        raise ValueError(f"pushes má být ≥ 0, je {pushes}")
     text = detail.strip()[:GATEWAY_DETAIL_MAX] if detail and detail.strip() else None
-    record: dict[str, object] = {"state": state.value, "reason": reason.value, "detail": text}
+    record: dict[str, object] = {
+        "state": state.value,
+        "reason": reason.value,
+        "detail": text,
+        "pushes": pushes,
+        "push_at": _iso(push_at.replace(microsecond=0)) if push_at is not None else None,
+        "alerted": alerted,
+    }
     try:
         current = read_local_object(data_dir, GATEWAY_STATE_FILE)
     except InstanceError as exc:
         logger.error("Poškozený stav Gateway se přepíše: %s", exc)
         current = None
-    if current is not None and all(current.get(key) == value for key, value in record.items()):
+    if current is not None and all(
+        current.get(key, _GATEWAY_LOGIN_DEFAULTS.get(key)) == value for key, value in record.items()
+    ):
         return False
     changed_at = now().astimezone(dt.UTC).replace(microsecond=0)
     write_local_object(data_dir, GATEWAY_STATE_FILE, {**record, "changed_at": _iso(changed_at)})
     return True
+
+
+def read_gateway_state(data_dir: Path) -> dict[str, object] | None:
+    """`gateway_state.json` s doplněnými výchozími poli kola loginu; `None` = soubor chybí.
+
+    Neplatný soubor (neznámý stav nebo důvod, záporné `pushes`, `push_at` bez zóny) je
+    `InstanceError`, nic se z něj nehádá.
+    """
+    path = local_dir(data_dir) / GATEWAY_STATE_FILE
+    data = _read_json_object(path)
+    if data is None:
+        return None
+    try:
+        state = GatewayState(str(data.get("state")))
+        reason = GatewayReason(str(data.get("reason")))
+    except ValueError as exc:
+        raise InstanceError(f"{path}: neznámý stav nebo důvod ({exc})") from exc
+    alerted = data.get("alerted", False)
+    if not isinstance(alerted, bool):
+        raise InstanceError(f"{path}: `alerted` má být true nebo false, je {alerted!r}")
+    detail = data.get("detail")
+    push_at = _parse_utc(data.get("push_at"), path, "push_at")
+    changed_at = _parse_utc(data.get("changed_at"), path, "changed_at")
+    return {
+        "state": state.value,
+        "reason": reason.value,
+        "detail": detail if isinstance(detail, str) else None,
+        "pushes": _non_negative_int(data.get("pushes", 0), path, "pushes"),
+        "push_at": _iso(push_at) if push_at is not None else None,
+        "alerted": alerted,
+        "changed_at": _iso(changed_at) if changed_at is not None else None,
+    }
 
 
 def read_local_object(data_dir: Path, name: str) -> dict[str, object] | None:
@@ -785,10 +843,12 @@ def main(argv: list[str] | None = None) -> int:
     """CLI pro úlohy hostitele (#1857) a službu Gateway serveru (#1850).
 
     - `role`: vypíše `active` nebo `viewer`;
-    - `gateway`: JSON s rolí, přepínačem IBKR a cílovým stavem Gateway (`gateway_target`);
-    - `gateway-state STAV DŮVOD [--detail TEXT]`: zapíše `gateway_state.json` (jen při změně)
-      a vypíše `changed` nebo `unchanged`.
-    Neplatný soubor stavu stroje = text chyby na stderr a kód 2.
+    - `gateway`: JSON s rolí, přepínačem IBKR, cílovým stavem Gateway (`gateway_target`)
+      a uloženým stavem služby `saved` (`read_gateway_state`, #1976); poškozený
+      `gateway_state.json` dá `saved: null` a text chyby v `saved_error`, cíl platí dál;
+    - `gateway-state STAV DŮVOD [--detail TEXT] [--pushes N] [--push-at ISO] [--alerted]`:
+      zapíše `gateway_state.json` (jen při změně) a vypíše `changed` nebo `unchanged`.
+    Neplatný soubor role nebo nastavení stroje = text chyby na stderr a kód 2.
     """
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -812,6 +872,9 @@ def main(argv: list[str] | None = None) -> int:
     state_cmd.add_argument("state", choices=[item.value for item in GatewayState])
     state_cmd.add_argument("reason", choices=[item.value for item in GatewayReason])
     state_cmd.add_argument("--detail", default=None)
+    state_cmd.add_argument("--pushes", type=int, default=0, help="počet startů v kole loginu")
+    state_cmd.add_argument("--push-at", default=None, help="čas posledního startu, ISO 8601")
+    state_cmd.add_argument("--alerted", action="store_true", help="upozornění odešlo")
     args = parser.parse_args(argv)
     data_dir: Path = args.data_dir
     try:
@@ -821,19 +884,31 @@ def main(argv: list[str] | None = None) -> int:
             role = read_instance(data_dir).role
             ibkr_on_server = read_ibkr_on_server(data_dir)
             state, reason = gateway_target(role, ibkr_on_server)
-            payload = {
+            payload: dict[str, object] = {
                 "role": role.value,
                 "ibkr_on_server": ibkr_on_server,
                 "state": state.value,
                 "reason": reason.value,
+                "saved": None,
+                "saved_error": None,
             }
+            try:
+                payload["saved"] = read_gateway_state(data_dir)
+            except InstanceError as exc:
+                payload["saved_error"] = str(exc)
             print(json.dumps(payload, ensure_ascii=False))
         else:
+            if args.pushes < 0:
+                raise InstanceError(f"--pushes má být ≥ 0, je {args.pushes}")
+            push_at = _parse_utc(args.push_at, Path("--push-at"), "push_at")
             changed = write_gateway_state(
                 data_dir,
                 GatewayState(args.state),
                 GatewayReason(args.reason),
                 args.detail,
+                pushes=args.pushes,
+                push_at=push_at,
+                alerted=args.alerted,
             )
             print("changed" if changed else "unchanged")
     except InstanceError as exc:
