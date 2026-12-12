@@ -12,7 +12,7 @@
   **Dodatek 6. 12. 2026 (bod 13, `ops` jako krátkodobý kontejner a připojení repa, F7a #1804)**
   zapisuje rozhodnutí vlastníka 6. 12. v #1094 (v chatu „1. A 2. A 3. A 4. A“ a k heslu repa
   „Chci repo bez hesla (B). T7 neztratím.“).
-- **Datum:** 2026-11-19, dodatky 2026-12-01 a 2026-12-06
+- **Datum:** 2026-11-19, dodatky 2026-12-01, 2026-12-06 a 2026-12-12 (bod 11, F18b-1 #1976)
 - **Mění:** SPEC kap. 8 „Bezpečnost: Vše lokální; API bind na localhost“ (bod 9). Dočasně
   R5 a R1 na serveru do zaplacení subskripce druhého username (bod 8, konec po #1856).
   Dodatek 1. 12. (bod 12) mění cílový stav bodů 2, 4, 5 a 11: po migraci je server jediný
@@ -279,6 +279,15 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
   trhu, proto ho F18b #1976 převede do pásma America/Chicago (16:05 CT, Rozhodnuto 19. 11.). Nedělní
   plný login zůstává
   22:30 Europe/Prague.
+  **Dodatek 12. 12. 2026 (F18b-1 #1976)** zapisuje mechanismus podle rozhodnutí vlastníka
+  10. 12. v #1094 (F18b 2 A a 3 A) a 12. 12. (2 A). Limit řídí služba Gateway na hostiteli,
+  ne IBC: IBC se sám znovu nepřihlašuje a kontejner má `restart: "no"`, takže každý start
+  Gateway je právě jeden push. Další push přijde nejdřív 15 min po předchozím, ne po ~10 min:
+  29. 11. dialog 2FA visel 12–14,5 min. Nedělní plný login spouští krok služby z časovače
+  systemd každých 5 min, ne `TWS_COLD_RESTART`, protože časovač IBC žije v JVM a 6. 12.
+  v zaseklé JVM neproběhl (#1985). Telegram „čeká na přihlášení“ odejde jednou a jen při
+  otevřeném trhu. Tlačítko „Přihlásit IBKR na serveru“ je F18b-2 #1992 a F21 #1853.
+  ADMIN-MANUAL kap. 14 „Služba Gateway“.
 
   | Varianta | + | − |
   |---|---|---|
