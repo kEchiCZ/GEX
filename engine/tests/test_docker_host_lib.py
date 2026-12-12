@@ -11,6 +11,7 @@ Bez pwsh (lokální Linux bez PowerShellu) se přeskočí; runner CI ho má.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import shutil
 import subprocess
@@ -635,25 +636,253 @@ def test_parametry_ulohy_do_prikazu() -> None:
 # --- služba Gateway serveru (#1850) -----------------------------------------------------------
 
 
+# Sobota 12. 12. 2026 21:00 SEČ: trh zavřený, mimo nedělní okno
+_NOW = "2026-12-12 20:00"
+
+
+def _saved(
+    reason: str, pushes: int = 0, minutes_ago: int | None = None, **extra: Any
+) -> dict[str, Any]:
+    """Uložený stav služby v tvaru `saved` z `python -m gexlens_engine.instance gateway`."""
+    push_at = None
+    if minutes_ago is not None:
+        push_at = (
+            (dt.datetime(2026, 12, 12, 20, 0, tzinfo=dt.UTC) - dt.timedelta(minutes=minutes_ago))
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+    state = "stopped" if reason in ("viewer", "ibkr_off", "awaiting_login") else "running"
+    return {
+        "state": state,
+        "reason": reason,
+        "detail": extra.get("detail"),
+        "pushes": pushes,
+        "push_at": push_at,
+        "alerted": extra.get("alerted", False),
+        "changed_at": "2026-12-12T19:00:00Z",
+    }
+
+
+def _step(
+    container: str,
+    saved: dict[str, Any] | None,
+    *,
+    target: str = "running",
+    reason: str = "active",
+    login_seen: bool = False,
+    weekly: bool = False,
+    login: bool = False,
+    now: str = _NOW,
+) -> dict[str, Any]:
+    saved_ps = "$null"
+    if saved is not None:
+        # tak jako skript: JSON z Pythonu přes ConvertFrom-Json (push_at se převede na DateTime)
+        saved_ps = f"('{json.dumps(saved)}' | ConvertFrom-Json)"
+    body = (
+        f"$r = Resolve-GatewayStep -Target '{target}' -TargetReason '{reason}' "
+        f'-Container "{container}" -Saved {saved_ps} -LoginSeen ${str(login_seen).lower()} '
+        f"-WeeklyDue ${str(weekly).lower()} -Login:${str(login).lower()} "
+        f"-UtcNow ([datetime]'{now}')\n"
+        "if ($r.PushAt) { $r.PushAt = $r.PushAt.ToString('yyyy-MM-dd HH:mm') }\n"
+        "$r"
+    )
+    result: dict[str, Any] = _pwsh(body)
+    return result
+
+
+def _expect(
+    action: str, state: str, reason: str, pushes: int, push_at: str | None
+) -> dict[str, Any]:
+    return {"Action": action, "State": state, "Reason": reason, "Pushes": pushes, "PushAt": push_at}
+
+
+def _core(result: dict[str, Any]) -> dict[str, Any]:
+    return {key: result[key] for key in ("Action", "State", "Reason", "Pushes", "PushAt")}
+
+
 @pytest.mark.parametrize(
-    ("target", "container", "expected"),
+    ("container", "saved", "kwargs", "expected"),
     [
-        ("running", "running", "none"),  # běžící Gateway se nerestartuje (push IB Key)
-        ("running", "restarting", "none"),
-        ("running", "paused", "none"),
-        ("running", "exited", "start"),
-        ("running", "created", "start"),
-        ("running", "dead", "start"),
-        ("running", "", "start"),  # kontejner není (první start, po `compose down`)
-        ("stopped", "running", "stop"),
-        ("stopped", "restarting", "stop"),
-        ("stopped", " paused\n", "stop"),
-        ("stopped", "exited", "none"),
-        ("stopped", "", "none"),
+        # --- cíl stopped (#1850): prohlížení nebo vypnutý přepínač, login se nespustí
+        (
+            "running",
+            _saved("active", minutes_ago=60),
+            {"target": "stopped", "reason": "viewer"},
+            _expect("stop", "stopped", "viewer", 0, "2026-12-12 19:00"),
+        ),
+        (
+            "exited",
+            None,
+            {"target": "stopped", "reason": "ibkr_off"},
+            _expect("none", "stopped", "ibkr_off", 0, None),
+        ),
+        (
+            "",
+            None,
+            {"target": "stopped", "reason": "viewer", "login": True, "weekly": True},
+            _expect("none", "stopped", "viewer", 0, None),
+        ),
+        (
+            "running",
+            _saved("login", 2, 20),
+            {"target": "stopped", "reason": "ibkr_off"},
+            _expect("stop", "stopped", "ibkr_off", 0, "2026-12-12 19:40"),
+        ),
+        # --- přihlášená běžící Gateway se kvůli zápisu role nebo nastavení nerestartuje
+        (
+            "running",
+            _saved("active", minutes_ago=600),
+            {},
+            _expect("none", "running", "active", 0, "2026-12-12 10:00"),
+        ),
+        ("restarting", None, {}, _expect("none", "running", "active", 0, None)),
+        ("paused", _saved("error"), {}, _expect("none", "running", "active", 0, None)),
+        # --- Gateway stojí (první start, reboot, pád Dockeru, změna role na aktivní) = push 1
+        ("", None, {}, _expect("start", "running", "login", 1, "2026-12-12 20:00")),
+        (
+            "exited",
+            _saved("active", minutes_ago=600),
+            {},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        (
+            "created",
+            _saved("viewer"),
+            {},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        (
+            "dead",
+            _saved("ibkr_off"),
+            {},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        # --- kolo loginu: push ještě platí (15 min), i když IBC mezitím skončil
+        (
+            "running",
+            _saved("login", 1, 5),
+            {},
+            _expect("none", "running", "login", 1, "2026-12-12 19:55"),
+        ),
+        (
+            "exited",
+            _saved("login", 2, 14),
+            {},
+            _expect("none", "running", "login", 2, "2026-12-12 19:46"),
+        ),
+        # login hotový: kolo končí, push_at zůstává kvůli nedělnímu loginu
+        (
+            "running",
+            _saved("login", 2, 5),
+            {"login_seen": True},
+            _expect("none", "running", "active", 0, "2026-12-12 19:55"),
+        ),
+        # po loginu Gateway skončila: nové kolo
+        (
+            "exited",
+            _saved("login", 2, 5),
+            {"login_seen": True},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        # push vypršel: další start (restart = nová JVM = push)
+        (
+            "running",
+            _saved("login", 1, 15),
+            {},
+            _expect("restart", "running", "login", 2, "2026-12-12 20:00"),
+        ),
+        (
+            "exited",
+            _saved("login", 2, 16),
+            {},
+            _expect("start", "running", "login", 3, "2026-12-12 20:00"),
+        ),
+        # po 3. pushi stop a „čeká na přihlášení“ (počítadlo a čas zůstávají)
+        (
+            "running",
+            _saved("login", 3, 20),
+            {},
+            _expect("stop", "stopped", "awaiting_login", 3, "2026-12-12 19:40"),
+        ),
+        (
+            "exited",
+            _saved("login", 3, 20),
+            {},
+            _expect("none", "stopped", "awaiting_login", 3, "2026-12-12 19:40"),
+        ),
+        # chyba Dockeru při startu počítadlo nevynuluje
+        (
+            "exited",
+            _saved("error", 2, 16),
+            {},
+            _expect("start", "running", "login", 3, "2026-12-12 20:00"),
+        ),
+        (
+            "running",
+            _saved("error", 3, 30),
+            {},
+            _expect("stop", "stopped", "awaiting_login", 3, "2026-12-12 19:30"),
+        ),
+        # --- čeká na přihlášení: žádný další push, ani po rebootu nebo zápisu role
+        (
+            "exited",
+            _saved("awaiting_login", 3, 60),
+            {},
+            _expect("none", "stopped", "awaiting_login", 3, "2026-12-12 19:00"),
+        ),
+        (
+            "",
+            _saved("awaiting_login", 3, 600),
+            {},
+            _expect("none", "stopped", "awaiting_login", 3, "2026-12-12 10:00"),
+        ),
+        # --- nedělní login a ruční -Login začnou nové kolo
+        (
+            "exited",
+            _saved("awaiting_login", 3, 600),
+            {"weekly": True},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        (
+            "running",
+            _saved("active", minutes_ago=600),
+            {"weekly": True},
+            _expect("restart", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        (
+            "running",
+            _saved("login", 1, 5),
+            {"weekly": True},
+            _expect("none", "running", "login", 1, "2026-12-12 19:55"),
+        ),
+        (
+            "running",
+            _saved("active", minutes_ago=600),
+            {"login": True},
+            _expect("restart", "running", "login", 1, "2026-12-12 20:00"),
+        ),
+        (
+            "exited",
+            _saved("awaiting_login", 3, 60),
+            {"login": True},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+        ),
     ],
 )
-def test_gateway_akce_podle_cile_a_kontejneru(target: str, container: str, expected: str) -> None:
-    assert _pwsh(f"Resolve-GatewayAction -Target '{target}' -Container \"{container}\"") == expected
+def test_gateway_krok_sluzby(
+    container: str, saved: dict[str, Any] | None, kwargs: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    assert _core(_step(container, saved, **kwargs)) == expected
+
+
+def test_gateway_ceka_na_prihlaseni_drzi_upozorneni_a_detail() -> None:
+    saved = _saved("awaiting_login", 3, 60, alerted=True, detail="3 pushe IB Key bez potvrzení")
+    result = _step("exited", saved)
+    assert (result["Alerted"], result["Detail"]) == (True, "3 pushe IB Key bez potvrzení")
+    # přechod do čekání: upozornění teprve půjde
+    result = _step("running", _saved("login", 3, 20))
+    assert (result["Alerted"], result["Detail"]) == (False, "3 pushe IB Key bez potvrzení")
+    assert _step("", None)["Detail"] == "push IB Key 1/3"
 
 
 def test_gateway_neznamy_cil_se_odmitne() -> None:
@@ -664,7 +893,8 @@ def test_gateway_neznamy_cil_se_odmitne() -> None:
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            f". '{LIB / 'DockerHost.ps1'}'; Resolve-GatewayAction -Target 'waiting' -Container ''",
+            f". '{LIB / 'DockerHost.ps1'}'; Resolve-GatewayStep -Target 'waiting' "
+            "-TargetReason 'active' -Container '' -UtcNow ([datetime]::UtcNow)",
         ],
         capture_output=True,
         text=True,
@@ -675,20 +905,130 @@ def test_gateway_neznamy_cil_se_odmitne() -> None:
     assert done.returncode != 0
 
 
-def test_sluzba_gateway_cte_parser_enginu_a_nerestartuje() -> None:
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        (None, False),
+        (_saved("login", 1, 5), True),
+        (_saved("error", 2, 5), True),
+        (_saved("error"), False),
+        (_saved("active", minutes_ago=5), False),
+        (_saved("awaiting_login", 3, 5), False),
+    ],
+)
+def test_gateway_kolo_loginu(saved: dict[str, Any] | None, expected: bool) -> None:
+    arg = "$null" if saved is None else f"('{json.dumps(saved)}' | ConvertFrom-Json)"
+    assert _pwsh(f"Test-GatewayInRound {arg}") is expected
+
+
+@pytest.mark.parametrize(
+    ("utc", "push_at", "expected"),
+    [
+        # neděle 13. 12. 2026: 22:30–23:00 SEČ = 21:30–22:00 UTC
+        ("2026-12-13 21:30:30", None, True),
+        ("2026-12-13 21:30:30", "'2026-12-12T01:09:54Z'", True),  # start v sobotu
+        ("2026-12-13 21:35:30", "'2026-12-13T21:30:30Z'", False),  # už proběhl
+        ("2026-12-13 21:59:00", "([datetime]'2026-12-11 01:10')", True),
+        ("2026-12-13 21:29:59", None, False),  # 22:29 SEČ
+        ("2026-12-13 22:00:00", None, False),  # 23:00 SEČ — zmeškaný login se nedohání
+        ("2026-12-12 21:30:00", None, False),  # sobota
+        ("2026-12-14 21:30:00", None, False),  # pondělí
+        # léto: 22:30 SELČ = 20:30 UTC
+        ("2026-07-12 20:30:30", "'2026-07-10T12:00:00+02:00'", True),
+        ("2026-07-12 21:30:30", None, False),
+        # neděle posunu času 25. 10. 2026 (SEČ od 3:00): 22:30 SEČ = 21:30 UTC
+        ("2026-10-25 21:31:00", None, True),
+        ("2026-10-25 20:31:00", None, False),
+    ],
+)
+def test_nedelni_login_okno(utc: str, push_at: str | None, expected: bool) -> None:
+    arg = push_at if push_at is not None else "$null"
+    assert _pwsh(f"Test-WeeklyLoginDue -UtcNow ([datetime]'{utc}') -PushAt {arg}") is expected
+
+
+@pytest.mark.parametrize(
+    ("log", "expected"),
+    [
+        # řádky IBC z logu serveru 11. 12. (bez titulků oken s číslem účtu)
+        ("2026-12-11 02:10:31:250 IBC: Login has completed", True),
+        (
+            "2026-12-11 02:10:04:113 IBC: Second Factor Authentication initiated\n"
+            "2026-12-11 02:10:21:958 IBC: If login has not completed, IBC will exit in 60 seconds",
+            False,
+        ),
+        ("", False),
+    ],
+)
+def test_login_ibc_dokoncen(log: str, expected: bool) -> None:
+    quoted = log.replace("'", "''")
+    assert _pwsh(f"Test-IbcLoginCompleted '{quoted}'") is expected
+
+
+@pytest.mark.parametrize(
+    ("utc", "reason", "alerted", "expected"),
+    [
+        ("2026-12-12 20:00", "awaiting_login", False, False),  # sobota
+        ("2026-12-15 22:30", "awaiting_login", False, False),  # úterý, denní pauza 16:30 CT
+        ("2026-12-13 22:35", "awaiting_login", False, False),  # neděle 23:35 SEČ, před otevřením
+        ("2026-12-13 23:05", "awaiting_login", False, True),  # nedělní otevření 17:05 CT
+        ("2026-12-15 15:00", "awaiting_login", False, True),  # úterý, otevřený trh
+        ("2026-12-15 15:00", "awaiting_login", True, False),  # už odešlo
+        ("2026-12-15 15:00", "login", False, False),
+    ],
+)
+def test_upozorneni_ceka_na_prihlaseni_jen_pri_otevrenem_trhu(
+    utc: str, reason: str, alerted: bool, expected: bool
+) -> None:
+    body = (
+        f"Test-GatewayAlertDue '{reason}' ${str(alerted).lower()} "
+        f"(Test-MarketClosed -UtcNow ([datetime]'{utc}'))"
+    )
+    assert _pwsh(body) is expected
+
+
+def test_sluzba_gateway_cte_parser_enginu_a_kolo_loginu() -> None:
     script = (REPO / "scripts" / "gateway-control.ps1").read_text(encoding="utf-8-sig")
     # Rozhodnuto 10. 12. v #1094, 2 A: role a přepínač z parseru enginu, stav týmž modulem
     assert "@('gateway')" in script
     assert "'gateway-state'" in script
-    assert "Resolve-GatewayAction" in script
     assert "ConvertFrom-Json" in script
-    # běžící Gateway se nikdy nerestartuje (nový login = push IB Key)
-    assert "restart" not in script.replace("nerestartuje", "")
-    assert "@('up', '-d', 'ib-gateway')" in script
-    assert "@('stop', 'ib-gateway')" in script
+    # #1976: rozhoduje čistá funkce kroku, login z logu IBC, nedělní okno
+    assert "Resolve-GatewayStep" in script
+    assert "Test-IbcLoginCompleted" in script
+    assert "Test-WeeklyLoginDue" in script
+    assert "--pushes" in script and "--push-at" in script and "'--alerted'" in script
+    # restart = stop + up (nová JVM = push, up po změně compose.server.yml kontejner vytvoří)
+    assert "restart = @(@('stop', 'ib-gateway'), @('up', '-d', 'ib-gateway'))" in script
+    assert "start = @(, @('up', '-d', 'ib-gateway'))" in script
+    assert "stop = @(, @('stop', 'ib-gateway'))" in script
+    assert "docker compose restart" not in script  # `restart` by nepřevzal změnu kontejneru
+    # upozornění jen při otevřeném trhu, téma IBKR spojení (AGENTS.md)
+    assert "Test-GatewayAlertDue" in script
+    assert "Test-MarketClosed -UtcNow $now" in script
+    assert "-Topic 'ibkr_connection'" in script
     # -WhatIf nic nemění
     assert "SupportsShouldProcess" in script
     assert "ShouldProcess('ib-gateway'" in script
+    assert "ShouldProcess('Telegram'" in script
+
+
+def test_compose_gateway_bez_vlastniho_reloginu_v_case_chicaga() -> None:
+    # Rozhodnuto 10. 12. v #1094, 2 A a 3 A: start Gateway řídí jen služba (každý start = push),
+    # denní restart 16:05 CT vždy v pauze Globexu, nedělní login časovačem hostitele
+    compose = (REPO / "compose.server.yml").read_text(encoding="utf-8")
+    gateway = compose[compose.index("  ib-gateway:\n") : compose.index("\n  api:\n")]
+    assert 'restart: "no"' in gateway
+    assert "restart: unless-stopped" not in gateway
+    assert "TWOFA_TIMEOUT_ACTION: exit" in gateway
+    assert 'RELOGIN_AFTER_TWOFA_TIMEOUT: "no"' in gateway
+    assert 'AUTO_RESTART_TIME: "4:05 PM"' in gateway
+    assert 'TWS_COLD_RESTART: ""' in gateway
+    assert "TZ: America/Chicago" in gateway
+    assert "TIME_ZONE: America/Chicago" in gateway
+    # jts.ini ve svazku drží pásmo Gateway z prvního startu (Europe/Prague) — init ho přepíše
+    init = compose[compose.index("  ib-gateway-init:\n") : compose.index("  ib-gateway:\n")]
+    assert "TimeZone=America/Chicago" in init
+    assert "chown ibgateway:ibgateway" in init
 
 
 def test_jednotky_gateway_a_bootstrap() -> None:
@@ -714,8 +1054,13 @@ def test_jednotky_gateway_a_bootstrap() -> None:
     entrypoint = (REPO / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     assert "RUN_UID=10001" in entrypoint
     assert "RUN_GID=10001" in entrypoint
-    # 4 A z 10. 12.: zapnutí jednotky
+    # 4 A z 10. 12.: zapnutí jednotky; 2 A z 12. 12.: časovač každých 5 min
     assert "gexlens-gateway.path" in bootstrap
+    assert "gexlens-gateway.timer" in bootstrap
+    timer = (systemd / "gexlens-gateway.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=*:0/5:30" in timer
+    assert "Unit=gexlens-gateway.service" in timer
+    assert "WantedBy=timers.target" in timer
     assert "sync --all-packages --no-dev --frozen" in bootstrap
 
 
@@ -758,6 +1103,7 @@ def test_bootstrap_instaluje_kazdou_zapinanou_jednotku() -> None:
     )
     units = enabled.split("(", 1)[1].split(")", 1)[0].split()
     assert "gexlens-gateway.path" in units
+    assert "gexlens-gateway.timer" in units
     for unit in units:
         assert (REPO / "scripts" / "systemd" / unit).is_file(), unit
         assert f"/scripts/systemd/*.{unit.rsplit('.', 1)[1]}" in loop, unit

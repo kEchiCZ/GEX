@@ -2,7 +2,7 @@
 # zastavují, restartují nebo aktualizují (kompaktace VHDX #1127, aktualizace WSL
 # a Docker Desktop v pauze a hlídač Dockeru #1552), a brány úloh hostitele: zavřený
 # trh (Test-MarketClosed) a role stroje (Get-MachineRole, Resolve-RoleAction, #1857),
-# služba Gateway serveru (Resolve-GatewayAction, #1850). Jedna definice místo kopií.
+# služba Gateway serveru (Resolve-GatewayStep, #1850, #1976). Jedna definice místo kopií.
 #
 # Použití:  . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
 #           . (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
@@ -259,21 +259,144 @@ function Test-GatewayUp([AllowEmptyString()][AllowNull()][string]$Container) {
     "$Container".Trim() -in 'running', 'restarting', 'paused'
 }
 
-# Co služba Gateway serveru (#1850, ADR-0063 body 2 a 8) udělá s kontejnerem ib-gateway —
-# čistá funkce kvůli testům:
-#   $Target     cílový stav z `python -m gexlens_engine.instance gateway` (gateway_target)
-#   $Container  stav kontejneru (Test-GatewayUp)
-# Vrací start | stop | none. Běžící Gateway se nerestartuje: nový login = push IB Key
-# na telefon vlastníka (Rozhodnuto 19. 11.).
-function Resolve-GatewayAction {
+# Čas jako UTC DateTime: řetězec ISO 8601 se zónou, DateTime z ConvertFrom-Json (Kind Local
+# nebo Utc) nebo DateTime bez zóny (Unspecified = UTC, tak ho píšou testy); $null zůstane $null
+function ConvertTo-UtcDateTime($Value) {
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+    if ($Value -is [DateTime]) {
+        if ($Value.Kind -eq 'Unspecified') { return [DateTime]::SpecifyKind($Value, 'Utc') }
+        return $Value.ToUniversalTime()
+    }
+    [DateTimeOffset]::Parse("$Value", [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+# Nedělní plný login IB Gateway (#1976, Rozhodnuto 10. 12. v #1094, 3 A): v neděli 22:30–23:00
+# Europe/Prague a jen jednou — když poslední start Gateway ($PushAt, UTC) byl před dnešními
+# 22:30. Okno je krátké schválně: zmeškaný nedělní login (server dole) se nedohání restartem
+# přihlášené Gateway při otevřeném trhu; po startu serveru Gateway stejně startuje znovu.
+# Globex v neděli otevírá v 0:00 SEČ, v týdnech posunu času už ve 23:00. Čistá funkce kvůli testům.
+function Test-WeeklyLoginDue {
+    param(
+        [Parameter(Mandatory)][DateTime]$UtcNow,
+        $PushAt
+    )
+    $tz = $null
+    # Linux zná IANA, Windows bez ICU jen vlastní jména (jako Get-GlobexClock)
+    foreach ($id in @('Europe/Prague', 'Central Europe Standard Time')) {
+        try { $tz = [TimeZoneInfo]::FindSystemTimeZoneById($id); break } catch { }
+    }
+    if (-not $tz) { throw 'Časová zóna Europe/Prague není v systému — bez ní nejde určit nedělní login.' }
+    $local = [TimeZoneInfo]::ConvertTimeFromUtc((ConvertTo-UtcDateTime $UtcNow), $tz)
+    if ($local.DayOfWeek -ne [DayOfWeek]::Sunday) { return $false }
+    $start = $local.Date.AddHours(22).AddMinutes(30)
+    if ($local -lt $start -or $local -ge $start.AddMinutes(30)) { return $false }
+    $last = ConvertTo-UtcDateTime $PushAt
+    ($null -eq $last) -or ($last -lt [TimeZoneInfo]::ConvertTimeToUtc($start, $tz))
+}
+
+# Dokončila IB Gateway login? (#1976) $LogText = `docker compose logs --since <start>` služby
+# ib-gateway. IBC píše `IBC: Login has completed` po potvrzení pushe IB Key i po denním
+# restartu bez pushe (autorestart). Řádky s titulky oken nesou číslo účtu, proto se nic
+# z logu nikam nekopíruje, jen se hledá tento řádek. Čistá funkce kvůli testům.
+function Test-IbcLoginCompleted([AllowEmptyString()][AllowNull()][string]$LogText) {
+    "$LogText" -match 'IBC: Login has completed'
+}
+
+# Běží kolo loginu? (#1976) Uložený stav `login`, nebo `error` s počítadlem pushů: start, který
+# Docker ohlásil jako chybu, mohl push poslat, a chyba nesmí počítadlo vynulovat. Čistá funkce.
+function Test-GatewayInRound($Saved) {
+    if (-not $Saved) { return $false }
+    "$($Saved.reason)" -eq 'login' -or ("$($Saved.reason)" -eq 'error' -and [int]$Saved.pushes -gt 0)
+}
+
+# Krok služby Gateway serveru (#1850, #1976; ADR-0063 body 2, 8 a 11) — čistá funkce kvůli
+# testům. Každý běh služby (změna role nebo nastavení, start systému, časovač 5 min) je jeden
+# krok stavového automatu nad uloženým stavem `gateway_state.json`:
+#   $Target, $TargetReason  cíl z `python -m gexlens_engine.instance gateway` (gateway_target)
+#   $Container              stav kontejneru (Test-GatewayUp)
+#   $Saved                  `saved` z téhož výstupu ($null = služba nic neuložila nebo soubor
+#                           nejde přečíst); pole state, reason, pushes, push_at, alerted
+#   $LoginSeen              Test-IbcLoginCompleted nad logem od posledního startu (jen v kole)
+#   $WeeklyDue              Test-WeeklyLoginDue
+#   $Login                  ruční nové kolo (`gateway-control.ps1 -Login`, nasazení)
+# Vrací Action (start | restart | stop | none) a nový stav: State, Reason, Pushes, PushAt
+# (UTC), Alerted, Detail. Limit pushů (Rozhodnuto 10. 12., 2 A): IBC se sám znovu nepřihlašuje
+# (RELOGIN_AFTER_TWOFA_TIMEOUT=no, restart "no"), takže každý start Gateway je právě jeden
+# push. Bez loginu se další start smí až $PushWaitMinutes po předchozím (29. 11. dialog visel
+# 12–14,5 min), po $MaxPushes služba Gateway zastaví a čeká na přihlášení. Z čekání vede ven
+# jen nedělní login, ruční -Login a změna role nebo přepínače (přes stav viewer / ibkr_off).
+# Přihlášená běžící Gateway se restartuje jen nedělním loginem nebo ručně: zápis role nebo
+# nastavení (.path) push nepošle.
+function Resolve-GatewayStep {
     param(
         [Parameter(Mandatory)][ValidateSet('running', 'stopped')][string]$Target,
-        [AllowEmptyString()][AllowNull()][string]$Container = ''
+        [Parameter(Mandatory)][ValidateSet('active', 'viewer', 'ibkr_off')][string]$TargetReason,
+        [AllowEmptyString()][AllowNull()][string]$Container = '',
+        $Saved,
+        [bool]$LoginSeen = $false,
+        [bool]$WeeklyDue = $false,
+        [switch]$Login,
+        [Parameter(Mandatory)][DateTime]$UtcNow,
+        [int]$MaxPushes = 3,
+        [int]$PushWaitMinutes = 15
     )
+    $now = ConvertTo-UtcDateTime $UtcNow
     $up = Test-GatewayUp $Container
-    if ($Target -eq 'running') { if ($up) { return 'none' } return 'start' }
-    if ($up) { return 'stop' }
-    'none'
+    $savedReason = if ($Saved) { "$($Saved.reason)" } else { '' }
+    $pushes = if ($Saved -and $Saved.pushes) { [int]$Saved.pushes } else { 0 }
+    $pushAt = if ($Saved) { ConvertTo-UtcDateTime $Saved.push_at } else { $null }
+    $alerted = [bool]($Saved -and $Saved.alerted)
+
+    $step = { param($Action, $State, $Reason, $Pushes, $PushAt, $Alerted, $Detail)
+        [pscustomobject]@{
+            Action = $Action; State = $State; Reason = $Reason; Pushes = $Pushes
+            PushAt = $PushAt; Alerted = $Alerted; Detail = $Detail
+        }
+    }
+    # Start Gateway = push $n z $MaxPushes (restart = stop + up: nová JVM, nový login)
+    $push = { param([int]$n)
+        & $step $(if ($up) { 'restart' } else { 'start' }) 'running' 'login' $n $now $false "push IB Key $n/$MaxPushes"
+    }
+
+    if ($Target -eq 'stopped') {
+        return & $step $(if ($up) { 'stop' } else { 'none' }) 'stopped' $TargetReason 0 $pushAt $false $null
+    }
+    if ($Login) { return & $push 1 }
+    $phase = if (Test-GatewayInRound $Saved) { 'login' } else { $savedReason }
+    switch ($phase) {
+        'awaiting_login' {
+            if ($WeeklyDue) { return & $push 1 }
+            # Ruční start mimo službu se nesleduje; ručně se přihlašuje přes -Login
+            return & $step 'none' "$($Saved.state)" 'awaiting_login' $pushes $pushAt $alerted "$($Saved.detail)"
+        }
+        'login' {
+            if ($LoginSeen -and $up) { return & $step 'none' 'running' 'active' 0 $pushAt $false $null }
+            if ($LoginSeen) { return & $push 1 }  # po loginu skončila: nové kolo
+            $waited = ($null -eq $pushAt) -or (($now - $pushAt).TotalMinutes -ge $PushWaitMinutes)
+            if (-not $waited) {
+                # Předchozí push ještě platí, i když IBC mezitím skončil
+                return & $step 'none' 'running' 'login' $pushes $pushAt $false "push IB Key $pushes/$MaxPushes"
+            }
+            if ($pushes -lt $MaxPushes) { return & $push ($pushes + 1) }
+            $detail = "$pushes pushe IB Key bez potvrzení"
+            return & $step $(if ($up) { 'stop' } else { 'none' }) 'stopped' 'awaiting_login' $pushes $pushAt $false $detail
+        }
+        default {
+            # active, viewer, ibkr_off, error nebo nic uloženého
+            if (-not $up) { return & $push 1 }
+            if ($WeeklyDue) { return & $push 1 }
+            return & $step 'none' 'running' 'active' 0 $pushAt $false $null
+        }
+    }
+}
+
+# Poslat upozornění „IBKR na serveru čeká na přihlášení“? (#1976, AGENTS.md: zavřený trh =
+# žádná upozornění na chybějící data) Jednou za čekání a jen při otevřeném trhu: když Gateway
+# zastaví o víkendu, upozornění odejde při prvním kroku po otevření. Role aktivní plyne z cíle
+# running (prohlížení čekání ukončí). Čistá funkce kvůli testům.
+function Test-GatewayAlertDue([string]$Reason, [bool]$Alerted, [bool]$MarketClosed) {
+    $Reason -eq 'awaiting_login' -and -not $Alerted -and -not $MarketClosed
 }
 
 # Proxuje `tailscale serve` na $Target? (#1850, tailscale-serve-pc.ps1) Stejné čtení jako

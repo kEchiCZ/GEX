@@ -25,13 +25,12 @@
 #     IBKR_DATA_USERID — DRUHÝ username účtu (#737), nikdy hlavní.
 #     Do zaplacení jeho subskripce IBKR market data nedodá (354; zpožděná
 #     engine odmítá) a data bere tasty fallbackem (ADR-0063 bod 8, #1856).
-#   - Reautentizace IBKR: denní AUTO_RESTART_TIME bez hesla, týdenní cyklus
-#     řeší nedělní TWS_COLD_RESTART 22:30 + potvrzení IB Key push na telefonu.
-#     ADR-0063 bod 11: nejvýš 3 pushe (první + 2 pokusy po ~10 min), pak
-#     Gateway stojí a server jede přes tasty. Limit pokusů implementuje F18b #1976;
-#     do té doby RELOGIN_AFTER_TWOFA_TIMEOUT=yes opakuje login po 180 s bez
-#     limitu, dokud vlastník push nepotvrdí (v neděli 22:30 klidně celou noc;
-#     TWOFA_TIMEOUT_ACTION=restart sám nový push nepošle).
+#   - Reautentizace IBKR (#1976, ADR-0063 bod 11): denní AUTO_RESTART_TIME bez
+#     hesla a bez pushe (IBC restartuje JVM uvnitř kontejneru), týdenní plný login
+#     v neděli 22:30 Europe/Prague dělá služba Gateway (gexlens-gateway.timer).
+#     Start Gateway řídí jen služba: každý start = právě jeden push IB Key, bez
+#     potvrzení další start nejdřív za 15 min, po 3. pushi Gateway stojí ve stavu
+#     „čeká na přihlášení“ a server jede přes tasty (Rozhodnuto 10. 12. v #1094, 2 A).
 #
 # PAST (#446/#992): ibkr_host/ibkr_port uložené v DB ze Settings UI přebíjejí
 # hodnoty odsud. Po obnově dumpu z PC tam zůstává domácí host/port — po prvním
@@ -43,17 +42,30 @@ services:
   # Gateway běží jako uid 1000 a bez práva zápisu padá na jts.ini: Permission
   # denied ještě před loginem (#1803). Jednorázová služba svazek předá uživateli
   # image; chown je idempotentní, při každém `up` doběhne za zlomek sekundy.
+  # Pásmo Gateway (#1976): image píše jts.ini s TimeZone z TIME_ZONE jen při
+  # prvním startu; svazek ze serveru nese Europe/Prague (11. 12.), proto ho init
+  # při každém `up` srovná na America/Chicago, pásmo AUTO_RESTART_TIME.
   ib-gateway-init:
     image: ghcr.io/gnzsnz/ib-gateway:stable
     user: root
-    entrypoint: ["chown", "ibgateway:ibgateway", "/home/ibgateway/tws_settings"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        chown ibgateway:ibgateway /home/ibgateway/tws_settings &&
+        f=/home/ibgateway/tws_settings/jts.ini &&
+        if [ -f "$$f" ]; then
+        sed -i 's|^TimeZone=.*|TimeZone=America/Chicago|' "$$f" &&
+        chown ibgateway:ibgateway "$$f"; fi
     restart: "no"
     volumes:
       - ibgw_settings:/home/ibgateway/tws_settings
 
   ib-gateway:
     image: ghcr.io/gnzsnz/ib-gateway:stable
-    restart: unless-stopped
+    # Start řídí jen služba Gateway (#1976): po pádu IBC, rebootu nebo restartu Dockeru
+    # by `unless-stopped` Gateway spustil znovu = další push IB Key mimo limit
+    restart: "no"
     depends_on:
       ib-gateway-init:
         condition: service_completed_successfully
@@ -68,21 +80,28 @@ services:
       TRADING_MODE: ${IBKR_TRADING_MODE:-live}
       # GEXLens jen čte — obchodní API vypnuté i kdyby username práva měl
       READ_ONLY_API: "yes"
-      TWOFA_TIMEOUT_ACTION: restart
-      # Bez toho IBC po vypršení 2FA (180 s) jen čeká a nový push nepošle
-      # (#1803: login visel po nedoručeném pushi); s yes zopakuje login
-      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      # IBC se sám znovu nepřihlašuje (#1976, Rozhodnuto 10. 12. v #1094, 2 A): po
+      # vypršení 2FA jen čeká, další push pošle až služba novým startem Gateway.
+      # S yes se IBC přihlašoval donekonečna (každý pokus = push na telefon)
+      TWOFA_TIMEOUT_ACTION: exit
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "no"
       # Druhý username patří jen serveru: když IBC při loginu narazí na jinou
       # relaci téhož username (omylem web nebo mobil), zvolí „primary“ a tu
       # druhou ukončí; prázdná hodnota v config.ini = ruční klik. Naživo zatím
       # neověřeno — 24. 11. naopak cizí login odhlásil běžící Gateway
       # („Re-login is required“ → IBC znovu přihlásil s novým pushem)
       EXISTING_SESSION_DETECTED_ACTION: primary
-      # Časy platí v TZ kontejneru (níže Europe/Prague): denní restart v pauze
-      # Globexu (23:00–24:00 CET), plný login v neděli před otevřením seance
-      AUTO_RESTART_TIME: "11:05 PM"
-      TWS_COLD_RESTART: "22:30"
-      TZ: ${IBKR_GATEWAY_TZ:-Europe/Prague}
+      # Denní restart v pásmu Chicaga (#1976): 16:05 CT je vždy v pauze Globexu
+      # (16:00–17:00 CT), i v týdnech posunu času. Do F18b „11:05 PM“ Europe/Prague
+      # padlo v týdnech posunu (pauza 22:00–23:00 SEČ) do otevřeného trhu. Čas
+      # vykládá IBC v pásmu JVM (TZ) a Gateway v pásmu jts.ini (TIME_ZONE pro nový
+      # svazek, stávající srovná ib-gateway-init)
+      AUTO_RESTART_TIME: "4:05 PM"
+      TZ: America/Chicago
+      TIME_ZONE: America/Chicago
+      # Cold restart IBC prázdný: nedělní plný login dělá časovač hostitele, protože
+      # časovač IBC žije v JVM a 6. 12. v zaseklé JVM neproběhl (#1985)
+      TWS_COLD_RESTART: ""
       # Halda 768 MB stačí bez subskripce: v RTH 30. 11. (#1803) RSS kontejneru
       # 1 277–1 281 MiB bez růstu, žádné OOM. Limit cpus: Gateway nemá — špičky
       # až 1,7 jádra (záplava 354) cyklus nezdržely (0 přetažených minut, steal
