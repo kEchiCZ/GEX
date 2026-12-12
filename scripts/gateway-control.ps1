@@ -116,12 +116,13 @@ function Exit-GatewayError([string]$Why, $Round) {
     $container = Get-GatewayContainer
     if ($null -ne $container) {
         $state = if (Test-GatewayUp $container) { 'running' } else { 'stopped' }
-        if ($Round) { $was = $Round.Reason; $pushes = [int]$Round.Pushes; $pushAt = $Round.PushAt }
-        elseif ($saved) { $was = "$($saved.reason)"; $pushes = [int]$saved.pushes; $pushAt = $saved.push_at }
-        else { $was = ''; $pushes = 0; $pushAt = $null }
+        if ($Round) { $was = $Round.Reason; $pushes = [int]$Round.Pushes; $pushAt = $Round.PushAt; $alerted = $Round.Alerted }
+        elseif ($saved) { $was = "$($saved.reason)"; $pushes = [int]$saved.pushes; $pushAt = $saved.push_at; $alerted = $saved.alerted }
+        else { $was = ''; $pushes = 0; $pushAt = $null; $alerted = $false }
         if ($was -notin 'login', 'awaiting_login', 'error') { $pushes = 0 }
+        # Odeslané upozornění „čeká na přihlášení“ zůstává: chyba ho nesmí poslat znovu
         [void](Save-GatewayState ([pscustomobject]@{
-                    State = $state; Reason = 'error'; Detail = $Why; Pushes = $pushes; PushAt = $pushAt; Alerted = $false
+                    State = $state; Reason = 'error'; Detail = $Why; Pushes = $pushes; PushAt = $pushAt; Alerted = [bool]$alerted
                 }))
     }
     exit 1
@@ -161,18 +162,30 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         "akce: $($step.Action) → $($step.State)/$($step.Reason)$(if ($step.Detail) { " ($($step.Detail))" })")
 
     if ($step.Action -ne 'none') {
-        if (-not $PSCmdlet.ShouldProcess('ib-gateway', $step.Action)) { exit 0 }
+        if (-not $PSCmdlet.ShouldProcess('ib-gateway', "$($step.Action)$(if ($step.Cold) { ' (plný login)' })")) { exit 0 }
+        # Stav kola napřed (nález ověřovatele #1976): když zápis selže, Gateway se nespustí —
+        # jinak by každý krok časovače poslal znovu push 1/3 a limit by neplatil
+        if ($false -eq (Save-GatewayState $step)) { exit 1 }
         # restart = stop + up: nová JVM, nový login (push), a `up` po změně compose.server.yml
-        # kontejner vytvoří znovu; stop má od compose 10 s, up případně i init svazku
-        $commands = @{
-            start = @(, @('up', '-d', 'ib-gateway'))
-            stop = @(, @('stop', 'ib-gateway'))
-            restart = @(@('stop', 'ib-gateway'), @('up', '-d', 'ib-gateway'))
-        }[$step.Action]
+        # kontejner vytvoří znovu; stop má od compose 10 s, up případně i init svazku.
+        # Plný login (nedělní, -Login): před `up` smazat token denního restartu ve svazku,
+        # jinak IBC naběhne bez plného přihlášení (ibcstart.sh find_auto_restart)
+        $commands = [Collections.Generic.List[object]]::new()
+        if ($step.Action -in 'stop', 'restart') { $commands.Add(@('stop', 'ib-gateway')) }
+        if ($step.Cold -and $step.Action -in 'start', 'restart') {
+            $commands.Add(@('run', '--rm', '-T', '--no-deps', '--entrypoint', 'find', 'ib-gateway-init',
+                    '/home/ibgateway/tws_settings', '-type', 'f', '-name', 'autorestart', '-print', '-delete'))
+        }
+        if ($step.Action -in 'start', 'restart') { $commands.Add(@('up', '-d', 'ib-gateway')) }
         foreach ($verb in $commands) {
-            $result = Invoke-Docker ($compose + $verb) $(if ($verb[0] -eq 'up') { 300 } else { 90 })
+            $result = Invoke-Docker ($compose + $verb) $(if ($verb[0] -in 'up', 'run') { 300 } else { 90 })
             if ($result.ExitCode -ne 0) {
-                Exit-GatewayError "docker compose $($verb -join ' ') skončil kódem $($result.ExitCode): $(Get-LastLine $result.Err)" $step
+                Exit-GatewayError "docker compose $($verb[0..1] -join ' ') skončil kódem $($result.ExitCode): $(Get-LastLine $result.Err)" $step
+            }
+            if ($verb[0] -eq 'run') {
+                # Cesty nese adresář podle uživatele IBKR — vypisuje se jen počet
+                $deleted = @("$($result.Out)" -split "`r?`n" | Where-Object { $_.Trim() }).Count
+                Write-Step "Plný login: smazáno souborů autorestart: $deleted"
             }
         }
         $container = Get-GatewayContainer
@@ -188,7 +201,8 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
             if ($PSCmdlet.ShouldProcess('Telegram', 'upozornění „čeká na přihlášení“')) {
                 Send-OpsAlert ("IBKR na serveru čeká na přihlášení: $($step.Pushes) pushe IB Key bez potvrzení, " +
                     'Gateway stojí a server jede přes tasty. Nový login: nedělní 22:30, ručně ' +
-                    '`pwsh scripts/gateway-control.ps1 -Login` na serveru, nebo přepínač IBKR na serveru vypnout a zapnout.') `
+                    "``sudo -u gex pwsh -NoProfile -File $repo/scripts/gateway-control.ps1 -Login`` na serveru, " +
+                    'nebo přepínač IBKR na serveru vypnout a zapnout.') `
                     -Topic 'ibkr_connection'
                 $step.Alerted = $true
             }

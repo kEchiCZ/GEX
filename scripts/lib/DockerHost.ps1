@@ -320,8 +320,9 @@ function Test-GatewayInRound($Saved) {
 #   $LoginSeen              Test-IbcLoginCompleted nad logem od posledního startu (jen v kole)
 #   $WeeklyDue              Test-WeeklyLoginDue
 #   $Login                  ruční nové kolo (`gateway-control.ps1 -Login`, nasazení)
-# Vrací Action (start | restart | stop | none) a nový stav: State, Reason, Pushes, PushAt
-# (UTC), Alerted, Detail. Limit pushů (Rozhodnuto 10. 12., 2 A): IBC se sám znovu nepřihlašuje
+# Vrací Action (start | restart | stop | none), Cold (plný login: před startem smazat token
+# denního restartu `autorestart` — nedělní login a -Login) a nový stav: State (skutečný stav
+# kontejneru po akci), Reason, Pushes, PushAt (UTC), Alerted, Detail. Limit pushů (Rozhodnuto 10. 12., 2 A): IBC se sám znovu nepřihlašuje
 # (RELOGIN_AFTER_TWOFA_TIMEOUT=no, restart "no"), takže každý start Gateway je právě jeden
 # push. Bez loginu se další start smí až $PushWaitMinutes po předchozím (29. 11. dialog visel
 # 12–14,5 min), po $MaxPushes služba Gateway zastaví a čeká na přihlášení. Z čekání vede ven
@@ -348,44 +349,46 @@ function Resolve-GatewayStep {
     $pushAt = if ($Saved) { ConvertTo-UtcDateTime $Saved.push_at } else { $null }
     $alerted = [bool]($Saved -and $Saved.alerted)
 
-    $step = { param($Action, $State, $Reason, $Pushes, $PushAt, $Alerted, $Detail)
+    $step = { param($Action, $State, $Reason, $Pushes, $PushAt, $Alerted, $Detail, [bool]$Cold = $false)
         [pscustomobject]@{
-            Action = $Action; State = $State; Reason = $Reason; Pushes = $Pushes
+            Action = $Action; Cold = $Cold; State = $State; Reason = $Reason; Pushes = $Pushes
             PushAt = $PushAt; Alerted = $Alerted; Detail = $Detail
         }
     }
     # Start Gateway = push $n z $MaxPushes (restart = stop + up: nová JVM, nový login)
-    $push = { param([int]$n)
-        & $step $(if ($up) { 'restart' } else { 'start' }) 'running' 'login' $n $now $false "push IB Key $n/$MaxPushes"
+    $push = { param([int]$n, [bool]$Cold = $false)
+        & $step $(if ($up) { 'restart' } else { 'start' }) 'running' 'login' $n $now $false "push IB Key $n/$MaxPushes" $Cold
     }
+    $upState = if ($up) { 'running' } else { 'stopped' }
 
     if ($Target -eq 'stopped') {
         return & $step $(if ($up) { 'stop' } else { 'none' }) 'stopped' $TargetReason 0 $pushAt $false $null
     }
-    if ($Login) { return & $push 1 }
+    if ($Login) { return & $push 1 $true }
     $phase = if (Test-GatewayInRound $Saved) { 'login' } else { $savedReason }
     switch ($phase) {
         'awaiting_login' {
-            if ($WeeklyDue) { return & $push 1 }
+            if ($WeeklyDue) { return & $push 1 $true }
             # Ruční start mimo službu se nesleduje; ručně se přihlašuje přes -Login
-            return & $step 'none' "$($Saved.state)" 'awaiting_login' $pushes $pushAt $alerted "$($Saved.detail)"
+            return & $step 'none' $upState 'awaiting_login' $pushes $pushAt $alerted "$($Saved.detail)"
         }
         'login' {
             if ($LoginSeen -and $up) { return & $step 'none' 'running' 'active' 0 $pushAt $false $null }
             if ($LoginSeen) { return & $push 1 }  # po loginu skončila: nové kolo
             $waited = ($null -eq $pushAt) -or (($now - $pushAt).TotalMinutes -ge $PushWaitMinutes)
             if (-not $waited) {
-                # Předchozí push ještě platí, i když IBC mezitím skončil
-                return & $step 'none' 'running' 'login' $pushes $pushAt $false "push IB Key $pushes/$MaxPushes"
+                # Předchozí push ještě platí, i když IBC mezitím skončil (stav = kontejner)
+                return & $step 'none' $upState 'login' $pushes $pushAt $false "push IB Key $pushes/$MaxPushes"
             }
             if ($pushes -lt $MaxPushes) { return & $push ($pushes + 1) }
+            # Upozornění zůstává odeslané, když se kolo vrací z chyby (stav error s počítadlem)
             $detail = "$pushes pushe IB Key bez potvrzení"
-            return & $step $(if ($up) { 'stop' } else { 'none' }) 'stopped' 'awaiting_login' $pushes $pushAt $false $detail
+            return & $step $(if ($up) { 'stop' } else { 'none' }) 'stopped' 'awaiting_login' $pushes $pushAt $alerted $detail
         }
         default {
             # active, viewer, ibkr_off, error nebo nic uloženého
+            if ($WeeklyDue) { return & $push 1 $true }
             if (-not $up) { return & $push 1 }
-            if ($WeeklyDue) { return & $push 1 }
             return & $step 'none' 'running' 'active' 0 $pushAt $false $null
         }
     }

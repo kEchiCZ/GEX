@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -768,7 +769,7 @@ def _core(result: dict[str, Any]) -> dict[str, Any]:
             "exited",
             _saved("login", 2, 14),
             {},
-            _expect("none", "running", "login", 2, "2026-12-12 19:46"),
+            _expect("none", "stopped", "login", 2, "2026-12-12 19:46"),
         ),
         # login hotový: kolo končí, push_at zůstává kvůli nedělnímu loginu
         (
@@ -885,6 +886,31 @@ def test_gateway_ceka_na_prihlaseni_drzi_upozorneni_a_detail() -> None:
     assert _step("", None)["Detail"] == "push IB Key 1/3"
 
 
+@pytest.mark.parametrize(
+    ("container", "saved", "kwargs", "cold"),
+    [
+        # plný login (smazat token denního restartu): nedělní login a ruční -Login
+        ("running", _saved("active", minutes_ago=600), {"weekly": True}, True),
+        ("exited", _saved("awaiting_login", 3, 600), {"weekly": True}, True),
+        ("running", _saved("active", minutes_ago=600), {"login": True}, True),
+        # ostatní starty token použít smějí: bez pushe je login hotový
+        ("exited", _saved("active", minutes_ago=600), {}, False),
+        ("running", _saved("login", 1, 15), {}, False),
+        ("", None, {}, False),
+    ],
+)
+def test_gateway_plny_login_jen_nedelni_a_rucni(
+    container: str, saved: dict[str, Any] | None, kwargs: dict[str, Any], cold: bool
+) -> None:
+    assert _step(container, saved, **kwargs)["Cold"] is cold
+
+
+def test_gateway_chyba_neposle_upozorneni_znovu() -> None:
+    # Nález ověřovatele: čekání → chyba (error s počítadlem) → zpět do čekání bez nového Telegramu
+    result = _step("exited", _saved("error", 3, 60, alerted=True))
+    assert (result["Reason"], result["Alerted"]) == ("awaiting_login", True)
+
+
 def test_gateway_neznamy_cil_se_odmitne() -> None:
     assert PWSH is not None
     done = subprocess.run(
@@ -998,10 +1024,18 @@ def test_sluzba_gateway_cte_parser_enginu_a_kolo_loginu() -> None:
     assert "Test-WeeklyLoginDue" in script
     assert "--pushes" in script and "--push-at" in script and "'--alerted'" in script
     # restart = stop + up (nová JVM = push, up po změně compose.server.yml kontejner vytvoří)
-    assert "restart = @(@('stop', 'ib-gateway'), @('up', '-d', 'ib-gateway'))" in script
-    assert "start = @(, @('up', '-d', 'ib-gateway'))" in script
-    assert "stop = @(, @('stop', 'ib-gateway'))" in script
+    stop = "if ($step.Action -in 'stop', 'restart') { $commands.Add(@('stop', 'ib-gateway')) }"
+    up = "if ($step.Action -in 'start', 'restart') { $commands.Add(@('up', '-d', 'ib-gateway')) }"
+    assert script.index(stop) < script.index("'autorestart'") < script.index(up)
     assert "docker compose restart" not in script  # `restart` by nepřevzal změnu kontejneru
+    # stav kola se zapíše před zásahem do Dockeru (nález ověřovatele: jinak push 1/3 bez konce)
+    pre_save = script.index("if ($false -eq (Save-GatewayState $step)) { exit 1 }")
+    assert pre_save < script.index("foreach ($verb in $commands)")
+    # plný login smaže token denního restartu ve svazku, cesty se nevypisují
+    assert "'--entrypoint', 'find', 'ib-gateway-init'" in script
+    assert "'-name', 'autorestart', '-print', '-delete'" in script
+    # rada v Telegramu jako uživatel gex (skupiny docker a gexlens)
+    assert "sudo -u gex pwsh -NoProfile -File $repo/scripts/gateway-control.ps1 -Login" in script
     # upozornění jen při otevřeném trhu, téma IBKR spojení (AGENTS.md)
     assert "Test-GatewayAlertDue" in script
     assert "Test-MarketClosed -UtcNow $now" in script
@@ -1021,7 +1055,11 @@ def test_compose_gateway_bez_vlastniho_reloginu_v_case_chicaga() -> None:
     assert "restart: unless-stopped" not in gateway
     assert "TWOFA_TIMEOUT_ACTION: exit" in gateway
     assert 'RELOGIN_AFTER_TWOFA_TIMEOUT: "no"' in gateway
-    assert 'AUTO_RESTART_TIME: "4:05 PM"' in gateway
+    # IBC čte přes DateTimeFormatter "hh:mm a": přesně dvě číslice hodin (nález ověřovatele)
+    assert 'AUTO_RESTART_TIME: "04:05 PM"' in gateway
+    restart_time = re.search(r'AUTO_RESTART_TIME: "([^"]*)"', gateway)
+    assert restart_time is not None
+    assert re.fullmatch(r"(0[1-9]|1[0-2]):[0-5]\d [AP]M", restart_time.group(1))
     assert 'TWS_COLD_RESTART: ""' in gateway
     assert "TZ: America/Chicago" in gateway
     assert "TIME_ZONE: America/Chicago" in gateway

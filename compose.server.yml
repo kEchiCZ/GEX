@@ -81,8 +81,9 @@ services:
       # GEXLens jen čte — obchodní API vypnuté i kdyby username práva měl
       READ_ONLY_API: "yes"
       # IBC se sám znovu nepřihlašuje (#1976, Rozhodnuto 10. 12. v #1094, 2 A): po
-      # vypršení 2FA jen čeká, další push pošle až služba novým startem Gateway.
-      # S yes se IBC přihlašoval donekonečna (každý pokus = push na telefon)
+      # vypršení 2FA nový push nepošle (čeká, nebo skončí a kontejner s ním), další
+      # push pošle až služba novým startem Gateway. S yes se IBC přihlašoval
+      # donekonečna (každý pokus = push na telefon)
       TWOFA_TIMEOUT_ACTION: exit
       RELOGIN_AFTER_TWOFA_TIMEOUT: "no"
       # Druhý username patří jen serveru: když IBC při loginu narazí na jinou
@@ -96,7 +97,9 @@ services:
       # padlo v týdnech posunu (pauza 22:00–23:00 SEČ) do otevřeného trhu. Čas
       # vykládá IBC v pásmu JVM (TZ) a Gateway v pásmu jts.ini (TIME_ZONE pro nový
       # svazek, stávající srovná ib-gateway-init)
-      AUTO_RESTART_TIME: "4:05 PM"
+      # Tvar přesně hh:mm AM/PM: IBC čte přes DateTimeFormatter "hh:mm a" (dvě číslice
+      # hodin, jeho příklad „04:00 PM“); „4:05 PM“ by odmítl a zůstal by starý čas
+      AUTO_RESTART_TIME: "04:05 PM"
       TZ: America/Chicago
       TIME_ZONE: America/Chicago
       # Cold restart IBC prázdný: nedělní plný login dělá časovač hostitele, protože
