@@ -796,3 +796,29 @@ def test_denni_cesta_a_nocni_pruchod_davaji_totez_co_cela_historie(tmp_path: Pat
     symbols = {(key[1], key[2]) for key in final}
     assert {("ES", 1440), ("ES", 14400), ("NQ", 2880), ("NQ", 1440), ("NQ", 14400)} <= symbols
     assert len(final) == 22  # stará 5, pozdní 3, denní 6, čistá 2, svátek 4, nová 2
+
+
+def test_predfiltr_nove_ciste_okno_vedle_okna_prepnuteho_na_kontaminovane(
+    tmp_path: Path,
+) -> None:
+    """#2002: okno s outcome přejde na kontaminované a ve stejné reakci přibude
+    nové čisté okno. Řádek má pořád jeden outcome a jedno čisté okno, takže
+    srovnání počtů by ho předfiltrem vyřadilo; okno po okně se nové okno
+    vyhodnotí v denní cestě i v nočním průchodu stejně jako v referenci."""
+    twin = _Twin(tmp_path)
+    event_id = twin.event("prepnuta", NOW - dt.timedelta(hours=2))
+    twin.react(event_id, "ES", [_window(5, 2.0, NOW)])
+    twin.predict(NOW)
+    assert twin.job.evaluate(NOW) == 1
+    _reference_evaluate(twin.ref, NOW)
+
+    later = NOW + dt.timedelta(days=1)
+    twin.change(event_id, "ES", cont_5=True)
+    twin.add_daily(event_id, "ES", 1440, -3.0, later)
+    assert twin.job.evaluate(later) == 1
+    _reference_evaluate(twin.ref, later)
+    assert _outcome_set(twin.new) == _outcome_set(twin.ref)
+    assert {(key[1], key[2]) for key in _outcome_set(twin.new)} == {("ES", 5), ("ES", 1440)}
+    # Řádek už nemá okno k zápisu: předfiltr ho vyřadí a nic se nezdvojí
+    assert twin.job.evaluate(later) == 0
+    assert twin.job.evaluate(later, full=True) == 0

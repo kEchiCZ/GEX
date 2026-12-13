@@ -15,10 +15,12 @@ import datetime as dt
 import logging
 from typing import Any
 
-from sqlalchemy import case, delete, func, insert, or_, select
+from sqlalchemy import and_, case, delete, exists, func, insert, or_, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.sql.elements import ColumnElement
 
 from gexlens_engine.storage.sentiment import (
+    REACTION_ALL_WINDOWS,
     news_classifications,
     news_events,
     news_prediction_outcomes,
@@ -27,6 +29,8 @@ from gexlens_engine.storage.sentiment import (
     news_weights,
     outcome_reaction_onclause,
     outcome_window_clean,
+    reaction_contaminated,
+    reaction_ret,
     unpivot_reaction,
 )
 from gexlens_news.predictions import (
@@ -45,6 +49,39 @@ logger = logging.getLogger(__name__)
 EVALUATE_RECENT_DAYS = 21
 #: Predikcí na dávku vyhodnocení: hotové klíče a řádky reakcí jen pro dávku
 EVALUATE_BATCH = 5000
+
+
+def _has_pending_window(first_id: int, last_id: int) -> ColumnElement[bool]:
+    """Řádek reakce má okno, které `pending_outcomes` může zapsat (#2002).
+
+    Předfiltr v SQL: změřené (`ret_<w>`), nekontaminované okno bez outcome
+    téže predikce a symbolu. Smí jen ubrat řádky, ze kterých by stejně nic
+    nevzniklo; o zápisu dál rozhoduje pravidlo v `pending_outcomes`.
+    Kontaminace jako `bool(cont_<w>)` v `unpivot_reaction`: NULL je čisté okno.
+    Porovnává se okno po okně, ne počty: outcome okna, které po vyhodnocení
+    přešlo na kontaminované, v DB zůstává (#1708) a srovnání počtů by nové
+    okno téže reakce schovalo.
+
+    Rozsah `first_id`–`last_id` dávky v poddotazu nic nemění na výsledku
+    (predikce dávky v něm leží), jen plánovači PG dovolí číst outcomes dávky
+    přes PK: bez něj staví pro každé okno hash z celé tabulky (3,7 M řádků,
+    8 × ~0,5 s na dávku).
+    """
+    return or_(
+        *(
+            and_(
+                reaction_ret(window).is_not(None),
+                reaction_contaminated(window).is_not(True),
+                ~exists().where(
+                    news_prediction_outcomes.c.prediction_id.between(first_id, last_id),
+                    news_prediction_outcomes.c.prediction_id == news_predictions.c.id,
+                    news_prediction_outcomes.c.symbol == news_reactions.c.symbol,
+                    news_prediction_outcomes.c.window_min == window,
+                ),
+            )
+            for window in REACTION_ALL_WINDOWS
+        )
+    )
 
 
 def outcome_of(predicted_dir: int, ret_bp: float) -> tuple[int, bool]:
@@ -161,12 +198,14 @@ class PredictionJob:
             return [int(i) for i in conn.scalars(candidates)]
 
     def pending_outcomes(self, prediction_ids: list[int], now: dt.datetime) -> list[dict[str, Any]]:
-        """Outcomes dávky predikcí, které ještě nejsou v DB — jediné pravidlo vyhodnocení."""
-        measured = select(
-            news_prediction_outcomes.c.prediction_id,
-            news_prediction_outcomes.c.symbol,
-            news_prediction_outcomes.c.window_min,
-        ).where(news_prediction_outcomes.c.prediction_id.in_(prediction_ids))
+        """Outcomes dávky predikcí, které ještě nejsou v DB — jediné pravidlo vyhodnocení.
+
+        Z DB jdou jen řádky reakcí s oknem k zápisu (`_has_pending_window`,
+        #2002): v ustáleném stavu desítky místo všech řádků dávky, jejichž
+        rozbalení v Pythonu stálo většinu času denní cesty (#1996).
+        """
+        if not prediction_ids:
+            return []
         # Široký řádek reakce (#998) → okna v Pythonu; nezměřená okna vypadnou
         stmt = (
             select(
@@ -179,11 +218,25 @@ class PredictionJob:
                     news_reactions, news_reactions.c.event_id == news_predictions.c.event_id
                 )
             )
-            .where(news_predictions.c.id.in_(prediction_ids))
+            .where(
+                news_predictions.c.id.in_(prediction_ids),
+                _has_pending_window(min(prediction_ids), max(prediction_ids)),
+            )
         )
         with self._engine.connect() as conn:
-            done = {(r.prediction_id, r.symbol, r.window_min) for r in conn.execute(measured)}
             rows = conn.execute(stmt).mappings().fetchall()
+            if not rows:
+                return []
+            measured = select(
+                news_prediction_outcomes.c.prediction_id,
+                news_prediction_outcomes.c.symbol,
+                news_prediction_outcomes.c.window_min,
+            ).where(
+                news_prediction_outcomes.c.prediction_id.in_(
+                    sorted({int(row["prediction_id"]) for row in rows})
+                )
+            )
+            done = {(r.prediction_id, r.symbol, r.window_min) for r in conn.execute(measured)}
 
         pending: list[dict[str, Any]] = []
         for row in rows:
