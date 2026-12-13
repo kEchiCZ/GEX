@@ -176,6 +176,14 @@ def env(tmp_path: Path) -> tuple[Engine, Path, int]:
     return build_env(tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def plenty_of_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1963: `run()` hlídá skutečnou volnou paměť hostitele (pod 600 MB přeměření
+    ukončí). Výsledek testu tak závisel na stroji: 7. 12. na PC s ~0,8 GB volna
+    spadl jeden běh sady. Pojistku paměti testuje `test_malo_pameti_davku_ukonci`."""
+    monkeypatch.setattr(script, "available_mb", lambda: None)
+
+
 def reaction(engine: Engine, event_id: int, symbol: str) -> dict[str, Any]:
     with engine.connect() as conn:
         row = (
@@ -206,6 +214,18 @@ def run(engine: Engine, data_dir: Path, *, apply: bool) -> Any:
 
 
 UNCHANGED = {(symbol, window): (0, False) for symbol in ("ES", "NQ") for window in OUTCOME_WINDOWS}
+
+
+def test_malo_pameti_davku_ukonci(
+    env: tuple[Engine, Path, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pojistka paměti (#1963): pod `min_available_mb` skončí přeměření po dávce
+    s důvodem a bez závěrečné kontroly outcomes."""
+    engine, data_dir, _ = env
+    monkeypatch.setattr(script, "available_mb", lambda: 100.0)
+    report = run(engine, data_dir, apply=True)
+    assert report.stopped == "volná paměť 100 MB pod 600 MB — spusť znovu"
+    assert not report.sweep_ran
 
 
 def test_dry_run_jen_spocita(env: tuple[Engine, Path, int]) -> None:

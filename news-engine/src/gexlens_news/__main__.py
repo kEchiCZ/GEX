@@ -554,6 +554,15 @@ async def _run_active(
                                 await publisher.publish("alerts", alert)
                     except Exception:
                         logger.exception("Drift hlídka selhala — zkusí se příští den")
+                    # Noční průchod vyhodnocení predikcí celou historií (#1996 A):
+                    # dožene okna, která denní cesta (posledních 21 dní) minula
+                    try:
+                        await asyncio.to_thread(
+                            functools.partial(predictions.evaluate, now, full=True)
+                        )
+                        memory_watch.note("vyhodnocení predikcí")
+                    except Exception:
+                        logger.exception("Noční vyhodnocení predikcí selhalo — zkusí se příští den")
                     last_stats_day = now.date()
                 except Exception:
                     logger.exception("Přepočet model stats selhal — zkusí se příští cyklus")

@@ -4,6 +4,7 @@ import datetime as dt
 import random
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, delete, insert, select, update
@@ -20,6 +21,7 @@ from gexlens_engine.storage.sentiment import (
     news_reactions,
     news_weights,
     reaction_row_values,
+    unpivot_reaction,
 )
 from gexlens_news.prediction_job import (
     PredictionJob,
@@ -540,3 +542,257 @@ def test_agregace_v_sql_dava_stejne_vahy_jako_stara_cesta(tmp_path: Path, rng_se
         ]
         assert stored[symbol] == old
     assert stored["ES"] != stored["NQ"]  # outcomes symbolů se nemíchají (ADR-0026)
+
+
+# ── Denní cesta + noční průchod = vyhodnocení celé historie (#1996) ─────
+
+
+def _reference_evaluate(engine: Engine, now: dt.datetime) -> None:
+    """Vyhodnocení do #1996: celá historie v jednom průchodu, referenční výsledek."""
+    with engine.connect() as conn:
+        done = {
+            (r.prediction_id, r.symbol, r.window_min)
+            for r in conn.execute(
+                select(
+                    news_prediction_outcomes.c.prediction_id,
+                    news_prediction_outcomes.c.symbol,
+                    news_prediction_outcomes.c.window_min,
+                )
+            )
+        }
+        rows = (
+            conn.execute(
+                select(
+                    news_predictions.c.id.label("prediction_id"),
+                    news_predictions.c.predicted_dir,
+                    news_reactions,
+                ).select_from(
+                    news_predictions.join(
+                        news_reactions, news_reactions.c.event_id == news_predictions.c.event_id
+                    )
+                )
+            )
+            .mappings()
+            .fetchall()
+        )
+    pending = []
+    for row in rows:
+        for window in unpivot_reaction(row):
+            key = (int(row["prediction_id"]), row["symbol"], window.window_min)
+            if window.contaminated or key in done:
+                continue
+            realized, correct = outcome_of(int(row["predicted_dir"]), window.ret_bp)
+            pending.append(
+                {
+                    "prediction_id": key[0],
+                    "symbol": key[1],
+                    "window_min": key[2],
+                    "realized_dir": realized,
+                    "correct": correct,
+                    "computed_at": now,
+                }
+            )
+    if pending:
+        with engine.begin() as conn:
+            conn.execute(insert(news_prediction_outcomes), pending)
+
+
+def _outcome_set(engine: Engine) -> set[tuple[int, str, int, int, bool]]:
+    with engine.connect() as conn:
+        return {
+            (r.prediction_id, r.symbol, r.window_min, r.realized_dir, bool(r.correct))
+            for r in conn.execute(select(news_prediction_outcomes))
+        }
+
+
+def _window(
+    window_min: int, ret_bp: float, at: dt.datetime, *, contaminated: bool = False
+) -> ReactionWindow:
+    return ReactionWindow(
+        window_min=window_min,
+        ret_bp=ret_bp,
+        range_bp=10.0,
+        vol_z=None,
+        contaminated=contaminated,
+        deferred=False,
+        gex_regime=None,
+        computed_at=at,
+    )
+
+
+class _Twin:
+    """Tytéž zprávy, reakce a změny ve dvou DB: nová cesta (`new`) a reference (`ref`)."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.new = create_engine(f"sqlite+pysqlite:///{tmp_path / 'new.sqlite'}")
+        self.ref = create_engine(f"sqlite+pysqlite:///{tmp_path / 'ref.sqlite'}")
+        for engine in (self.new, self.ref):
+            ensure_sentiment_schema(engine)
+        self.job = PredictionJob(self.new)
+
+    def event(self, name: str, ts_event: dt.datetime, *, classified: bool = True) -> int:
+        ids = set()
+        for engine in (self.new, self.ref):
+            with engine.begin() as conn:
+                key = conn.execute(
+                    insert(news_events).values(
+                        ts_event=ts_event,
+                        ts_ingested=ts_event,
+                        source="rss_news",
+                        kind="headline",
+                        title=name,
+                        category="FED",
+                        importance=3,
+                        symbols=[],
+                        market_closed=False,
+                        dedup_hash=f"h-{name}",
+                        raw={},
+                    )
+                ).inserted_primary_key
+                assert key is not None
+                ids.add(int(key[0]))
+        (event_id,) = ids
+        if classified:
+            self.classify(event_id)
+        return event_id
+
+    def classify(self, event_id: int) -> None:
+        for engine in (self.new, self.ref):
+            with engine.begin() as conn:
+                conn.execute(
+                    insert(news_classifications).values(
+                        event_id=event_id,
+                        version=1,
+                        source="rule",
+                        category="FED",
+                        importance=3,
+                        direction=1,
+                        strength=0.4,
+                        created_at=NOW,
+                    )
+                )
+
+    def react(self, event_id: int, symbol: str, windows: list[ReactionWindow]) -> None:
+        for engine in (self.new, self.ref):
+            with engine.begin() as conn:
+                conn.execute(
+                    insert(news_reactions).values(
+                        event_id=event_id, symbol=symbol, **reaction_row_values(windows)
+                    )
+                )
+
+    def change(self, event_id: int, symbol: str, **values: object) -> None:
+        where = news_reactions.c.event_id == event_id, news_reactions.c.symbol == symbol
+        for engine in (self.new, self.ref):
+            with engine.begin() as conn:
+                conn.execute(update(news_reactions).where(*where).values(**values))
+
+    def add_daily(
+        self,
+        event_id: int,
+        symbol: str,
+        window_min: int,
+        ret_bp: float,
+        at: dt.datetime,
+        *,
+        deferred: bool = False,
+    ) -> None:
+        self.change(
+            event_id,
+            symbol,
+            **{
+                f"ret_{window_min}": ret_bp,
+                f"range_{window_min}": 10.0,
+                f"cont_{window_min}": False,
+                "deferred_daily": deferred,
+                "computed_at_daily": at,
+            },
+        )
+
+    def predict(self, at: dt.datetime) -> None:
+        self.job.create_predictions(at)
+        PredictionJob(self.ref).create_predictions(at)
+
+
+def test_denni_cesta_a_nocni_pruchod_davaji_totez_co_cela_historie(tmp_path: Path) -> None:
+    """#1996 A: denní cesta (zprávy a predikce z posledních 21 dní) + noční průchod
+    celou historií zapíší tytéž outcomes jako vyhodnocení do #1996. Noc dožene jen
+    změny staré zprávy (retro K1, zpětně změřené okno) a počítadlo je ukáže."""
+    twin = _Twin(tmp_path)
+    start = NOW - dt.timedelta(days=12)
+    old_at = NOW - dt.timedelta(days=59)
+    # Stará zpráva s predikcí z doby zprávy; ES okno 5 kontaminované, NQ bez denní fáze
+    old = twin.event("stara", NOW - dt.timedelta(days=60))
+    twin.react(
+        old,
+        "ES",
+        [
+            _window(1, 2.0, old_at),
+            _window(5, -4.0, old_at, contaminated=True),
+            _window(1440, 6.0, old_at),
+        ],
+    )
+    twin.react(old, "NQ", [_window(5, 3.0, old_at)])
+    twin.predict(old_at)
+    # Zpráva starší 21 dní, změřená, ale klasifikovaná až později (pozdní predikce)
+    late = twin.event("pozdni", NOW - dt.timedelta(days=40), classified=False)
+    twin.react(late, "ES", [_window(5, -2.0, old_at), _window(1440, 3.0, old_at)])
+    twin.react(late, "NQ", [_window(5, 4.0, old_at)])
+    twin.job.evaluate(old_at, full=True)
+    _reference_evaluate(twin.ref, old_at)
+
+    def at(day: int) -> dt.datetime:
+        return start + dt.timedelta(days=day)
+
+    events: dict[str, int] = {}
+    steps: dict[int, list[Any]] = {
+        0: [
+            lambda: events.update(denni=twin.event("denni", at(0) - dt.timedelta(hours=1))),
+            lambda: twin.react(
+                events["denni"], "ES", [_window(1, 1.0, at(0)), _window(5, 2.0, at(0))]
+            ),
+            lambda: twin.react(events["denni"], "NQ", [_window(5, -2.0, at(0))]),
+            lambda: events.update(cista=twin.event("cista", at(0) - dt.timedelta(hours=2))),
+            lambda: twin.react(events["cista"], "ES", [_window(5, 3.0, at(0), contaminated=True)]),
+            lambda: twin.react(events["cista"], "NQ", [_window(5, 1.0, at(0))]),
+        ],
+        1: [
+            lambda: events.update(svatek=twin.event("svatek", at(1) - dt.timedelta(hours=1))),
+            lambda: twin.react(events["svatek"], "ES", [_window(5, -1.0, at(1))]),
+            lambda: twin.react(events["svatek"], "NQ", [_window(5, 2.0, at(1))]),
+        ],
+        2: [lambda: twin.add_daily(events["denni"], "ES", 1440, 4.0, at(2))],
+        3: [lambda: twin.add_daily(events["denni"], "NQ", 2880, -5.0, at(3))],
+        5: [lambda: twin.change(events["cista"], "ES", cont_5=False)],
+        6: [lambda: twin.classify(late)],
+        7: [lambda: twin.change(old, "ES", cont_5=False)],  # retro K1 staré zprávy
+        8: [lambda: twin.add_daily(old, "NQ", 14400, 7.0, at(8))],  # zpětně změřené okno
+        10: [
+            lambda: twin.add_daily(events["svatek"], "ES", 1440, 3.0, at(10), deferred=True),
+            lambda: twin.add_daily(events["svatek"], "NQ", 1440, -2.0, at(10), deferred=True),
+        ],
+        11: [lambda: twin.add_daily(events["denni"], "ES", 14400, 9.0, at(11))],
+        12: [
+            lambda: events.update(nova=twin.event("nova", at(12) - dt.timedelta(hours=2))),
+            lambda: twin.react(events["nova"], "ES", [_window(5, 5.0, at(12))]),
+            lambda: twin.react(events["nova"], "NQ", [_window(5, -3.0, at(12))]),
+        ],
+    }
+    nightly: dict[int, int] = {}
+    for day in range(13):
+        for step in steps.get(day, []):
+            step()
+        twin.predict(at(day))
+        twin.job.evaluate(at(day))
+        _reference_evaluate(twin.ref, at(day))
+        missed = _outcome_set(twin.ref) - _outcome_set(twin.new)
+        # Denní cesta minula jen okna staré zprávy
+        assert {key[0] for key in missed} <= {1}, day
+        nightly[day] = twin.job.evaluate(at(day) + dt.timedelta(hours=4), full=True)
+        assert _outcome_set(twin.new) == _outcome_set(twin.ref), day
+
+    assert {day: n for day, n in nightly.items() if n} == {7: 1, 8: 1}
+    final = _outcome_set(twin.new)
+    symbols = {(key[1], key[2]) for key in final}
+    assert {("ES", 1440), ("ES", 14400), ("NQ", 2880), ("NQ", 1440), ("NQ", 14400)} <= symbols
+    assert len(final) == 22  # stará 5, pozdní 3, denní 6, čistá 2, svátek 4, nová 2
