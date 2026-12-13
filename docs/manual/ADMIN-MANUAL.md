@@ -2050,7 +2050,7 @@ Pipeline se založí sama, jakmile se spojení objeví. Restart enginu není pot
 | Díra ve snapshotech, ale bary v okně jsou | Podívej se na `source` barů v `derived/{sym}/bars/`: `ibkr_hist` = doplněno z IBKR historical při dalším startu → **engine v tu dobu neběžel** (vypnuté PC, zastavený kontejner), ne stall řetězu. Stall vypadá obráceně: bary `ibkr` tečou, snapshoty chybí. Do #1055 (8. 9. 2026) se backfill tvářil jako `ibkr` a 2,5 dne vypnutého PC vyvolalo falešný poplach (#1054). |
 | Změna portu TWS | Settings v aplikaci (platí do sekund i bez spojení, #992), **a zároveň** `.env` + `docker compose up -d engine` — hodnota v DB přebíjí `.env`, takže samotná změna `.env` skončí skokem zpět na starý port (engine to hlásí `WARNING: Nastavení připojení ze Settings UI (DB) přebíjí .env`). |
 | Zaseknuté spojení, restart kontejneru nechci | Settings → Stav enginu → **Přepojit IBKR** / **Přepojit tastytrade** (#950) — 1–2 min díra, mimo US RTH. Uložení nastavení beze změny hodnot nepřepojuje. Když opční kotace a Greeks nechodí ani po přepojení, vrátí je až Reconnect nebo restart IB Gateway (NQ 24. 11. 2026, #1880). |
-| Docker po samovolné aktualizaci WSL neběží / hlídač Dockeru (#1552) | Windows Update nainstaloval 13. 10. 2026 v 03:10 UTC WSL 3.0.3.0 mimo pauzu, VM WSL se restartovala a Docker Desktop zůstal zastavený 4 h 49 min. Prevence a náprava jsou dvě úlohy Task Scheduleru (kap. 13.4): **„GEXLens update-offhours“** aktualizuje WSL a Docker Desktop jen v pauze Globexu, **„GEXLens docker-watchdog“** každých 5 min restartuje zastavený Docker Desktop. Ručně: `docker desktop status`, `docker desktop restart`, pak `docker ps` (5 kontejnerů gex-*) a `/status` (engine online, connected). **Před záměrným ručním zastavením Dockeru** hlídače vypnout: `Disable-ScheduledTask -TaskName 'GEXLens docker-watchdog'` (potom `Enable-ScheduledTask`); deploy (příkazový řádek) a kompaktaci a aktualizaci (zámek údržby `%LOCALAPPDATA%\GEXLens\docker-maintenance.lock`) pozná sám. Logy obou úloh: `%LOCALAPPDATA%\GEXLens\logs`. |
+| Docker po samovolné aktualizaci WSL neběží / hlídač Dockeru (#1552) | Windows Update nainstaloval 13. 10. 2026 v 03:10 UTC WSL 3.0.3.0 mimo pauzu, VM WSL se restartovala a Docker Desktop zůstal zastavený 4 h 49 min. Prevence a náprava jsou dvě úlohy Task Scheduleru (kap. 13.4): **„GEXLens update-offhours“** aktualizuje WSL a Docker Desktop jen v pauze Globexu, **„GEXLens docker-watchdog“** každých 5 min restartuje zastavený Docker Desktop, hlídá API na `:8010` a volné místo na C: (#1813). Ručně: `docker desktop status`, `docker desktop restart`, pak `docker ps` (5 kontejnerů gex-*) a `/status` (engine online, connected). **Před záměrným ručním zastavením Dockeru** hlídače vypnout: `Disable-ScheduledTask -TaskName 'GEXLens docker-watchdog'` (potom `Enable-ScheduledTask`); deploy (příkazový řádek) a kompaktaci a aktualizaci (zámek údržby `%LOCALAPPDATA%\GEXLens\docker-maintenance.lock`) pozná sám. Logy obou úloh: `%LOCALAPPDATA%\GEXLens\logs`. |
 | Po restartu Docker Desktop frontend vrací 502 (Settings nejde uložit, watchlist prázdný) | Do #993 nginx držel starou IP služby api; nově se resolvuje za běhu (do ~10 s). U staršího image `docker compose restart frontend`, trvale rebuild frontendu. |
 | Upozornění o výpadku dat o víkendu nebo v denní pauze (`oi_refresh_failed` à 30 min, `spot_fallback`, `strikes_stalled`, `connection_stall`, `disconnect`, `competing_session`, `degraded_start`) | Do #1307 hlídače zavřený trh nerozlišovaly. Od #1307 se při zavřeném trhu podle rozvrhu CME jen loguje (kap. 5 „Provozní upozornění při zavřeném trhu“). Chodí-li i tak, ověř čas v CT (DST) a jestli není svátek. Ten rozvrh nezná: OI, Greeks a striky se ohlásí nejvýš jednou, `feed_crosscheck` „Oba zdroje mlčí … uvnitř US RTH" ale à 15 min. |
 | Alert `greeks_stalled` každý den po settle | Do #959 hlídka běžela i nad expirující řadou, která se po settle přestane kotovat (93 % chybějících Greeks, sekundární řada plná). Nově se po settle dané expirace nehlásí. |
@@ -2317,21 +2317,39 @@ nezastaví. Instalace restartuje VM WSL a Docker Desktop se sám nerozjede (13. 
   `Start-ScheduledTask -TaskName 'GEXLens update-offhours'`.
 - **„GEXLens docker-watchdog“** — úloha každých 5 min bez elevace a bez okna (registrace
   `pwsh -File scripts/register-docker-watchdog-task.ps1`), skript `scripts/docker-watchdog.ps1`.
-  Když `docker info` do 20 s neodpoví a neběží deploy (příkazový řádek) ani kompaktace či aktualizace
-  (zámek údržby — příkazový řádek elevovaného procesu neelevovaný hlídač nepřečte): Docker Desktop
-  `stopped` nebo CLI bez odpovědi → `docker desktop restart`, čekání na daemon (≤ 5 min), výpis
-  kontejnerů gex-*, které neběží (`unless-stopped` spustí Docker sám, ručně zastavené hlídač
-  nespouští), a spojení enginu (≤ 5 min; jen v roli aktivní, v prohlížení ne, kap. 5, #1857), pak upozornění s výsledkem; přechodový stav (`starting`…)
-  čeká do 10 min, pak restart; `running` s nereagujícím daemonem jen upozorní (restart jen při stavu
-  ≠ running). Upozornění jde jen při otevřeném trhu podle `compute/marketclock.is_market_closed`
+  Soudí podle dvou signálů (#1813, Rozhodnuto 12. 12., 1 A): CLI (`docker info` do 20 s) a API
+  produkce z hostitele (`GET :8010/status` do 10 s). CLI samo nestačí: při nedostatku paměti
+  neodpoví, ač Docker běží (17. 11. 2026 pět planých restartů, #1834, #1565), a se zastaveným
+  enginem odpoví, ač nic neběží (12. 11. 2026, #1813). Pravidla (`Resolve-WatchdogAction`):
+  - API odpovídá → nic; když CLI přitom neodpovídá, jen řádek do logu „CLI Dockeru neodpovídá,
+    API běží“, bez restartu a bez upozornění;
+  - CLI odpovídá, `docker ps` ne (engine Dockeru stojí) → restart;
+  - CLI i `docker ps` odpovídají, API ne (kontejnery běží, porty hostitele ne, 10. 11. 2026, #1779)
+    → jen upozornění, restart by přerušil sběr;
+  - CLI ani API neodpovídají → podle `docker desktop status`: `stopped` restart hned, `unknown`
+    (CLI bez odpovědi) restart až na druhém průchodu (po 5 min), přechodový stav (`starting`…)
+    po 10 min, `running` jen upozorní (restart jen při stavu ≠ running).
+
+  Deploy (příkazový řádek) a kompaktace či aktualizace (zámek údržby — příkazový řádek elevovaného
+  procesu neelevovaný hlídač nepřečte) se nechají být. Restart = `docker desktop restart`, čekání na
+  daemon (≤ 5 min), výpis kontejnerů gex-*, které neběží (`unless-stopped` spustí Docker sám, ručně
+  zastavené hlídač nespouští), a spojení enginu (≤ 5 min; jen v roli aktivní, v prohlížení ne,
+  kap. 5, #1857), pak upozornění s výsledkem. Každý průchod navíc měří volné místo na systémovém
+  disku (C:): pod 5 GB (`-MinFreeGB`) jedno upozornění na epizodu (při plném C: Docker Desktop
+  vypne engine), stav epizody `%LOCALAPPDATA%\GEXLens\host-disk-low.json`.
+  Upozornění jde jen při otevřeném trhu podle `compute/marketclock.is_market_closed`
   (Python z `.venv` repa, zná svátky CME; bez něj náhradou `Get-GlobexClock` s varováním v logu), při
   zavřeném se jen loguje (AGENTS.md „Zavřený trh = žádná upozornění“), jedno na výpadek. Nastavení
   notifikací čte z API; když API s Dockerem neodpovídá, Telegram se pošle (fail-open). Limit úlohy
   30 min, incident se ukládá před restartem. Stav výpadku `%LOCALAPPDATA%\GEXLens\docker-watchdog.json`, log
-  `%LOCALAPPDATA%\GEXLens\logs\docker-watchdog.log` (zapisuje jen při výpadku). Nanečisto `-DryRun`.
+  `%LOCALAPPDATA%\GEXLens\logs\docker-watchdog.log` (zapisuje jen při výpadku, při pomalém CLI
+  a na začátku a konci epizody málo místa). Nanečisto `-DryRun`.
   Před ručním zastavením Dockeru: `Disable-ScheduledTask -TaskName 'GEXLens docker-watchdog'`.
 - Zbývající riziko V3: vydání WSL, které Windows Update nainstaluje dřív než úloha v pauze, shodí
-  Docker kdykoli; hlídač výpadek zkrátí na ~5–10 min, mezeře v datech nezabrání.
+  Docker kdykoli; hlídač výpadek zkrátí na ~5–10 min, mezeře v datech nezabrání. Stalo se znovu
+  10. 11. 2026 (WSL 3.0.5.0, #1779): kontejnery běžely, porty hostitele neodpovídaly 14:44–17:29 UTC
+  a hlídač to tehdy nepoznal (`docker info` odpovídal). Vlastník rozhodl 12. 12. (#1813, 2 a) V3
+  ponechat; tento stav dnes hlídač ohlásí jako „API neodpovídá, Docker běží“.
 
 ### 13.5 Ověření a denní provoz
 

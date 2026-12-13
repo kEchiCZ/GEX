@@ -46,6 +46,9 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList, [int]$Timeout
 function Invoke-Docker([string[]]$DockerArgs, [int]$TimeoutSec = 20) { Invoke-Native 'docker' $DockerArgs $TimeoutSec }
 
 function Test-DockerReady { (Invoke-Docker @('info', '--format', '{{.ServerVersion}}') 20).ExitCode -eq 0 }
+# Odpovídá engine Dockeru? `docker info` při zastaveném enginu skončí kódem 0 (12. 11. 2026),
+# `docker ps` vrátí chybu daemonu (#1813)
+function Test-DockerPs { (Invoke-Docker @('ps', '-q') 20).ExitCode -eq 0 }
 
 # ID image, ze kterého BĚŽÍ kontejner (#1939). Co běží a na co se vrací, se bere
 # odsud, nikdy z lokálního tagu: `latest` je jen ukazatel a po nasazení s pinem
@@ -561,12 +564,13 @@ function Format-TaskScriptArgs {
 # Upozornění hlídače Dockeru (#1552) podle role stroje (#1857) — čistá funkce kvůli
 # testům. Na stroji v prohlížení se sběr neočekává: text nemluví o sběru dat a souhrn
 # po restartu nenese stav enginu. Chyba čtení role jde do textu.
-#   hung       daemon neodpovídá, Docker Desktop hlásí running
+#   hung       daemon ani API neodpovídají, Docker Desktop hlásí running
+#   api-down   API neodpovídá, Docker běží; $Summary = kontejnery (#1779)
 #   failed     Docker nenaběhl ani po restartu
 #   restarted  hlídač Docker restartoval; $Summary = kontejnery (a engine na aktivním)
 function Format-WatchdogMessage {
     param(
-        [Parameter(Mandatory)][ValidateSet('hung', 'failed', 'restarted')][string]$Kind,
+        [Parameter(Mandatory)][ValidateSet('hung', 'api-down', 'failed', 'restarted')][string]$Kind,
         [Parameter(Mandatory)][ValidateSet('run', 'docker-only', 'run-alert')][string]$RoleAction,
         [string]$Since,
         [string]$Status,
@@ -576,9 +580,14 @@ function Format-WatchdogMessage {
     $collects = $RoleAction -ne 'docker-only'
     $text = switch ($Kind) {
         'hung' {
-            "Docker daemon neodpovídá od $Since, Docker Desktop přitom hlásí running" +
+            "Docker daemon ani API na :8010 neodpovídají od $Since, Docker Desktop přitom hlásí running" +
                 $(if ($collects) { ' — sběr dat může stát' } else { '' }) +
                 '. Hlídač restartuje jen zastavený Docker; zkontroluj Docker Desktop.'
+        }
+        'api-down' {
+            "API na :8010 neodpovídá od $Since, Docker přitom běží ($Summary)" +
+                $(if ($collects) { ' — sběr dat může běžet dál, restart by ho přerušil' } else { '' }) +
+                '. Hlídač nerestartuje; zkontroluj kontejner API a porty Docker Desktopu.'
         }
         'failed' {
             "Docker nenaběhl ani po restartu hlídačem (výpadek od $Since)" +
@@ -646,27 +655,53 @@ function Get-PgRowCounts([string]$Container = 'gex-postgres-1', [string]$Databas
     $counts
 }
 
-# Rozhodnutí hlídače Dockeru (#1552, varianta B) — čistá funkce kvůli testům:
-#   ok        daemon odpovídá
+# Rozhodnutí hlídače Dockeru (#1552, varianta B; #1813 Rozhodnuto 12. 12., 1 A) — čistá
+# funkce kvůli testům. Hlídač soudí podle CLI na hostiteli ($InfoOk = `docker info` do 20 s)
+# i podle toho, co chrání: API produkce z hostitele ($ApiOk = `GET :8010/status` do 10 s).
+# CLI samo lže oběma směry: při nedostatku paměti neodpoví, ač Docker běží (#1565, #1834),
+# a se zastaveným enginem odpoví, ač nic neběží (#1813). $PsOk = `docker ps` při $InfoOk.
+#   ok        CLI i API odpovídají
+#   cli-slow  CLI neodpovídá, API ano → jen log, bez restartu a upozornění (#1565, #1834)
 #   skip-busy běží úloha, která Docker restartuje sama (deploy, kompaktace, aktualizace)
-#   hung      Docker Desktop hlásí running, ale daemon neodpovídá → jen upozornit;
-#             restart podle rozhodnutí vlastníka jen při stavu ≠ running
-#   wait      přechodový stav (starting, stopping…) kratší než TransitionMinutes
-#   restart   stopped / CLI neodpovídá / přechodový stav trvá
+#   api-down  CLI i `docker ps` odpovídají, API ne (porty hostitele, 10. 11. 2026, #1779) →
+#             jen upozornit: restart by přerušil sběr, který nejspíš běží
+#   restart   CLI odpovídá, `docker ps` ne (engine Dockeru stojí, 12. 11. 2026, #1813);
+#             CLI ani API: stopped hned, unknown od UnknownMinutes (druhý průchod úlohy
+#             po 5 min, #1834), přechodový stav (starting, stopping…) od TransitionMinutes
+#   hung      CLI ani API, Docker Desktop hlásí running → jen upozornit; restart podle
+#             rozhodnutí vlastníka (13. 10.) jen při stavu ≠ running
+#   wait      unknown nebo přechodový stav, ještě bez restartu
 function Resolve-WatchdogAction {
     param(
         [bool]$InfoOk,
+        [bool]$ApiOk,
+        [bool]$PsOk,
         [string]$Status,
         [string[]]$Busy = @(),
         [double]$IncidentMinutes = 0,
+        [double]$UnknownMinutes = 4,
         [double]$TransitionMinutes = 10
     )
-    if ($InfoOk) { return 'ok' }
+    if ($ApiOk) { return $(if ($InfoOk) { 'ok' } else { 'cli-slow' }) }
     if (@($Busy | Where-Object { $_ }).Count -gt 0) { return 'skip-busy' }
+    if ($InfoOk) { return $(if ($PsOk) { 'api-down' } else { 'restart' }) }
     if ($Status -eq 'running') { return 'hung' }
-    if (-not $Status -or $Status -in 'stopped', 'unknown') { return 'restart' }
-    if ($IncidentMinutes -ge $TransitionMinutes) { return 'restart' }
+    if (-not $Status -or $Status -eq 'stopped') { return 'restart' }
+    $limit = if ($Status -eq 'unknown') { $UnknownMinutes } else { $TransitionMinutes }
+    if ($IncidentMinutes -ge $limit) { return 'restart' }
     'wait'
+}
+
+# Upozornění na málo místa na systémovém disku hostitele (#1813, Rozhodnuto 12. 12., 1 A):
+# na C: leží VM a logy Docker Desktopu, pagefile i stahování aplikací. Když C: dojde,
+# Docker Desktop vypne engine (12. 11. 2026: ~3 h bez sběru v RTH). Čistá funkce kvůli testům:
+#   ok     volno aspoň $MinBytes (stav epizody se smaže)
+#   alert  málo místa při otevřeném trhu a v této epizodě ještě bez upozornění
+#   wait   málo místa, upozornění už odešlo, nebo je trh zavřený (AGENTS.md: jen log)
+function Resolve-HostDiskAction([double]$FreeBytes, [double]$MinBytes, [bool]$Alerted, [bool]$MarketClosed) {
+    if ($FreeBytes -ge $MinBytes) { return 'ok' }
+    if ($Alerted -or $MarketClosed) { return 'wait' }
+    'alert'
 }
 
 # Tabulky, které po zásahu zmizely nebo jim ubylo víc než MaxDropShare řádků —
