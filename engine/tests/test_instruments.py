@@ -3561,6 +3561,50 @@ async def test_publikace_oi_ibkr_az_po_cteni_po_okne_a_srovnani_jen_po_cteni(
     assert pipeline.ibkr_oi_published is True and len(calls) == 2
 
 
+@pytest.mark.parametrize(("near_changed", "expected"), [(0, False), (1, False), (2, True)])
+async def test_castecna_publikace_oi_ukaze_znacku(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+    near_changed: int,
+    expected: bool,
+) -> None:
+    """#1981 (NQ 4. 12. 2026: u podkladu 0/96, na křídlech 18/116): značka rozhoduje
+    touž funkcí jako stráž kalibrace (#1965), podílem změněných stran do 1 % od
+    podkladu s prahem 15 %. Změněná křídla ji nepřebijí: 1/10 = předchozí publikace."""
+    settings, writer, repository, publisher = env
+    at = dt.datetime(2026, 7, 16, 14, 30, tzinfo=dt.UTC)
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    pipeline.runtime.expiry = expiry = "20260720"
+    near = [
+        (strike, right) for strike in (7590.0, 7595.0, 7600.0, 7605.0, 7610.0) for right in "CP"
+    ]
+    wings = (7900.0, 8000.0)
+    before = dt.date(2026, 7, 15)
+    repository.upsert_many(
+        [OIRecord("ES", expiry, s, r, before, 900.0, und_price=7600.0) for s, r in near]
+        + [OIRecord("ES", expiry, s, "C", before, 900.0, und_price=7600.0) for s in wings],
+        settings.oi_publication_utc(before),
+    )
+    repository.upsert_many(
+        [
+            OIRecord(
+                "ES",
+                expiry,
+                s,
+                r,
+                at.date(),
+                950.0 if i < near_changed else 900.0,
+                und_price=7600.0,
+            )
+            for i, (s, r) in enumerate(near)
+        ]
+        + [OIRecord("ES", expiry, s, "C", at.date(), 950.0, und_price=7600.0) for s in wings],
+        at - dt.timedelta(minutes=20),
+    )
+    await pipeline._watch_ibkr_oi(at)
+    assert pipeline.ibkr_oi_published is expected
+    assert _alerts(publisher) == []
+
+
 def test_ibkr_oi_status_serializuje_stav_per_symbol(
     env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
 ) -> None:

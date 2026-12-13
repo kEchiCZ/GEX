@@ -80,6 +80,7 @@ from gexlens_engine.setups import SetupEngine
 from gexlens_engine.storage.fa_calibration import (
     FaAlphaRepository,
     FaAlphaState,
+    archive_carries_publication,
     calibration_source,
     collect_alpha_calibration,
     live_alpha,
@@ -757,10 +758,13 @@ class InstrumentPipeline:
 
         Protějšek `_watch_wide_oi` pro strany uvnitř obálky, na kterých stojí GEX,
         flip a zdi. Finalita „dvě shodná čtení" (#463) nepozná, že CME OI nevydalo
-        (ES 4. 12. 2026 celý den na OI z 2. 12.). „Nese“ = liší se od téže
-        expirace předchozího obchodního dne aspoň na jedné straně s IBKR měřením.
-        None = publikaci dne nečekáme (`_oi_published`), po okně ještě nebylo IBKR
-        čtení (čtení z 00:00 UTC nese z principu předchozí publikaci) nebo není
+        (ES 4. 12. 2026 celý den na OI z 2. 12.). „Nese“ rozhoduje totéž pravidlo
+        jako stráž kalibrace, `archive_carries_publication` (#1981): u podkladu
+        podíl změněných stran proti téže expiraci předchozího obchodního dne,
+        takže chip ukáže i částečnou publikaci (NQ 4. 12. 2026: u podkladu 0/96,
+        na křídlech 18/116). None = publikaci dne nečekáme (`_oi_published`),
+        po okně ještě nebylo IBKR čtení (čtení z 00:00 UTC nese z principu
+        předchozí publikaci) nebo není
         s čím srovnat. Srovnání jen po novém čtení, jinak jen dotaz na verzi
         archivu. Bez alertu (Rozhodnuto 5. 12.: #1952 A + C), značku nese UI.
         """
@@ -778,8 +782,7 @@ class InstrumentPipeline:
             check = await asyncio.to_thread(
                 self.oi_repository.ibkr_vs_previous_day, self.symbol, expiry, day
             )
-            fresh = None if check is None or check.common == 0 else check.changed > 0
-            self._ibkr_oi_compared = (key, fresh)
+            self._ibkr_oi_compared = (key, archive_carries_publication(check))
         self.ibkr_oi_published = self._ibkr_oi_compared[1]
 
     def _oi_refresh_due(self, now: dt.datetime) -> bool:
