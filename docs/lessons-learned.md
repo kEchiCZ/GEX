@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-13 — předfiltr v SQL zpomalil denní cestu 4× (#2002): `OR` z `NOT EXISTS` plánovač hashuje z celé tabulky.**
+  Předfiltr vyhodnocení predikcí „aspoň jedno okno z 8 bez outcome“ (`OR` osmi `NOT EXISTS`) zpomalil
+  dávku 5 000 predikcí z ~1 s na 5,2 s a denní cestu z 16 s na 64 s. `EXPLAIN ANALYZE` ukázal
+  u každého okna `hashed SubPlan` se Seq Scan 3,7 M outcomes (8 × ~0,5 s). Dotaz s `IN (SELECT … LIMIT)`
+  dostal jiný plán (per řádek přes PK), takže zkouška na ručně napsaném dotazu klamala.
+  → Výkon dotazu měřit s parametry jako v produkci (dlouhý `IN` seznam dávky), ne s ruční náhradou.
+  U korelovaného poddotazu v `OR` přidat rozsah klíče dávky (`prediction_id BETWEEN první AND poslední`):
+  výsledek nemění a hash se staví jen z dávky přes PK (0,48 s na dávku, denní cesta 7 s).
 - **2026-12-13 — hlídač Dockeru soudil zdraví produkce jen podle CLI (#1813, #1834, #1565, #1779).**
   - **Symptom:** 17. 11. pět planých restartů běžícího Dockeru (stav `unknown`), 22 planých `hung`
     od 24. 11., a naopak 12. 11. tři hodiny bez sběru a bez upozornění.
