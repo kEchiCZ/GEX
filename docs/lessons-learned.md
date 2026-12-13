@@ -16,6 +16,17 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-13 — hlídač Dockeru soudil zdraví produkce jen podle CLI (#1813, #1834, #1565, #1779).**
+  - **Symptom:** 17. 11. pět planých restartů běžícího Dockeru (stav `unknown`), 22 planých `hung`
+    od 24. 11., a naopak 12. 11. tři hodiny bez sběru a bez upozornění.
+  - **Příčina:** CLI na hostiteli lže oběma směry. Při nedostatku paměti `docker info` ani
+    `docker desktop status` neodpoví, ač engine cykluje. Se zastaveným enginem (plný C:)
+    `docker info` skončí kódem 0, ač nic neběží. Hlídač přitom nečetl výstup, který chrání.
+  - **Odhalilo:** log enginu (cykly ES a NQ každou minutu v čase planých poplachů) a `docker ps`
+    s chybou daemonu v čase, kdy hlídač hlásil „Docker zase odpovídá“.
+  - **Prevence:** hlídač měří chráněný výstup, tedy `GET :8010/status` z hostitele, a CLI bere jen
+    jako druhý signál. Restart při `unknown` až na druhém průchodu. Volné místo na C: se hlídá.
+
 - **2026-12-11 — služba Gateway po rebootu nezapsala `gateway_state.json` (#1850).**
   - **Symptom:** server 11. 12. 02:09 spustil Gateway, ale služba skončila `PermissionError` na
     `data/local/gateway_state.json.<pid>.tmp` a `GET /instance` dál hlásil `stopped / ibkr_off`.

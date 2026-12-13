@@ -53,30 +53,76 @@ def _pwsh(body: str) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("info_ok", "status", "busy", "minutes", "expected"),
+    ("info_ok", "api_ok", "ps_ok", "status", "busy", "minutes", "expected"),
     [
-        ("$true", "stopped", "@()", 0, "ok"),
+        ("$true", "$true", "$false", "running", "@()", 0, "ok"),
+        # #1565, #1834: CLI při nedostatku paměti neodpoví, API běží → jen log, ani
+        # s plným incidentem a stavem unknown nebo stopped (17. 11. 2026 5 planých restartů)
+        ("$false", "$true", "$false", "unknown", "@()", 30, "cli-slow"),
+        ("$false", "$true", "$false", "running", "@()", 0, "cli-slow"),
+        ("$false", "$true", "$false", "stopped", "@()", 0, "cli-slow"),
         # 13. 10. 2026: daemon pryč, Docker Desktop „stopped" → restart
-        ("$false", "stopped", "@()", 0, "restart"),
-        ("$false", "unknown", "@()", 0, "restart"),
-        ("$false", "", "@()", 0, "restart"),
+        ("$false", "$false", "$false", "stopped", "@()", 0, "restart"),
+        ("$false", "$false", "$false", "", "@()", 0, "restart"),
+        # #1834: unknown až na druhém průchodu úlohy (po 5 min)
+        ("$false", "$false", "$false", "unknown", "@()", 0, "wait"),
+        ("$false", "$false", "$false", "unknown", "@()", 4.5, "restart"),
         # deploy / kompaktace / aktualizace Docker zastavují záměrně
-        ("$false", "stopped", "@('compact-docker-vhdx')", 0, "skip-busy"),
+        ("$false", "$false", "$false", "stopped", "@('compact-docker-vhdx')", 0, "skip-busy"),
+        ("$true", "$false", "$false", "running", "@('deploy-engine-offhours')", 0, "skip-busy"),
         # restart jen při stavu ≠ running (rozhodnutí vlastníka) → jen upozornit
-        ("$false", "running", "@()", 30, "hung"),
+        ("$false", "$false", "$false", "running", "@()", 30, "hung"),
         # přechodový stav: chvíli počkat, po 10 min restart
-        ("$false", "starting", "@()", 5, "wait"),
-        ("$false", "starting", "@()", 10, "restart"),
+        ("$false", "$false", "$false", "starting", "@()", 5, "wait"),
+        ("$false", "$false", "$false", "starting", "@()", 10, "restart"),
+        # #1813, 12. 11. 2026: `docker info` prošel, engine Dockeru stál → restart
+        ("$true", "$false", "$false", "running", "@()", 0, "restart"),
+        # #1779, 10. 11. 2026: kontejnery běží, porty hostitele ne → jen upozornit
+        ("$true", "$false", "$true", "running", "@()", 0, "api-down"),
     ],
 )
 def test_rozhodnuti_hlidace(
-    info_ok: str, status: str, busy: str, minutes: int, expected: str
+    info_ok: str, api_ok: str, ps_ok: str, status: str, busy: str, minutes: float, expected: str
 ) -> None:
     action = _pwsh(
-        f"Resolve-WatchdogAction -InfoOk {info_ok} -Status '{status}' -Busy {busy} "
-        f"-IncidentMinutes {minutes}"
+        f"Resolve-WatchdogAction -InfoOk {info_ok} -ApiOk {api_ok} -PsOk {ps_ok} "
+        f"-Status '{status}' -Busy {busy} -IncidentMinutes {minutes}"
     )
     assert action == expected
+
+
+GB = 1024**3
+
+
+@pytest.mark.parametrize(
+    ("free_gb", "alerted", "closed", "expected"),
+    [
+        (5.0, "$false", "$false", "ok"),
+        (40.0, "$true", "$false", "ok"),
+        # 12. 11. 2026: C: došel a Docker vypnul engine → upozornit při otevřeném trhu
+        (4.9, "$false", "$false", "alert"),
+        # jedno upozornění na epizodu
+        (0.2, "$true", "$false", "wait"),
+        # zavřený trh = žádná upozornění, jen log (AGENTS.md); po otevření upozorní
+        (0.2, "$false", "$true", "wait"),
+    ],
+)
+def test_misto_na_disku_hostitele(free_gb: float, alerted: str, closed: str, expected: str) -> None:
+    action = _pwsh(
+        f"Resolve-HostDiskAction -FreeBytes {free_gb * GB} -MinBytes {5 * GB} "
+        f"-Alerted {alerted} -MarketClosed {closed}"
+    )
+    assert action == expected
+
+
+def test_hlidac_meri_disk_kazdy_pruchod_a_api_pred_rozhodnutim() -> None:
+    # Statická kontrola bez Dockeru: místo na disku se měří před prvním `exit` (i když Docker
+    # odpovídá) a API se čte před rozhodnutím, ne až po restartu (#1813, Rozhodnuto 12. 12., 1 A)
+    script = (REPO / "scripts" / "docker-watchdog.ps1").read_text(encoding="utf-8")
+    first_exit = script.index("\n    exit 0")
+    assert script.index("\nInvoke-HostDiskCheck\n") < first_exit
+    assert script.index("$api = Get-EngineStatus") < first_exit
+    assert "-ApiOk $false -PsOk $psOk" in script
 
 
 @pytest.mark.parametrize(
@@ -345,11 +391,17 @@ def _watchdog_message(kind: str, role_action: str, role_error: str = "") -> str:
     return result
 
 
-def test_hlidac_aktivni_texty_beze_zmeny() -> None:
-    # Aktivní stroj dostává tytéž zprávy jako před #1857
+def test_hlidac_aktivni_texty() -> None:
+    # Aktivní stroj dostává tytéž zprávy jako před #1857; hung a api-down podle API (#1813)
     assert _watchdog_message("hung", "run") == (
-        "Docker daemon neodpovídá od 2026-12-03T14:00:00, Docker Desktop přitom hlásí running"
-        " — sběr dat může stát. Hlídač restartuje jen zastavený Docker; zkontroluj Docker Desktop."
+        "Docker daemon ani API na :8010 neodpovídají od 2026-12-03T14:00:00, Docker Desktop"
+        " přitom hlásí running — sběr dat může stát. Hlídač restartuje jen zastavený Docker;"
+        " zkontroluj Docker Desktop."
+    )
+    assert _watchdog_message("api-down", "run") == (
+        "API na :8010 neodpovídá od 2026-12-03T14:00:00, Docker přitom běží (kontejnery 5/5)"
+        " — sběr dat může běžet dál, restart by ho přerušil. Hlídač nerestartuje; zkontroluj"
+        " kontejner API a porty Docker Desktopu."
     )
     assert _watchdog_message("failed", "run") == (
         "Docker nenaběhl ani po restartu hlídačem (výpadek od 2026-12-03T14:00:00)"
@@ -361,7 +413,7 @@ def test_hlidac_aktivni_texty_beze_zmeny() -> None:
     )
 
 
-@pytest.mark.parametrize("kind", ["hung", "failed", "restarted"])
+@pytest.mark.parametrize("kind", ["hung", "api-down", "failed", "restarted"])
 def test_hlidac_v_prohlizeni_nehlasi_sber_dat(kind: str) -> None:
     # Stroj v prohlížení nesbírá: upozornění jen o Dockeru (#1857, ADR-0063 bod 2)
     message = _watchdog_message(kind, "docker-only")
