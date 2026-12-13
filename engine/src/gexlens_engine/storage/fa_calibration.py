@@ -67,7 +67,11 @@ from gexlens_engine.storage.fa_validation import (
     rows_in_window,
     side_keys,
 )
-from gexlens_engine.storage.oi_archive import NEAR_UNDERLYING, OIEodRepository
+from gexlens_engine.storage.oi_archive import (
+    NEAR_UNDERLYING,
+    IbkrArchiveChange,
+    OIEodRepository,
+)
 from gexlens_engine.storage.parquet_store import read_netflow_latest
 
 logger = logging.getLogger(__name__)
@@ -414,6 +418,28 @@ def next_session(day: dt.date) -> dt.date:
     return day
 
 
+def archive_carries_publication(check: IbkrArchiveChange | None) -> bool | None:
+    """Nese archiv dne novou publikaci OI proti předchozímu obchodnímu dni? (#1965, #1981)
+
+    Jediné pravidlo pro stráž kalibrace ρ i α (`archive_without_publication`)
+    a pro značku `/status.ibkr_oi_published` (#1952 C, chip „OI z předchozí
+    publikace“). Rozhodují strany řetězu s IBKR měřením proti týmž kontraktům
+    předchozího obchodního dne. Při aspoň `MIN_NEAR_SIDES` společných stranách
+    u podkladu nese archiv publikaci, když se jich změnilo aspoň
+    `MIN_NEAR_CHANGED_SHARE`: částečná publikace (NQ 4. 12. 2026) změnila 0 z 96
+    stran u podkladu a 18 ze 116 na křídlech. Jinak (den bez `und_price`) stačí
+    jedna změněná strana řetězu. None = bez předchozího dne nebo bez průniku se
+    nerozhoduje.
+    """
+    if check is None:
+        return None
+    if check.near_common >= MIN_NEAR_SIDES:
+        return check.near_changed >= MIN_NEAR_CHANGED_SHARE * check.near_common
+    if check.common == 0:
+        return None
+    return check.changed > 0
+
+
 def archive_without_publication(
     oi_repository: OIEodRepository, symbol: str, expiry: str, day: dt.date
 ) -> str | None:
@@ -422,29 +448,20 @@ def archive_without_publication(
     ΔOI seance D je archiv D+1 − archiv D. Když CME OI za D−1 nevydá, archiv D
     nese stav předchozího archivu a ΔOI pak sčítá tok dvou seancí proti objemu
     nebo toku jedné (ES 4. 12. 2026: archiv 12-04 = 12-03 ve 2 032 z 2 032
-    řádků). Stráž „shodné archivy" níž hlídá jen dvojici D a D+1. Rozhodují
-    strany řetězu s IBKR měřením v archivu D proti týmž kontraktům předchozího
-    obchodního dne. Při aspoň `MIN_NEAR_SIDES` společných stranách u podkladu
-    nenese archiv publikaci, když se jich změnilo méně než `MIN_NEAR_CHANGED_SHARE`:
-    částečná publikace (#1965, NQ 4. 12. 2026) změnila 0 z 96 stran u podkladu
-    a 18 ze 116 na křídlech. Jinak (den bez `und_price`) platí žádná změna při
-    nenulovém průniku = archiv bez publikace. Bez předchozího dne nebo bez
-    průniku se nerozhoduje (None).
+    řádků). Stráž „shodné archivy" níž hlídá jen dvojici D a D+1. Pravidlo je
+    `archive_carries_publication`; None = archiv publikaci nese nebo se
+    nerozhoduje.
     """
     check = oi_repository.ibkr_vs_previous_day(symbol, expiry, day)
-    if check is None:
+    if check is None or archive_carries_publication(check) is not False:
         return None
     if check.near_common >= MIN_NEAR_SIDES:
-        if check.near_changed >= MIN_NEAR_CHANGED_SHARE * check.near_common:
-            return None
         return (
             f"archiv {day} nenese novou publikaci OI u podkladu (IBKR strany do "
             f"{NEAR_UNDERLYING * 100:.0f} % od podkladu změněné proti {check.previous} "
             f"ve {check.near_changed}/{check.near_common}, práh "
             f"{MIN_NEAR_CHANGED_SHARE * 100:.0f} %, #1965)"
         )
-    if check.common == 0 or check.changed > 0:
-        return None
     return (
         f"archiv {day} nenese novou publikaci OI (IBKR strany shodné s {check.previous} "
         f"ve {check.common}/{check.common}, #1952)"

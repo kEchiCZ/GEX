@@ -29,6 +29,7 @@ from gexlens_engine.storage.fa_calibration import (
     AlphaCalibrationResult,
     FaAlphaRepository,
     FaAlphaState,
+    archive_carries_publication,
     calibration_source,
     collect_alpha_calibration,
     live_alpha,
@@ -36,7 +37,7 @@ from gexlens_engine.storage.fa_calibration import (
     pending_rho_sessions,
     snapshot_session_volumes,
 )
-from gexlens_engine.storage.oi_archive import OIEodRepository, OIRecord
+from gexlens_engine.storage.oi_archive import IbkrArchiveChange, OIEodRepository, OIRecord
 from gexlens_engine.storage.parquet_store import NetFlowRow, SnapshotWriter
 
 PREV = dt.date(2026, 8, 5)
@@ -1107,6 +1108,27 @@ def test_v6_castecna_publikace_u_podkladu_bod_neda(
         assert "archiv 2026-08-05 nenese novou publikaci OI u podkladu" in caplog.text
         assert f"proti 2026-08-04 ve {near_changed}/20, práh 15 %, #1965" in caplog.text
         assert not alpha_repo.history_exists("ES", PREV)
+
+
+@pytest.mark.parametrize(
+    ("check", "expected"),
+    [
+        (None, None),
+        (IbkrArchiveChange(PREV, 0, 0, 0, 0), None),
+        # NQ 4. 12. 2026: u podkladu 0/96, na křídlech 18/116 (#1965, #1981)
+        (IbkrArchiveChange(PREV, 212, 18, 96, 0), False),
+        (IbkrArchiveChange(PREV, 20, 2, 20, 2), False),
+        (IbkrArchiveChange(PREV, 20, 3, 20, 3), True),
+        # pod 10 stranami u podkladu stačí jedna změněná strana řetězu (#1952)
+        (IbkrArchiveChange(PREV, 100, 1, 9, 0), True),
+        (IbkrArchiveChange(PREV, 100, 0, 0, 0), False),
+    ],
+)
+def test_jedno_pravidlo_publikace_pro_straz_i_znacku(
+    check: IbkrArchiveChange | None, expected: bool | None
+) -> None:
+    """#1981: stráž kalibrace i značka `ibkr_oi_published` se ptají téže funkce."""
+    assert archive_carries_publication(check) is expected
 
 
 @pytest.mark.parametrize("und_price", [7500.0, None])
