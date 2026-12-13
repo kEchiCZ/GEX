@@ -4,7 +4,10 @@ Ověřuje předpoklad varianty A v #1960: vrchol paměti news-engine po půlnoci
 dělají tyto dva joby. `--job weights` měří přepočet vah z klouzavého okna
 predikcí (`prediction_job`, každý cyklus reakcí à 300 s): od #1962 agregaci
 počtů tref v PG (`load_hit_counts`) a shodu výsledku s `news_weights`
-posledního cyklu. Každý job běží ve vlastním procesu (`--job`), měří se
+posledního cyklu. `--job evaluate` měří vyhodnocení predikcí (#1996): denní
+cestu, s `--full` noční průchod celou historií; spočítá dávky outcomes bez
+zápisu. Na revizi před #1996 (bez `candidate_ids`) měří starý průchod celou
+historií, který odmítne až zápis na konci. Každý job běží ve vlastním procesu (`--job`), měří se
 paměť procesu před jobem, její vrchol během jobu, co zůstalo po jobu a doba
 běhu. Výsledek se nezapisuje: `model stats` končí agregací bez `store`,
 `track record` běží nad spojením, na kterém PG zápis odmítne, a chyba zápisu
@@ -21,6 +24,7 @@ Spuštění (PG publikované na 55432; URL se nikdy nevypisuje):
     python scripts/measure_news_daily_jobs_memory_1960.py --job model-stats
     python scripts/measure_news_daily_jobs_memory_1960.py --job track-record --data-dir data
     python scripts/measure_news_daily_jobs_memory_1960.py --job weights [--as-of-stored]
+    python scripts/measure_news_daily_jobs_memory_1960.py --job evaluate [--full]
 URL: `--db`, jinak `GEXLENS_HOST_DATABASE_URL`, jinak z `GEXLENS_PG_PASSWORD`.
 """
 
@@ -44,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from measure_news_anomaly import database_url, read_only_engine  # noqa: E402
 
 from gexlens_engine.storage.sentiment import news_weights  # noqa: E402
+from gexlens_news import prediction_job  # noqa: E402
 from gexlens_news.bars import BarsRepository  # noqa: E402
 from gexlens_news.model_stats import ReactionSample, aggregate_by_regime  # noqa: E402
 from gexlens_news.model_stats_job import ModelStatsJob  # noqa: E402
@@ -135,15 +140,41 @@ def stored_match(engine: Engine, symbol: str, weights: list[PredictorWeight]) ->
     )
 
 
+def measure_evaluate(job: PredictionJob, *, full: bool) -> str:
+    """Vyhodnocení predikcí bez zápisu (#1996): kandidáti a dávky outcomes."""
+    now = dt.datetime.now(dt.UTC)
+    if not hasattr(job, "candidate_ids"):
+        # Revize před #1996: celá historie v jednom průchodu, zápis na konci odmítne PG
+        try:
+            written = job.evaluate(now)
+            return f"starý průchod celou historií, {written} oken"
+        except InternalError as exc:
+            if "read-only transaction" not in str(exc):
+                raise
+            return "starý průchod celou historií, výpočet celý, zápis odmítnut (read-only)"
+    ids = job.candidate_ids(now, full=full)
+    pending = 0
+    batch = prediction_job.EVALUATE_BATCH
+    for start in range(0, len(ids), batch):
+        pending += len(job.pending_outcomes(ids[start : start + batch], now))
+    path = "noční průchod" if full else "denní cesta"
+    return f"{path}: {len(ids)} predikcí, {pending} oken k zápisu (bez zápisu)"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--job", choices=("model-stats", "track-record", "weights"), required=True)
+    parser.add_argument(
+        "--job", choices=("model-stats", "track-record", "weights", "evaluate"), required=True
+    )
     parser.add_argument("--db", help="URL PG (jinak z prostředí, nikdy se nevypisuje)")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument(
         "--as-of-stored",
         action="store_true",
         help="weights: počítat k času posledního přepočtu v news_weights (shoda bez posunu okna)",
+    )
+    parser.add_argument(
+        "--full", action="store_true", help="evaluate: noční průchod celou historií (#1996)"
     )
     args = parser.parse_args()
     engine = read_only_engine(database_url(args.db))
@@ -178,6 +209,8 @@ def main() -> int:
             computed[symbol] = (sum(count.n for count in counts), compute_weights(counts))
             del counts
         detail = "bez zápisu"
+    elif args.job == "evaluate":
+        detail = measure_evaluate(PredictionJob(engine), full=args.full)
     else:
         track = TrackRecordJob(engine, BarsRepository(args.data_dir))
         try:

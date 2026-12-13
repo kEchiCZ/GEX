@@ -13,8 +13,9 @@ zrovna doběhlo.
 
 import datetime as dt
 import logging
+from typing import Any
 
-from sqlalchemy import case, delete, func, insert, select
+from sqlalchemy import case, delete, func, insert, or_, select
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.storage.sentiment import (
@@ -36,6 +37,14 @@ from gexlens_news.predictions import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Denní cesta vyhodnocení (#1996, varianta A): predikce zpráv z posledních 21 dní
+#: nebo založené za posledních 21 dní. Nejdelší okno reakce je 10 dní
+#: (`REACTION_DAILY_WINDOWS` 14 400 min), zbytek je rezerva na svátky a odklady
+#: (`deferred_*`). Starší změny dožene noční průchod (`evaluate(full=True)`).
+EVALUATE_RECENT_DAYS = 21
+#: Predikcí na dávku vyhodnocení: hotové klíče a řádky reakcí jen pro dávku
+EVALUATE_BATCH = 5000
 
 
 def outcome_of(predicted_dir: int, ret_bp: float) -> tuple[int, bool]:
@@ -108,28 +117,75 @@ class PredictionJob:
 
     # ── 2) Vyhodnocení per okno ────────────────────────────────────
 
-    def evaluate(self, now: dt.datetime) -> int:
-        """Zapíše outcomes pro predikce, jejichž reakce už existují."""
+    def evaluate(self, now: dt.datetime, *, full: bool = False) -> int:
+        """Zapíše outcomes pro predikce, jejichž reakce už existují (#1996, varianta A).
+
+        Denní cesta (každý cyklus reakcí) bere jen predikce zpráv z posledních
+        `EVALUATE_RECENT_DAYS` dní nebo predikce založené za tu dobu (pozdní
+        predikce ke staré zprávě). Noční průchod (`full`, jednou denně) projde
+        celou historii a dožene, co denní cesta minout může: okno staré zprávy,
+        které přestalo být kontaminované (retro K1, #1679), nebo reakci staré
+        zprávy změřenou zpětně. Obě cesty sdílejí pravidlo `pending_outcomes`
+        a běží po dávkách `EVALUATE_BATCH` predikcí: paměť drží dávka, ne
+        historie (do #1996 každý cyklus 3,7 M hotových klíčů a ~110 s).
+        """
+        ids = self.candidate_ids(now, full=full)
+        written = 0
+        for start in range(0, len(ids), EVALUATE_BATCH):
+            pending = self.pending_outcomes(ids[start : start + EVALUATE_BATCH], now)
+            if pending:
+                with self._engine.begin() as conn:
+                    conn.execute(insert(news_prediction_outcomes), pending)
+                written += len(pending)
+        if full:
+            # Počítadlo úplnosti: denní cesta běží každý cyklus, takže co noční
+            # průchod zapíše, denní cesta minula. Trvale nad ~0 = rozšířit okno.
+            logger.info(
+                "Noční vyhodnocení predikcí: %d oken navíc proti denní cestě (%d predikcí)",
+                written,
+                len(ids),
+            )
+        elif written:
+            logger.info("Vyhodnocení predikcí: %d oken", written)
+        return written
+
+    def candidate_ids(self, now: dt.datetime, *, full: bool = False) -> list[int]:
+        """Predikce k vyhodnocení: denní cesta (`EVALUATE_RECENT_DAYS`) nebo celá historie."""
+        candidates = select(news_predictions.c.id).order_by(news_predictions.c.id)
+        if not full:
+            since = now - dt.timedelta(days=EVALUATE_RECENT_DAYS)
+            candidates = candidates.join(
+                news_events, news_events.c.id == news_predictions.c.event_id
+            ).where(or_(news_events.c.ts_event >= since, news_predictions.c.created_at >= since))
+        with self._engine.connect() as conn:
+            return [int(i) for i in conn.scalars(candidates)]
+
+    def pending_outcomes(self, prediction_ids: list[int], now: dt.datetime) -> list[dict[str, Any]]:
+        """Outcomes dávky predikcí, které ještě nejsou v DB — jediné pravidlo vyhodnocení."""
         measured = select(
             news_prediction_outcomes.c.prediction_id,
             news_prediction_outcomes.c.symbol,
             news_prediction_outcomes.c.window_min,
-        )
+        ).where(news_prediction_outcomes.c.prediction_id.in_(prediction_ids))
         # Široký řádek reakce (#998) → okna v Pythonu; nezměřená okna vypadnou
-        stmt = select(
-            news_predictions.c.id.label("prediction_id"),
-            news_predictions.c.predicted_dir,
-            news_reactions,
-        ).select_from(
-            news_predictions.join(
-                news_reactions, news_reactions.c.event_id == news_predictions.c.event_id
+        stmt = (
+            select(
+                news_predictions.c.id.label("prediction_id"),
+                news_predictions.c.predicted_dir,
+                news_reactions,
             )
+            .select_from(
+                news_predictions.join(
+                    news_reactions, news_reactions.c.event_id == news_predictions.c.event_id
+                )
+            )
+            .where(news_predictions.c.id.in_(prediction_ids))
         )
         with self._engine.connect() as conn:
             done = {(r.prediction_id, r.symbol, r.window_min) for r in conn.execute(measured)}
             rows = conn.execute(stmt).mappings().fetchall()
 
-        pending = []
+        pending: list[dict[str, Any]] = []
         for row in rows:
             for window in unpivot_reaction(row):
                 # Kontaminované okno neměří reakci na tuhle zprávu — vyhodnocovat
@@ -150,12 +206,7 @@ class PredictionJob:
                         "computed_at": now,
                     }
                 )
-        if not pending:
-            return 0
-        with self._engine.begin() as conn:
-            conn.execute(insert(news_prediction_outcomes), pending)
-        logger.info("Vyhodnocení predikcí: %d oken", len(pending))
-        return len(pending)
+        return pending
 
     # ── 3) Váhy ────────────────────────────────────────────────────
 
