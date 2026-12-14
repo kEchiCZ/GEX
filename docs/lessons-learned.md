@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-08 — deploy skript na serveru: stará verze po vlastním `git pull` a bez práv k `data/logs` (#1968, opraveno v #1807).**
+  `deploy-engine-offhours.ps1 -Server` dělal `git pull` až uvnitř sebe. Pull změnil i samotný skript,
+  ale v paměti dál běžela stará verze: záloha image proběhla podle logiky před #1939 a rollback tag
+  ukazoval na jinou revizi, než běžela. Pak skript spadl na zápisu `data/logs`, protože `data/` na
+  serveru patří uid kontejnerů a `gex` do ní nesmí. Na PC obojí nebylo vidět. → Skript, který si
+  sám aktualizuje kód, se po změně spustí znovu, nebo pull dělá volající předem (`deploy-server.ps1`).
+  Adresář, do kterého na serveru zapisuje hostitel, zakládá bootstrap se skupinou kontejnerů
+  (vzor `data/local`), ne až skript za běhu.
 - **2026-12-14 — kontejner IB Gateway `running` týden, ale JVM zaseklá a nikdo o tom nevěděl (#1985, #1992).**
   Od 1. 12. na serveru java 160–190 % CPU, žádný řádek IBC a engine 1 234× za den `API connection
   failed: TimeoutError()`; služba Gateway viděla jen `docker compose ps` = `running`. Jádro přijímá

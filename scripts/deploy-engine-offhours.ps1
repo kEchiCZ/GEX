@@ -45,6 +45,8 @@ if ($Build -and $target.Revision) { throw '-Build staví HEAD main, s -Tag sha-�
 # s IB Gateway — bez něj by `up -d engine` vrátil engine na host.docker.internal
 $composeArgs = @('-f', 'compose.yml')
 if ($Server) { $composeArgs += @('-f', 'compose.server.yml') }
+# Proměnné jen pro volání compose (-Tag, návrat), ne pro okno pwsh (Invoke-DeployCompose)
+$composeEnv = @{}
 
 # Pin revize image (#1393): s pinem by compose spustil pinovanou revizi a ověření revize
 # by selhalo — proto stop. Hlídá všech pět proměnných včetně GEXLENS_NEWS_TAG (#1807).
@@ -73,13 +75,13 @@ function Update-ServiceImage([string]$Service, [string]$Revision) {
     <# Stáhne image služby z GHCR a ověří jeho revizi. `latest` čeká, než CI dodá image
        pro HEAD main; `sha-…` je neměnný, jiná revize je chyba hned. Vrací $true při shodě. #>
     if ($Build) {
-        docker compose @composeArgs build $Service
+        Invoke-DeployCompose -ComposeArgs $composeArgs -Environment $composeEnv -Arguments @('build', $Service)
         return ($LASTEXITCODE -eq 0)
     }
     $image = Get-ServiceImage $Service $target.Tag
     $deadline = (Get-Date).AddSeconds($ImageWaitSeconds)
     while ($true) {
-        docker compose @composeArgs pull --quiet $Service
+        Invoke-DeployCompose -ComposeArgs $composeArgs -Environment $composeEnv -Arguments @('pull', '--quiet', $Service)
         if ($LASTEXITCODE -ne 0) { Write-Warning "Pull $Service ($image) selhal (GHCR nedostupné? neexistující tag?)"; return $false }
         $rev = Get-ImageRevision $image
         if ($rev -and $rev.StartsWith($Revision)) { Write-Step "Image $Service = revize $(Get-ShortId $rev 7) ($($target.Tag))."; return $true }
@@ -183,8 +185,8 @@ if (-not $SkipPull) {
 $head = (git rev-parse HEAD).Trim()
 if ($target.Revision) {
     $revision = $target.Revision
-    # Jednorázový tag pro compose tohoto procesu (#1807); .env zůstává bez pinu
-    $env:GEXLENS_IMAGE_TAG = $target.Tag
+    # Tag jen pro volání compose tohoto běhu (#1807, Invoke-DeployCompose); .env zůstává bez pinu
+    $composeEnv['GEXLENS_IMAGE_TAG'] = $target.Tag
     Write-Step "main na $($head.Substring(0, 7)); nasazuje se $($target.Tag)"
 } else {
     # Image z CI nese revizi POSLEDNÍHO commitu, který sahal na vstupy workflow
@@ -211,7 +213,7 @@ Save-EngineLog
 
 # ── 4) Restart enginu ─────────────────────────────────────────────────
 # --no-deps: Postgres ani IB Gateway (server) se nedotýkáme; ostatní služby až po zdravém enginu
-docker compose @composeArgs up -d --no-deps engine
+Invoke-DeployCompose -ComposeArgs $composeArgs -Environment $composeEnv -Arguments @('up', '-d', '--no-deps', 'engine')
 if ($LASTEXITCODE -ne 0) { throw 'Start enginu selhal.' }
 Write-Step "Engine nastartován, čekám ${SettleSeconds} s na ustálení."
 Start-Sleep -Seconds $SettleSeconds
@@ -234,7 +236,7 @@ if ($healthy) {
     # ověření v kroku 5c nenulovým kódem.
     foreach ($svc in @(Get-DeployServices | Where-Object { $_ -ne 'engine' })) {
         if (-not (Update-ServiceImage $svc $revision)) { Write-Warning "Image $svc pro $($target.Tag) není k dispozici — služba zůstává na staré verzi."; continue }
-        docker compose @composeArgs up -d --no-deps $svc
+        Invoke-DeployCompose -ComposeArgs $composeArgs -Environment $composeEnv -Arguments @('up', '-d', '--no-deps', $svc)
         if ($LASTEXITCODE -ne 0) { Write-Warning "Start $svc selhal — zkontroluj docker logs." }
         else { Write-Step "OK — $svc nasazen." }
     }
@@ -276,8 +278,8 @@ Write-Warning "Engine není zdravý (status $state, restartů $restarts, pád v 
 try { Save-EngineLog -Suffix '-crashed' } catch { Write-Warning "Log padlé verze se nepodařilo uložit: $_" }
 $plan = Get-EngineRollbackPlan -Tag $target.Tag -BackupTag $BackupTag
 docker tag "gex-python:$BackupTag" $plan.Retag
-if ($plan.EngineTag) { $env:GEXLENS_ENGINE_TAG = $plan.EngineTag }
-docker compose @composeArgs up -d --no-deps --force-recreate engine
+if ($plan.EngineTag) { $composeEnv['GEXLENS_ENGINE_TAG'] = $plan.EngineTag }
+Invoke-DeployCompose -ComposeArgs $composeArgs -Environment $composeEnv -Arguments @('up', '-d', '--no-deps', '--force-recreate', 'engine')
 Start-Sleep -Seconds 20
 $after = (docker inspect -f '{{.State.Status}}' gex-engine-1).Trim()
 Write-Step "Po rollbacku: $after"

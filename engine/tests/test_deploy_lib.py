@@ -267,6 +267,8 @@ def test_restart_arguments_keep_parameters_and_add_skip_pull() -> None:
     )
     assert args == [
         "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
         "-File",
         "/srv/gexlens/scripts/deploy-engine-offhours.ps1",
         "-Server",
@@ -276,6 +278,37 @@ def test_restart_arguments_keep_parameters_and_add_skip_pull() -> None:
         "sha-8e122b7",
         "-SkipPull",
     ]
+
+
+# ── proměnné jen po dobu volání compose ─────────────────────────────────────────
+
+
+def test_compose_environment_only_during_the_call(tmp_path: Path) -> None:
+    """-Tag a návrat nesmí nechat pin v okně pwsh: další nasazení by na něm skončilo."""
+    seen = tmp_path / "docker-env.txt"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    if sys.platform == "win32":
+        cmd = f'@echo %GEXLENS_IMAGE_TAG% %* >> "{seen}"\r\n@exit /b 3\r\n'
+        (bindir / "docker.cmd").write_text(cmd, encoding="utf-8")
+    else:
+        fake = bindir / "docker"
+        sh = f'#!/bin/sh\necho "$GEXLENS_IMAGE_TAG $*" >> "{seen}"\nexit 3\n'
+        fake.write_text(sh, encoding="utf-8")
+        fake.chmod(0o755)
+    path = f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"
+    result = _pwsh(
+        f"$env:PATH = '{path}'; $env:GEXLENS_IMAGE_TAG = $null\n"
+        "Invoke-DeployCompose -ComposeArgs @('-f', 'compose.yml') "
+        "-Environment @{ GEXLENS_IMAGE_TAG = 'sha-8e122b7' } "
+        "-Arguments @('pull', '--quiet', 'engine') | Out-Null\n"
+        "$code = $LASTEXITCODE\n"
+        "[pscustomobject]@{ Code = $code; After = [string]$env:GEXLENS_IMAGE_TAG }"
+    )
+    assert result == [{"Code": 3, "After": ""}]
+    call = seen.read_text(encoding="utf-8")
+    assert "sha-8e122b7" in call
+    assert "compose -f compose.yml pull --quiet engine" in call
 
 
 # ── příkaz pro server ──────────────────────────────────────────────────────────

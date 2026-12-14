@@ -132,8 +132,11 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
   zvlášť: noční záloha ho pouští v image běžícího API, takže jeho revize je revize API.
   - **`-Tag`:** bez něj HEAD main (`latest`, čeká na image z CI); `-Tag sha-<7>` nasadí přesnou
     revizi z GHCR, také **návrat** na revizi, která běžela před nasazením (zjistíš ji z `docker inspect`
-    nebo z výpisu skriptu). Tag platí jen pro tento běh. `start-prod.ps1` a `restore.sh` pouštějí
-    `compose up` bez tagu, proto **trvalý** návrat zůstává pin v `.env` (výše).
+    nebo z výpisu skriptu). Tag platí jen pro volání compose tohoto běhu (okno pwsh ani `.env`
+    pin nedostanou). `start-prod.ps1` a `restore.sh` pouštějí `compose up` bez tagu, proto
+    **trvalý** návrat zůstává pin v `.env` (výše). Návrat na revizi starší než #1807 nechá
+    v `versions/frontend.json` novější revizi (starý image frontendu ji nepřepíše); co běží,
+    rozhoduje výpis z `docker inspect`.
   - **Pojistka pinu:** při pinu v `.env` nebo v prostředí (`GEXLENS_IMAGE_TAG`, `_ENGINE_`, `_API_`,
     `_NEWS_`, `_FRONTEND_TAG`) skončí chybou, než cokoli restartuje — compose by jinak spustil
     pinovanou revizi.
@@ -141,7 +144,8 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
     z `docker inspect` a porovná je s image cílového tagu. Neshoda = varování a kód 1 (engine běží
     dál); `versions` z `/instance` jen vypíše. HTTP 200 nestačí (AGENTS.md).
   - **Po `git pull`, který změní skript nebo `scripts/lib/`,** se skript spustí znovu v nové
-    verzi (#1968): pull uvnitř běžícího skriptu kód v paměti nezmění.
+    verzi (#1968): pull uvnitř běžícího skriptu kód v paměti nezmění. Selhaný `git pull --ff-only`
+    nasazení zastaví (dřív skript pokračoval na staré HEAD).
 
   `start-prod.ps1 -Build` (nouzový lokální build) při pinu postaví HEAD pod pinovaný tag — před ním
   pin zruš.
@@ -335,7 +339,7 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API `PUT /instance/role` | engine, news-engine, API, CLI |
 | `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa druhého stroje `http(s)://…`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
-| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu, ops po nočním běhu (v obou rolích) | `GET /instance` |
+| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí do #1851 | `GET /instance` |
 | `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807; `ibkr_login` služba Gateway serveru #1992, kap. 14), `GET /instance` |
 | `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“, u `unresponsive` „restart nepomohl“ odešlo), `liveness_at` (UTC, restart kvůli živosti, po kterém API ještě neodpovědělo; první odpověď ho vymaže, #1992), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
 | `idle.json` | stav nečinnosti (#1806); tvar určí ta fáze | služba hostitele | `GET /instance` (přeposílá beze změny) |
@@ -418,8 +422,9 @@ Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
   jediný zápis enginu v prohlížení a patří stroji, ne datům. Frontend (#1807) zapisuje
   `versions/frontend.json` skriptem `docker/frontend-version.sh`, který image nginx spouští
   z `/docker-entrypoint.d/`; frontend k tomu má mount jen `data/local/versions` a selhání zápisu
-  jeho start nezastaví. `ops` hlásí revizi po nočním běhu (F7a #1804); na serveru je `null`,
-  dokud tam noční zálohu nezavede F7b #1805.
+  jeho start nezastaví. `ops` revizi nehlásí (`null`): nemá stálý proces a noční záloha ho pouští
+  v image běžícího API, takže jeho revize je revize API; stálý proces a jeho verze v `/instance`
+  přibudou s #1851 (ADR-0063).
 
 **Dotaz na roli** pro úlohy hostitele (#1857):
 
@@ -2280,7 +2285,7 @@ je uvnitř VHDX). Proto:
   je kontejner, i zastavený; do #1825 rollback tagy z registru nepoznal, do #1567 piny nemazal,
   na PC jich 9. 12. 2026 leželo ~10 GB; revize jsou dál v GHCR a návrat přes pin si je stáhne),
   build cache starší 7 dnů a osiřelé image; volumes se nedotýká. Běží po
-  každém úspěšném deployi (`deploy-engine-offhours.ps1` krok 5c) a týdně v
+  každém úspěšném deployi (`deploy-engine-offhours.ps1` krok 5d) a týdně v
   sobotu 08:00 (Task Scheduler „GEXLens docker úklid“,
   `scripts/register-docker-cleanup-task.ps1`, log `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log`).
   Při < 15 GB volných na disku s VHDX nebo VHDX > 40 GB pošle alert
@@ -2937,7 +2942,8 @@ balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí k
 na stderr.
 
 **Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR #1969):
-vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj. Ostatní skripty
+vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj (jen čtení) a `deploy-server.ps1`
+(#1807, nasazení na server přes týž `GEXLENS_SERVER_SSH`, jen v pauze po dotazu vlastníka). Ostatní skripty
 v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
 compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
 a `data/` běží jen na PC. Hlavička skriptu to neopakuje.

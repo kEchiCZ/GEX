@@ -6,7 +6,8 @@
 
 # Služby v pořadí nasazení: engine první (kontrola zdraví a návrat), ostatní až po zdravém enginu.
 # `ops` nemá stálý kontejner: noční záloha ho pouští v image běžícího API (GEXLENS_OPS_IMAGE
-# z `docker inspect`, compose.yml), takže jeho revize je vždy revize API a zvlášť se nenasazuje.
+# z `docker inspect`, compose.yml), takže jeho revize je vždy revize API a zvlášť se nenasazuje
+# (do /instance ji ops nehlásí, stálý proces a jeho verze přibudou s #1851, ADR-0063).
 # `postgres` ani `ib-gateway` (server) se nasazení nedotkne: každý start Gateway pošle push IB Key.
 function Get-DeployServices { @('engine', 'api', 'news-engine', 'frontend') }
 
@@ -92,11 +93,34 @@ function Test-DeployScriptChanged {
     @($ChangedPaths | Where-Object { $_ -match '^scripts/(deploy-engine-offhours\.ps1$|lib/)' }).Count -gt 0
 }
 
+function Invoke-DeployCompose {
+    <# `docker compose` s proměnnými jen po dobu volání (-Tag → GEXLENS_IMAGE_TAG, návrat →
+       GEXLENS_ENGINE_TAG). Po návratu jsou proměnné procesu jako předtím: skript spuštěný
+       v otevřeném okně pwsh (`.\scripts\deploy-engine-offhours.ps1`) by jinak nechal pin
+       v okně a další nasazení by na něm skončilo. $LASTEXITCODE je kód docker compose. #>
+    param(
+        [string[]]$ComposeArgs = @(),
+        [System.Collections.IDictionary]$Environment = @{},
+        [Parameter(Mandatory)][string[]]$Arguments
+    )
+    $saved = @{}
+    foreach ($name in $Environment.Keys) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, [string]$Environment[$name])
+    }
+    try {
+        docker compose @ComposeArgs @Arguments
+    } finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+}
+
 function Get-RestartArguments {
     <# Argumenty pro nové spuštění téhož skriptu po pullu: stejné parametry a -SkipPull
-       (podruhé se nepulluje). Přepínače jen přítomné, hodnoty jako text. #>
+       (podruhé se nepulluje). Přepínače jen přítomné, hodnoty jako text. -ExecutionPolicy
+       Bypass jako launcher deploy-engine-offhours.cmd (na Linuxu se ignoruje). #>
     param([Parameter(Mandatory)][string]$ScriptPath, [System.Collections.IDictionary]$BoundParameters = @{})
-    $arguments = @('-NoProfile', '-File', $ScriptPath)
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath)
     foreach ($name in @($BoundParameters.Keys | Sort-Object)) {
         if ($name -eq 'SkipPull') { continue }
         $value = $BoundParameters[$name]
