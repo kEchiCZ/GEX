@@ -594,6 +594,9 @@ function Send-HostRequestResult {
             return
         } catch {
             $why = $_.Exception.Message
+            # 4xx (cizí id, uzavřený požadavek, token) se opakováním nezmění; jen spojení a 5xx
+            $code = try { [int]$_.Exception.Response.StatusCode } catch { 0 }
+            if ($code -ge 400 -and $code -lt 500) { break }
             if ($i -lt $Attempts) { Start-Sleep -Seconds $DelaySeconds }
         }
     }

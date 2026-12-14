@@ -2963,8 +2963,9 @@ balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí k
 na stderr.
 
 **Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR #1969):
-vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj (jen čtení) a `deploy-server.ps1`
-(#1807, nasazení na server přes týž `GEXLENS_SERVER_SSH`, jen v pauze po dotazu vlastníka). Ostatní skripty
+vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj (jen čtení), `deploy-server.ps1`
+(#1807, nasazení na server přes týž `GEXLENS_SERVER_SSH`, jen v pauze po dotazu vlastníka) a úloha
+`update-pc-to-peer.ps1` (#2006, jen čte `/api/instance` serveru přes `peer_url`, kap. 13.6). Ostatní skripty
 v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
 compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
 a `data/` běží jen na PC. Hlavička skriptu to neopakuje.

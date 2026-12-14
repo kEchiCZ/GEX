@@ -687,6 +687,7 @@ def _run_update_pc(
     command = (
         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
         f"& '{UPDATE_PC}' -DataDir '{data}' -ApiBase '{api['base']}' -SettleSeconds 0 "
+        f"-EnvFile '{tmp_path / 'no.env'}' "  # pin ve skutečném .env vývojáře test neovlivní
         f"{' '.join(args)}\nexit $LASTEXITCODE\n"
     )
     assert PWSH is not None
@@ -797,6 +798,43 @@ def test_update_pc_failed_image_pull_keeps_containers(
     assert "kontejnery beze změny" in states[-1][1]
     assert "pull --quiet engine [GEXLENS_IMAGE_TAG=sha-8e122b7]" in calls
     assert " up " not in calls
+
+
+def test_update_pc_failed_git_pull_stops_before_docker(
+    tmp_path: Path, fake_api: dict[str, Any]
+) -> None:
+    config = {"git_pull_code": 1}
+    done, calls = _run_update_pc(
+        tmp_path, fake_api, role="viewer", request_=_request(), config=config
+    )
+    assert done.returncode == 1
+    states = _states(fake_api)
+    assert states[-1][0] == "failed" and "git pull --ff-only selhal (kód 1)" in states[-1][1]
+    assert states[-1][1].endswith("nic se nezměnilo")
+    assert "docker" not in calls
+
+
+def test_update_pc_verification_mismatch_after_up_fails(
+    tmp_path: Path, fake_api: dict[str, Any]
+) -> None:
+    """Po `up` běží pořád stará revize: failed s důvodem z docker inspect, ne done."""
+    config = {"inspect": OLD_ROW, "inspect_after_up": OLD_ROW, "image_revision": SHA40}
+    done, calls = _run_update_pc(
+        tmp_path, fake_api, role="viewer", request_=_request(), config=config
+    )
+    assert done.returncode == 1
+    states = _states(fake_api)
+    assert states[-1][0] == "failed"
+    assert states[-1][1].startswith("PC neúplně na revizi serveru 8e122b7: engine: ")
+    assert "revize '17e8d7c" in states[-1][1]
+    assert " up -d --no-deps frontend" in calls
+
+
+def test_update_pc_unexpected_error_closes_request() -> None:
+    """Výjimka mimo ošetřené kroky nesmí nechat požadavek `running` (úloha by ho opakovala)."""
+    script = UPDATE_PC.read_text(encoding="utf-8")
+    trap = script.index('trap { Stop-Update "neočekávaná chyba: $($_.Exception.Message)" }')
+    assert script.index("function Stop-Update") < trap < script.index("Send-Result 'running'")
 
 
 def test_update_pc_already_on_server_revision(tmp_path: Path, fake_api: dict[str, Any]) -> None:

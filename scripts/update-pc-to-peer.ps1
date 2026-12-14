@@ -34,6 +34,8 @@ param(
     [string]$ApiBase = 'http://127.0.0.1:8010',
     # Jak dlouho po startu služeb čekat, než se ověří z docker inspect (s)
     [int]$SettleSeconds = 20,
+    # .env s piny revize (#1393); jiný jen pro testy
+    [string]$EnvFile = (Join-Path (Split-Path -Parent $PSScriptRoot) '.env'),
     # Interní: nové spuštění po pullu, který změnil skript (#1968) — podruhé se nepulluje
     [switch]$SkipPull
 )
@@ -62,6 +64,11 @@ function Stop-Update([string]$Detail) {
     Send-Result 'failed' $Detail
     exit 1
 }
+# Neočekávaná výjimka (git nebo docker chybí v PATH…) nesmí nechat požadavek `running`: úloha by
+# ho každou minutu zkoušela znovu a nikdy neuzavřela
+trap { Stop-Update "neočekávaná chyba: $($_.Exception.Message)" }
+# Co zůstalo beze změny: po `git pull` (krok 3) už jen kontejnery
+$unchanged = 'nic se nezměnilo'
 function Invoke-Git([string[]]$Arguments) {
     $out = git -C $repo @Arguments 2>&1
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Out = ($out | Out-String).Trim() }
@@ -100,6 +107,7 @@ if ($SkipPull) {
     $pull = Invoke-Git @('pull', '--ff-only', '--quiet')
     if ($pull.ExitCode -ne 0) { Stop-Update "git pull --ff-only selhal (kód $($pull.ExitCode)): $(Get-LastLine $pull.Out) — nic se nezměnilo" }
     $after = (Invoke-Git @('rev-parse', 'HEAD')).Out
+    $unchanged = "kontejnery beze změny (checkout main na $(Get-Short $after))"
     if ($after -eq $head.Out) {
         Write-Step "git pull: main beze změny ($(Get-Short $after))."
     } else {
@@ -117,26 +125,25 @@ if ($SkipPull) {
 
 # ── 4) Cíl ze serveru (Rozhodnuto 14. 12. 1 A) ────────────────────────
 try { $local = Invoke-RestMethod -Uri "$ApiBase/instance" -TimeoutSec 10 }
-catch { Stop-Update "API PC ($ApiBase) neodpovídá: $($_.Exception.Message) — nic se nezměnilo" }
+catch { Stop-Update "API PC ($ApiBase) neodpovídá: $($_.Exception.Message) — $unchanged" }
 $peer = "$($local.peer_url)".TrimEnd('/')
-if (-not $peer) { Stop-Update 'adresa serveru peer_url není nastavená (PUT /settings/peer_url, ADMIN-MANUAL kap. 5) — nic se nezměnilo' }
+if (-not $peer) { Stop-Update "adresa serveru peer_url není nastavená (PUT /settings/peer_url, ADMIN-MANUAL kap. 5) — $unchanged" }
 try { $server = Invoke-RestMethod -Uri "$peer/api/instance" -TimeoutSec 15 }
 catch {
     # Adresa serveru do detailu ani logu nepatří (ukazuje ji UI i GET /instance)
     $message = $_.Exception.Message
     try { $message = $message -replace [regex]::Escape(([uri]$peer).Host), 'peer_url' } catch { }
-    Stop-Update "server (peer_url) neodpovídá: $message — nic se nezměnilo"
+    Stop-Update "server (peer_url) neodpovídá: $message — $unchanged"
 }
 $target = Resolve-PeerTarget $server.versions
-if ($target.Error) { Stop-Update "$($target.Error) — nic se nezměnilo" }
+if ($target.Error) { Stop-Update "$($target.Error) — $unchanged" }
 Write-Step "Server: všechny služby na revizi $($target.Revision) ($($target.Tag))."
 
 # ── 5) Pin revize (#1393) by aktualizaci obešel ───────────────────────
-$envFile = Join-Path $repo '.env'
-$envLines = if (Test-Path -LiteralPath $envFile) { @(Get-Content -LiteralPath $envFile) } else { @() }
+$envLines = if (Test-Path -LiteralPath $EnvFile) { @(Get-Content -LiteralPath $EnvFile) } else { @() }
 $pinned = @(Get-ImagePins -EnvFileLines $envLines -Environment ([Environment]::GetEnvironmentVariables()))
 if ($pinned.Count -gt 0) {
-    Stop-Update "pin image ($($pinned -join ', ')) by aktualizaci obešel — zruš ho v .env (ADMIN-MANUAL kap. 3), nic se nezměnilo"
+    Stop-Update "pin image ($($pinned -join ', ')) by aktualizaci obešel — zruš ho v .env (ADMIN-MANUAL kap. 3), $unchanged"
 }
 
 # ── 6) Co běží na PC (docker inspect, #1939) ──────────────────────────
