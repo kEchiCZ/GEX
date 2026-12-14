@@ -542,13 +542,62 @@ function ConvertTo-UtcSecond($Value) {
     $utc.AddTicks(-($utc.Ticks % [TimeSpan]::TicksPerSecond))
 }
 
-# Otevřený požadavek přihlášení z UI? (#1992) $Request = obsah data/local/requests/ibkr_login.json
-# přes ConvertFrom-Json ($null = žádný); tvar zapisuje API (`POST /instance/requests`, #1848).
-# Čistá funkce kvůli testům.
-function Test-LoginRequestOpen($Request) {
-    if (-not $Request -or "$($Request.kind)" -ne 'ibkr_login' -or -not "$($Request.id)") { return $false }
+# Otevřený požadavek z UI pro úlohu hostitele? (#1992 ibkr_login, #2006 update_pc) $Request =
+# obsah data/local/requests/<druh>.json přes ConvertFrom-Json ($null = žádný); tvar zapisuje API
+# (`POST /instance/requests`, #1848). Čistá funkce kvůli testům.
+function Test-HostRequestOpen($Request, [Parameter(Mandatory)][string]$Kind) {
+    if (-not $Request -or "$($Request.kind)" -ne $Kind -or -not "$($Request.id)") { return $false }
     if ("$($Request.state)" -notin 'pending', 'running') { return $false }
     try { $null -ne (ConvertTo-UtcDateTime $Request.requested_at) } catch { $false }
+}
+function Test-LoginRequestOpen($Request) { Test-HostRequestOpen $Request 'ibkr_login' }
+
+# Požadavek z data/local/requests/<druh>.json (#1992, #2006); $null = žádný. Poškozený soubor =
+# žádný požadavek s varováním (API ho dalším požadavkem přepíše).
+function Read-HostRequest([Parameter(Mandatory)][string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try { Get-Content -LiteralPath $Path -Raw -Encoding utf8 | ConvertFrom-Json }
+    catch { Write-Step "VAROVÁNÍ: požadavek $Path nejde přečíst: $($_.Exception.Message)"; $null }
+}
+
+# Průběh nebo výsledek požadavku přes `PUT /instance/requests/<druh>` (#1992, #2006), jen když se
+# liší od zapsaného: pwsh do data/ nezapisuje (Defender, #1638) a requests/ je na serveru pro gex
+# jen ke čtení (#1850). Token z .env jménem GEXLENS_API_TOKEN (Get-OpsAlertSetting z lib/OpsAlert.ps1),
+# hodnota se nikdy nevypisuje. -Attempts: API se může právě restartovat (aktualizace PC nasazuje
+# i API). Selhání jen varuje; s -WhatIf volajícího jen výpis.
+function Send-HostRequestResult {
+    param(
+        [Parameter(Mandatory)][string]$ApiBase,
+        [Parameter(Mandatory)][string]$Kind,
+        [Parameter(Mandatory)]$Request,
+        [Parameter(Mandatory)][string]$State,
+        [AllowNull()][AllowEmptyString()][string]$Detail = '',
+        [int]$Attempts = 1,
+        [int]$DelaySeconds = 10
+    )
+    $text = if ($Detail.Length -gt 500) { $Detail.Substring(0, 500) } else { $Detail }
+    if ("$($Request.state)" -eq $State -and "$($Request.detail)" -eq $text) { return }
+    if ($WhatIfPreference) { Write-Step "WhatIf: požadavek $Kind → $State ($text)"; return }
+    $token = Get-OpsAlertSetting 'GEXLENS_API_TOKEN'
+    if (-not $token) {
+        Write-Step "VAROVÁNÍ: GEXLENS_API_TOKEN není v prostředí ani v .env — stav požadavku $Kind se nezapíše."
+        return
+    }
+    $body = @{ id = "$($Request.id)"; state = $State; detail = $text } | ConvertTo-Json -Compress
+    $why = $null
+    for ($i = 1; $i -le [Math]::Max(1, $Attempts); $i++) {
+        try {
+            Invoke-RestMethod -Method Put -Uri "$ApiBase/instance/requests/$Kind" -TimeoutSec 10 `
+                -Headers @{ 'X-GEXLens-Token' = $token } -ContentType 'application/json; charset=utf-8' `
+                -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+            Write-Step "Požadavek $Kind $($Request.id): $State ($text)"
+            return
+        } catch {
+            $why = $_.Exception.Message
+            if ($i -lt $Attempts) { Start-Sleep -Seconds $DelaySeconds }
+        }
+    }
+    Write-Step "VAROVÁNÍ: stav požadavku $Kind nejde zapsat přes API: $why"
 }
 
 # Začne požadavek nové kolo loginu? (#1992, Rozhodnuto 14. 12., 4 A) Požadavek splní jen kolo,

@@ -1,8 +1,11 @@
-# Rozhodovací logika nasazení (#1807, F10a) — čisté funkce bez Dockeru a sítě.
+# Rozhodovací logika nasazení (#1807, F10a) a aktualizace PC na verzi serveru (#2006, F10c).
 #
-# Dot-sourcují je `deploy-engine-offhours.ps1` (PC i server) a `deploy-server.ps1` (PC → server);
-# testy volají pwsh z pytestu (engine/tests/test_deploy_lib.py). IO (docker, git, ssh) zůstává
-# ve skriptech, sem jdou jen rozhodnutí: tag, pin, pauza, návrat, porovnání revizí, nové spuštění.
+# Dot-sourcují je `deploy-engine-offhours.ps1` (PC i server), `deploy-server.ps1` (PC → server)
+# a `update-pc-to-peer.ps1` (úloha hostitele PC); testy volají pwsh z pytestu
+# (engine/tests/test_deploy_lib.py). Sem jdou rozhodnutí jako čisté funkce: tag, pin, pauza,
+# návrat, porovnání revizí, nové spuštění, cíl ze serveru, role a checkout. Dockeru se dotýkají
+# jen Invoke-DeployCompose, Get-ImageRevision a Get-DeployedRows, které sdílí nasazení
+# i aktualizace PC; git a ssh zůstávají ve skriptech.
 
 # Služby v pořadí nasazení: engine první (kontrola zdraví a návrat), ostatní až po zdravém enginu.
 # `ops` nemá stálý kontejner: noční záloha ho pouští v image běžícího API (GEXLENS_OPS_IMAGE
@@ -87,10 +90,63 @@ function Compare-DeployedService {
 }
 
 function Test-DeployScriptChanged {
-    <# #1968: `git pull` uvnitř běžícího skriptu nezmění kód v paměti. Změnil-li pull skript
-       nasazení nebo knihovny, které načítá, musí se spustit znovu v nové verzi. #>
-    param([string[]]$ChangedPaths = @())
-    @($ChangedPaths | Where-Object { $_ -match '^scripts/(deploy-engine-offhours\.ps1$|lib/)' }).Count -gt 0
+    <# #1968: `git pull` uvnitř běžícího skriptu nezmění kód v paměti. Změnil-li pull běžící
+       skript ($Script ve scripts/: nasazení, aktualizace PC #2006) nebo knihovny, které načítá,
+       musí se spustit znovu v nové verzi. #>
+    param([string[]]$ChangedPaths = @(), [string]$Script = 'deploy-engine-offhours.ps1')
+    $pattern = "^scripts/($([regex]::Escape($Script))$|lib/)"
+    @($ChangedPaths | Where-Object { $_ -match $pattern }).Count -gt 0
+}
+
+# ── Aktualizace PC na verzi serveru (#2006, F10c; Rozhodnuto 14. 12. 1–4 A v #1094) ──
+
+function Resolve-PeerTarget {
+    <# Cíl aktualizace PC: revize, kterou hlásí všechny služby z Get-DeployServices ve `versions`
+       GET /instance serveru (služby ji zapisují při startu, F16 #1848, frontend od #1807; `ops`
+       nehlásí, běží v image API). Musí to být revize gitu a u všech služeb táž — jinak není na co
+       aktualizovat (rozpracované nasazení serveru, lokální build `dev`, frontend před #1807).
+       Vrací @{ Tag; Revision; Error }: Tag `sha-<7>` pro compose (images.yml: type=sha, short),
+       Revision 7 znaků pro Compare-DeployedService, Error = proč cíl není. #>
+    param($Versions)
+    $short = [ordered]@{}
+    $missing = @()
+    foreach ($svc in Get-DeployServices) {
+        $entry = if ($Versions) { $Versions.$svc } else { $null }
+        $sha = if ($entry) { "$($entry.build_sha)" } else { '' }
+        if ($sha -cmatch '^[0-9a-f]{7,40}$') { $short[$svc] = $sha.Substring(0, 7) } else { $missing += $svc }
+    }
+    if ($missing.Count -gt 0) {
+        return [pscustomobject]@{ Tag = $null; Revision = $null; Error = "server nehlásí revizi gitu služeb $($missing -join ', ')" }
+    }
+    $distinct = @($short.Values | Sort-Object -Unique)
+    if ($distinct.Count -gt 1) {
+        $list = @($short.Keys | ForEach-Object { "$_ $($short[$_])" }) -join ', '
+        return [pscustomobject]@{ Tag = $null; Revision = $null; Error = "služby serveru nemají stejnou revizi ($list)" }
+    }
+    [pscustomobject]@{ Tag = "sha-$($distinct[0])"; Revision = $distinct[0]; Error = $null }
+}
+
+function Resolve-UpdatePcRole {
+    <# Smí úloha aktualizovat PC? Jen v roli prohlížení (ADR-0063 bod 2): aktivní stroj sbírá
+       a nasazuje se v pauze Globexu po dotazu (deploy-engine-offhours.ps1); roli nejde přečíst
+       = nic se nemění (nehádá se). $Role a $RoleError z Get-MachineRole (lib/DockerHost.ps1).
+       Vrací $null = pokračovat, jinak důvod pro `failed`. #>
+    param([AllowNull()][AllowEmptyString()][string]$Role, [AllowNull()][AllowEmptyString()][string]$RoleError)
+    if ($Role -ceq 'viewer') { return $null }
+    if ($Role -ceq 'active') { return 'PC je v roli aktivní: na verzi serveru se aktualizuje jen v prohlížení, nic se nezměnilo' }
+    $why = if ($RoleError) { $RoleError } else { 'roli stroje nejde přečíst' }
+    "$why — nic se nezměnilo"
+}
+
+function Get-CheckoutProblem {
+    <# Smí úloha udělat `git pull --ff-only` hlavního checkoutu (Rozhodnuto 14. 12. 3 A)? Jen na
+       `main` a bez změn sledovaných souborů: rozdělanou práci nepřepíše ani o ni nepřijde.
+       $StatusLines = `git status --porcelain --untracked-files=no`. Vrací $null = smí. #>
+    param([AllowNull()][AllowEmptyString()][string]$Branch, [string[]]$StatusLines = @())
+    if ($Branch -cne 'main') { return "checkout PC není na main ('$Branch'), git pull se nedělá — nic se nezměnilo" }
+    $dirty = @($StatusLines | Where-Object { "$_".Trim() })
+    if ($dirty.Count -gt 0) { return "checkout PC má neuložené změny ($($dirty.Count) souborů), git pull se nedělá — nic se nezměnilo" }
+    $null
 }
 
 function Invoke-DeployCompose {
@@ -112,6 +168,32 @@ function Invoke-DeployCompose {
         docker compose @ComposeArgs @Arguments
     } finally {
         foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+}
+
+function Get-ImageRevision([string]$Image) {
+    # Label revize lokálního image; $null = image lokálně není
+    $rev = docker image inspect $Image --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return ($rev | Out-String).Trim()
+}
+
+function Get-DeployedRows {
+    <# Řádky pro Compare-DeployedService z kontejnerů (#1939: co běží, z `docker inspect`, ne
+       z lokálního tagu). TargetImage = ID lokálního image tagu $Tag (prázdné = image lokálně není). #>
+    param([Parameter(Mandatory)][string]$Tag)
+    foreach ($svc in Get-DeployServices) {
+        $fields = docker inspect -f '{{.State.Status}}|{{.Image}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{.State.StartedAt}}' "gex-$svc-1" 2>$null
+        $parts = if ($LASTEXITCODE -eq 0) { "$fields".Trim() -split '\|' } else { @('chybí', '', '', '') }
+        $targetId = docker image inspect (Get-ServiceImage $svc $Tag) --format '{{.Id}}' 2>$null
+        [pscustomobject]@{
+            Service         = $svc
+            State           = $parts[0]
+            RunningImage    = $parts[1]
+            TargetImage     = if ($LASTEXITCODE -eq 0) { "$targetId".Trim() } else { '' }
+            RunningRevision = $parts[2]
+            StartedAt       = $parts[3]
+        }
     }
 }
 
