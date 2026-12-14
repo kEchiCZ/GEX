@@ -554,6 +554,13 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-14 — tasty po kvartálním rollu dva dny na starém kontraktu (#1991).** IBKR pipeline
+  přešla 10. 12. v settle na H7, tasty front future zůstal na Z6 do restartu 12. 12. CVD podkladu
+  tak měřilo jiný kontrakt než bary a řetěz a hodinová „Shoda barů“ ukazovala 0/60. Cache
+  `SymbolMap._front_future` se plnila jednou za běh procesu a komentář „roll řeší restart nebo
+  změna dne“ tvrdil obnovu, kterou žádný kód nedělal. → Cache hodnoty, která se v čase mění
+  (front kontrakt, roll), nese klíč okamžiku platnosti. Dva zdroje téhož rozhodnutí vyhodnocují
+  pravidlo ve stejný okamžik a log porovná výsledek přes společný údaj (datum expirace, ne ticker).
 - **2026-12-10 — „aspoň jedna změněná strana“ publikaci OI nedokazuje (#1965).**
   Stráž #1952 pustila bod ρ NQ 4. 12. 2026, protože se v archivu změnilo 18 z 212 IBKR stran.
   CME tehdy vydalo nové OI jen na křídlech, u podkladu se nezměnilo 0 z 96 stran, a bod posunul

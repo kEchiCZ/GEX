@@ -10,6 +10,7 @@ z API, nikdy s vlastní konstrukcí.
 
 import datetime as dt
 import logging
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 
 from gexlens_engine.compute.expiry_calendar import front_contract_eligible
@@ -32,18 +33,64 @@ class ChainSymbols:
         return self.by_contract.get((spec.expiry, spec.strike, spec.right))
 
 
+def front_epoch(pipeline_generation: int | None, today: dt.date) -> tuple[str, int | dt.date]:
+    """Kdy tasty znovu vyhodnotí roll pravidlo front future (#1991, směr c).
+
+    Při každém založení IBKR pipeline (roll v settle, restart pipeline), bez
+    běžící pipeline při změně dne UTC. Od IBKR se nebere nic o kontraktu, jen
+    okamžik: obě strany použijí totéž pravidlo (`front_contract_eligible`)
+    s týmž dnem UTC, takže dojdou ke stejné expiraci, každá se svými tickery.
+    Změna dne při běžící pipeline vyhodnocení nespouští: IBKR roluje až
+    v settle, tasty by v roll date přešla o půlnoci UTC, asi 21 h před IBKR.
+    """
+    if pipeline_generation is not None:
+        return ("pipeline", pipeline_generation)
+    return ("den", today)
+
+
+def _expiration_date(item: dict[str, object]) -> dt.date | None:
+    """`expiration-date` kontraktu z tasty API; nečitelné → None."""
+    try:
+        return dt.date.fromisoformat(str(item["expiration-date"])[:10])
+    except (KeyError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class _FrontFuture:
+    symbol: str
+    # Expirace kontraktu z tasty API; None = akcie/ETF/index bez expirace
+    expiry: dt.date | None
+    # Okamžik vyhodnocení (`front_epoch`); jiný při dotazu = vyhodnotit znovu
+    epoch: Hashable
+
+
 class SymbolMap:
     """Denní cache chain map per produkt; obnova při změně dne."""
 
-    def __init__(self, session: TastySession, *, front_roll_days: int = 8) -> None:
+    def __init__(
+        self,
+        session: TastySession,
+        *,
+        front_roll_days: int = 8,
+        clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+    ) -> None:
         self._session = session
         self._cache: dict[str, ChainSymbols] = {}
-        # Front future se během dne nemění; roll řeší restart nebo změna dne
-        self._front_future: dict[str, str] = {}
+        # Front future platí pro epochu volajícího (#1991): do #1991 se plnil
+        # jednou za běh procesu a roll v settle tasty minula až do restartu
+        self._front_future: dict[str, _FrontFuture] = {}
         # Roll pravidlo (#1189): stejný kontrakt jako IBKR pipeline
         self._front_roll_days = front_roll_days
+        # Den roll pravidla v UTC, stejně jako `_resolve_front_future` IBKR
+        self._clock = clock
 
-    async def front_future(self, product: str) -> str | None:
+    def front_expiry(self, product: str) -> dt.date | None:
+        """Expirace naposledy vybraného front kontraktu; pojistka shody s IBKR (#1991)."""
+        cached = self._front_future.get(product)
+        return cached.expiry if cached is not None else None
+
+    async def front_future(self, product: str, *, epoch: Hashable = None) -> str | None:
         """Streamer symbol front kontraktu podkladu — zdroj spotu při fallbacku (#614).
 
         Symbol se **nesestavuje**, čte se z API: past z #612 je, že futures kód
@@ -53,16 +100,19 @@ class SymbolMap:
         Front kontrakt = nejbližší nepropadlá expirace mezi aktivními. Pole
         `active-month` se u některých produktů neplní, takže se na něj nedá
         spolehnout a rozhoduje datum.
+
+        Výsledek platí, dokud volající předává tutéž `epoch` (`front_epoch`,
+        #1991); bez ní platí do konce procesu (akcie a ETF podkladů plánu).
         """
         cached = self._front_future.get(product)
-        if cached is not None:
-            return cached
+        if cached is not None and cached.epoch == epoch:
+            return cached.symbol
         # `product` je ticker pipeline: kořen (ES) nebo pinovaný kontrakt (ESU6, #1191)
         ticker = parse_ticker(product)
         if not is_futures(ticker.root):
             # Akcie / ETF / index (#206): podklad je symbol sám — dxFeed kotuje
             # SPY, KO i SPX pod holým symbolem (ověřeno sondou 23. 8. 2026)
-            self._front_future[product] = ticker.root
+            self._front_future[product] = _FrontFuture(ticker.root, None, epoch)
             logger.info("tasty podklad %s: %s (akcie/ETF/index)", product, ticker.root)
             return ticker.root
         payload = await self._session.get_json(f"/instruments/futures?product-code={ticker.root}")
@@ -81,7 +131,7 @@ class SymbolMap:
                 logger.warning("tasty: kontrakt %s v produktu %s není", product, ticker.root)
                 return None
             symbol = str(pinned[0]["streamer-symbol"])
-            self._front_future[product] = symbol
+            self._front_future[product] = _FrontFuture(symbol, _expiration_date(pinned[0]), epoch)
             logger.info(
                 "tasty pinovaný kontrakt %s: %s (expirace %s)",
                 product,
@@ -89,21 +139,18 @@ class SymbolMap:
                 pinned[0].get("expiration-date"),
             )
             return symbol
-        today = dt.date.today()
+        today = self._clock().date()
         eligible = []
         for item in items:
-            try:
-                last = dt.date.fromisoformat(str(item["expiration-date"])[:10])
-            except ValueError:
-                continue
-            if front_contract_eligible(last, today, self._front_roll_days):
+            last = _expiration_date(item)
+            if last is not None and front_contract_eligible(last, today, self._front_roll_days):
                 eligible.append(item)
         if not eligible:
             logger.warning("tasty: pro %s není kontrakt nad roll oknem — beru nejbližší", product)
             eligible = items
         nearest = min(eligible, key=lambda item: str(item["expiration-date"]))
         symbol = str(nearest["streamer-symbol"])
-        self._front_future[product] = symbol
+        self._front_future[product] = _FrontFuture(symbol, _expiration_date(nearest), epoch)
         logger.info(
             "tasty front future %s: %s (expirace %s)",
             product,
