@@ -1,0 +1,14 @@
+# Hlídač serveru každých 5 min (#1806). Sekunda :30 drží běh mimo začátek minuty (cyklus enginu)
+# a minuta 2 mimo krok služby Gateway (*:0/5:30). Když hlídač ještě běží (restart Dockeru),
+# systemd další spuštění vynechá.
+# Instaluje a zapíná scripts/server/bootstrap.sh (UNITS_ENABLE).
+[Unit]
+Description=GEXLens: hlídač serveru každých 5 min (#1806)
+
+[Timer]
+OnCalendar=*:2/5:30
+AccuracySec=1s
+Unit=gexlens-watchdog.service
+
+[Install]
+WantedBy=timers.target
