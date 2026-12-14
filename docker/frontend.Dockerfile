@@ -16,5 +16,12 @@ ENV VITE_BUILD_SHA=$VITE_BUILD_SHA
 RUN npm run build
 
 FROM nginx:1.31-alpine
+# Revize image do /instance (#1807): skript z /docker-entrypoint.d/ ji při startu zapíše do
+# data/local/versions/frontend.json (mount v compose.yml), stejně jako ostatní služby
+ARG VITE_BUILD_SHA=
+ENV GEXLENS_BUILD_SHA=$VITE_BUILD_SHA
+COPY docker/frontend-version.sh /docker-entrypoint.d/40-gexlens-version.sh
+# Entrypoint nginx spouští jen spustitelné skripty (jinak „Ignoring“)
+RUN chmod 0755 /docker-entrypoint.d/40-gexlens-version.sh
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf

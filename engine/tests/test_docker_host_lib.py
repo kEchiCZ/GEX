@@ -1628,6 +1628,9 @@ def test_jednotky_gateway_a_bootstrap() -> None:
     assert 'usermod -aG "$APP_GROUP" gex' in bootstrap
     assert 'ensure_dir "$ROOT/data/local" 2775 "$APP_UID:$APP_UID"' in bootstrap
     assert 'ensure_dir "$ROOT/data/reports" 2775 "$APP_UID:$APP_UID"' in bootstrap
+    # #1968: log enginu ukládá gex při nasazení; #1807: zdroj mountu frontendu založený předem
+    assert 'ensure_dir "$ROOT/data/logs" 2775 "$APP_UID:$APP_UID"' in bootstrap
+    assert 'ensure_dir "$ROOT/data/local/versions" 755 "$APP_UID:$APP_UID"' in bootstrap
     assert '"$APP_UID:gex"' not in bootstrap
     entrypoint = (REPO / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     assert "RUN_UID=10001" in entrypoint

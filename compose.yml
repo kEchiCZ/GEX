@@ -199,6 +199,10 @@ services:
         # /api → api:8000. Odpadá expozice portu 8000 i CORS.
         VITE_API_BASE: /api
     logging: *default-logging
+    volumes:
+      # Revize image do /instance (#1807): skript z /docker-entrypoint.d/ ji při startu zapíše
+      # do data/local/versions/frontend.json; nic jiného z data/ frontend nevidí
+      - ./data/local/versions:/gexlens/versions
     ports:
       - "${GEXLENS_BIND_ADDR:-127.0.0.1}:8080:80"
     depends_on:

@@ -126,10 +126,29 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
   proměnné jedné služby — `gex-python` a `gex-frontend` mají různé digesty. Pinuje se digest
   indexu (řádek `Digest:` z `imagetools inspect`), ne digest jedné architektury — ten by na druhém
   stroji nešel.
-- **`deploy-engine-offhours.ps1`** nasazuje HEAD main; při nastaveném pinu (`GEXLENS_IMAGE_TAG`,
-  `_ENGINE_`, `_API_`, `_FRONTEND_TAG`) skončí chybou, než cokoli restartuje — jinak by compose
-  spustil pinovanou revizi a skript by čekal na `latest` marně. `start-prod.ps1 -Build` (nouzový
-  lokální build) při pinu postaví HEAD pod pinovaný tag — před ním pin zruš.
+- **`deploy-engine-offhours.ps1`** (PC i server, `-Server`; #1807) nasazuje **všechny služby**:
+  engine (kontrola zdraví, při pádu návrat na zálohu `gex-python:pre-600`), pak API, news-engine
+  a frontend, vše s `--no-deps` (Postgres ani IB Gateway serveru se nedotkne). `ops` se nenasazuje
+  zvlášť: noční záloha ho pouští v image běžícího API, takže jeho revize je revize API.
+  - **`-Tag`:** bez něj HEAD main (`latest`, čeká na image z CI); `-Tag sha-<7>` nasadí přesnou
+    revizi z GHCR, také **návrat** na revizi, která běžela před nasazením (zjistíš ji z `docker inspect`
+    nebo z výpisu skriptu). Tag platí jen pro volání compose tohoto běhu (okno pwsh ani `.env`
+    pin nedostanou). `start-prod.ps1` a `restore.sh` pouštějí `compose up` bez tagu, proto
+    **trvalý** návrat zůstává pin v `.env` (výše). Návrat na revizi starší než #1807 nechá
+    v `versions/frontend.json` novější revizi (starý image frontendu ji nepřepíše); co běží,
+    rozhoduje výpis z `docker inspect`.
+  - **Pojistka pinu:** při pinu v `.env` nebo v prostředí (`GEXLENS_IMAGE_TAG`, `_ENGINE_`, `_API_`,
+    `_NEWS_`, `_FRONTEND_TAG`) skončí chybou, než cokoli restartuje — compose by jinak spustil
+    pinovanou revizi.
+  - **Ověření (#1807):** na konci vypíše pro každou službu revizi, čas startu a image kontejneru
+    z `docker inspect` a porovná je s image cílového tagu. Neshoda = varování a kód 1 (engine běží
+    dál); `versions` z `/instance` jen vypíše. HTTP 200 nestačí (AGENTS.md).
+  - **Po `git pull`, který změní skript nebo `scripts/lib/`,** se skript spustí znovu v nové
+    verzi (#1968): pull uvnitř běžícího skriptu kód v paměti nezmění. Selhaný `git pull --ff-only`
+    nasazení zastaví (dřív skript pokračoval na staré HEAD).
+
+  `start-prod.ps1 -Build` (nouzový lokální build) při pinu postaví HEAD pod pinovaný tag — před ním
+  pin zruš.
 - **Zastavení enginu** při `up -d` (nasazení, návrat, změna compose) trvá od #1849 déle: na SIGTERM
   engine dopíše rozběhnutou minutu a recordery a teprve pak skončí, compose na něj čeká nejvýš
   `stop_grace_period` 120 s (kap. 5, Řádné zastavení). V pauze Globexu je cyklus krátký;
@@ -320,7 +339,7 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API `PUT /instance/role` | engine, news-engine, API, CLI |
 | `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa druhého stroje `http(s)://…`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
-| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine a news-engine při startu procesu (v obou rolích) | `GET /instance` |
+| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí do #1851 | `GET /instance` |
 | `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807; `ibkr_login` služba Gateway serveru #1992, kap. 14), `GET /instance` |
 | `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“, u `unresponsive` „restart nepomohl“ odešlo), `liveness_at` (UTC, restart kvůli živosti, po kterém API ještě neodpovědělo; první odpověď ho vymaže, #1992), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
 | `idle.json` | stav nečinnosti (#1806); tvar určí ta fáze | služba hostitele | `GET /instance` (přeposílá beze změny) |
@@ -399,9 +418,13 @@ Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
 - **API a engine se nasazují i vracejí spolu** (pin `GEXLENS_IMAGE_TAG`, kap. 3): API s #1848
   a engine bez #1847 by změny adresy IBKR ze Settings psalo do souboru, který engine nečte;
   API bez #1848 s enginem #1848 by je psalo do PG, kterou engine se souborem stroje nebere.
-- **Revize služeb:** engine a news-engine při startu zapíšou `versions/<služba>.json`. Je to
-  jediný zápis enginu v prohlížení a patří stroji, ne datům. `ops` začne revizi hlásit v F7a
-  #1804, frontend v F10 #1807; do té doby je v `/instance` `null`.
+- **Revize služeb:** engine, API a news-engine při startu zapíšou `versions/<služba>.json`. Je to
+  jediný zápis enginu v prohlížení a patří stroji, ne datům. Frontend (#1807) zapisuje
+  `versions/frontend.json` skriptem `docker/frontend-version.sh`, který image nginx spouští
+  z `/docker-entrypoint.d/`; frontend k tomu má mount jen `data/local/versions` a selhání zápisu
+  jeho start nezastaví. `ops` revizi nehlásí (`null`): nemá stálý proces a noční záloha ho pouští
+  v image běžícího API, takže jeho revize je revize API; stálý proces a jeho verze v `/instance`
+  přibudou s #1851 (ADR-0063).
 
 **Dotaz na roli** pro úlohy hostitele (#1857):
 
@@ -1734,7 +1757,7 @@ Pravidla:
 
 - **Produkce pouští výhradně `main`.** `start-prod.ps1 -Build` odmítne stavět z jiné větve nebo ze špinavého stromu (`-Force` = vědomé obejití). Bez `-Build` se jen startují dřív postavené image. Dev pouští libovolnou rozpracovanou větev.
 - **Image se staví v CI, ne doma (#1139, 13. 9. 2026):** po mergi do `main` workflow *Images* postaví `ghcr.io/kechicz/gex-python` (engine, api, news-engine) a `ghcr.io/kechicz/gex-frontend` (tagy `latest` + `sha-<7>`, label `org.opencontainers.image.revision`). Od #1798 pro **amd64 i arm64**: každý image × architektura se staví nativně na vlastním runneru (`ubuntu-latest`, `ubuntu-24.04-arm`, bez QEMU), před pushem projde smoke (importy nativních wheelů, zápis a čtení parquetu, `pg_dump` 16, `nginx -t`) a pushne se jen podle digestu; job `manifest` oba digesty spojí do jednoho indexu pod tagy a ověří, že má obě architektury. Selže-li jedna architektura image, nový tag toho image nevznikne (oba stroje tak běží na stejné revizi); `gex-python` a `gex-frontend` se tagují navzájem nezávisle jako dřív. `latest` vzniká jen z `main` — ruční spuštění z jiné větve (`gh workflow run images.yml --ref <větev>`, zkouška workflow) dostane jen `sha-<7>` své revize. Doma se image jen stahují (`docker compose pull`), lokální build zůstává nouzový (`deploy-engine-offhours.ps1 -Build`, `start-prod.ps1 -Build`). Balíčky jsou **veřejné** (repo je veřejné, veřejné balíčky jsou zdarma bez limitu; soukromé by narazily na 500 MB) — stažení nevyžaduje přihlášení. Jednorázově po prvním pushi: na stránce balíčku (GitHub → Packages → gex-python / gex-frontend → Package settings → Change visibility → Public). Do image jde jen to, co Dockerfile kopíruje; `.env*`, `data/`, `docs/` vylučuje `.dockerignore`.
-- **Nasazení po mergi:** `git checkout main && git pull`, pak `.\scripts\deploy-engine-offhours.ps1` (stáhne image, počká na revizi HEAD, restartuje v okně). Starší cesta `.\scripts\start-prod.ps1 -Build` staví lokálně. Před nasazením, které sahá na schéma DB, vždy `.\scripts\backup-postgres.ps1` — izolace dev to nenahrazuje, je to druhá vrstva. Výchozí cíl záloh je od #439 (26. 8.) `D:\Programy\GEX\zalohy-pg` (dumpy zabíraly 3,6 GB na systémovém C:), vlastní složka přes `-Target`. Každý dump skript ověří celým čtením `pg_restore --file=/dev/null` (~1 min CPU kontejneru); při selhání ho přejmenuje na `.invalid` (mimo rotaci) a skončí chybou. Denně ho pouští úloha GEXLens backup-postgres (kap. 13.6, #1566).
+- **Nasazení po mergi:** `git checkout main && git pull`, pak `.\scripts\deploy-engine-offhours.ps1` (stáhne image, počká na revizi HEAD, v okně restartuje engine, API, news-engine a frontend a ověří je z `docker inspect`, kap. 3); server z PC jedním příkazem `pwsh scripts/deploy-server.ps1` (kap. 14). Starší cesta `.\scripts\start-prod.ps1 -Build` staví lokálně. Před nasazením, které sahá na schéma DB, vždy `.\scripts\backup-postgres.ps1` — izolace dev to nenahrazuje, je to druhá vrstva. Výchozí cíl záloh je od #439 (26. 8.) `D:\Programy\GEX\zalohy-pg` (dumpy zabíraly 3,6 GB na systémovém C:), vlastní složka přes `-Target`. Každý dump skript ověří celým čtením `pg_restore --file=/dev/null` (~1 min CPU kontejneru); při selhání ho přejmenuje na `.invalid` (mimo rotaci) a skončí chybou. Denně ho pouští úloha GEXLens backup-postgres (kap. 13.6, #1566).
 - Dev frontend nese v sidebaru oranžový badge **DEV** (build arg `VITE_GEXLENS_ENV`), ať se okna prohlížeče nespletou.
 - Dev stack je jednorázový: rozbitý dev = `docker compose -f compose.dev.yml down -v`, smazat `data-dev/`, `seed-dev.ps1` znovu.
 - Dev engine má výchozí `clientId 2` (`GEXLENS_DEV_IBKR_CLIENT_ID`), aby se v TWS nepotkal s produkční jedničkou.
@@ -2046,7 +2069,7 @@ Pipeline se založí sama, jakmile se spojení objeví. Restart enginu není pot
 | Reset prostředí | `docker compose down`, smaž `./data` (přijdeš o 14denní okno, ne o OI archiv ve volume `pgdata`), `docker compose up -d --build`. |
 | Málo dat po restartu | Writer navazuje na rozepsaný den — mezera zůstane jen za dobu výpadku. |
 | Souběh s mobilem: graf stojí déle než ~4 min | `/status` → `spot_source`/`chain_source` mají být `tasty`, `tasty_symbol_breakdown.chain` > 0; log `grep -E "Degradovan\|Fallback řetězu\|Rekonstrukce\|Setup .* selhal"`. `Setup … nedorazila cena podkladu` = tasty nemá čerstvý spot symbolu (front future není v subskripci — od #1163 se odebírá i pro watchlist); `0 snapshotů` s `chain_source: tasty` = chybí tasty chain subskripce (`chain: 0`). Cache discovery: `python -c "import json;print(json.load(open('data/derived/discovery_cache.json')).keys())"`. Nerestartovat engine bez příčiny — restart během výpadku IBKR = degradovaný start (~2–3 min). |
-| Potřebuju log enginu z doby PŘED restartem/deployem | Log kontejneru zmizí s jeho recreate. `scripts/deploy-engine-offhours.ps1` ho od #1056 (v1.6) ukládá sám do `data/logs/engine-<YYYYMMDD-HHMM>.log` (a `…-crashed.log` před rollbackem; bez uloženého logu se nenasazuje; retence 30 dní). Při **ručním** `docker compose up -d engine` / `--force-recreate` udělej totéž předem: `docker logs gex-engine-1 > data/logs/engine-$(Get-Date -Format yyyyMMdd-HHmm).log 2>&1`. 7. 9. (#1054) se bez toho hodinu řešil falešný poplach. |
+| Potřebuju log enginu z doby PŘED restartem/deployem | Log kontejneru zmizí s jeho recreate. `scripts/deploy-engine-offhours.ps1` ho od #1056 (v1.6) ukládá sám do `data/logs/engine-<YYYYMMDD-HHMM>.log` (a `…-crashed.log` před rollbackem; bez uloženého logu se nenasazuje; retence 30 dní). Na serveru `data/logs` zakládá bootstrap s právy, přes která tam `gex` zapisuje (#1968); na PC zápis pwsh do `data/` blokuje Řízený přístup ke složkám, dokud vlastník nepovolí aktuální verzi pwsh (#1638). Při **ručním** `docker compose up -d engine` / `--force-recreate` udělej totéž předem: `docker logs gex-engine-1 > data/logs/engine-$(Get-Date -Format yyyyMMdd-HHmm).log 2>&1`. 7. 9. (#1054) se bez toho hodinu řešil falešný poplach. |
 | Docker roste / disk D: dochází / Docker Desktop se nerozjede | `pwsh scripts/docker-cleanup.ps1` (rollback tagy a piny `sha-*`, build cache > 7 d, dangling; `-WhatIf` jen ukáže) → když VHDX zůstane velký, `pwsh -File scripts/compact-docker-vhdx.ps1` jako správce při zavřeném trhu (12. 9. 2026: 70,9 → 24,9 GB). Nikdy `docker volume prune` ani reset Docker Desktopu — Postgres je uvnitř VHDX. Podrobně kap. 13.4. **Kompaktace VHDX automaticky (24. 9. 2026, rozvrh #1277):** jako správce `pwsh scripts/register-compact-vhdx-task.ps1` (znovu po každé změně rozvrhu) → elevovaná úloha „GEXLens compact-vhdx“ (po/st/pá 23:05 v pauze Globexu + sobota 10:00, #1277; navíc ji spouští `docker-cleanup.ps1` po úklidu image, když je VHDX > 40 GB); skript `compact-docker-vhdx.ps1 -IfNeeded` sám hlídá práh ≥ 10 GB k vrácení a zavřený trh, po kompaktaci ověří, že 5 kontejnerů gex-* naběhlo (log `%LOCALAPPDATA%\GEXLens\logs\compact-vhdx.log`, do #1638 `data/logs/`). Kompaktace nic nemaže — retence: 3 rollback image na jméno (`-KeepTags`, #1825), 14 dumpů PG (`backup-postgres.ps1 -Keep`). |
 | Díra ve snapshotech, ale bary v okně jsou | Podívej se na `source` barů v `derived/{sym}/bars/`: `ibkr_hist` = doplněno z IBKR historical při dalším startu → **engine v tu dobu neběžel** (vypnuté PC, zastavený kontejner), ne stall řetězu. Stall vypadá obráceně: bary `ibkr` tečou, snapshoty chybí. Do #1055 (8. 9. 2026) se backfill tvářil jako `ibkr` a 2,5 dne vypnutého PC vyvolalo falešný poplach (#1054). |
 | Změna portu TWS | Settings v aplikaci (platí do sekund i bez spojení, #992), **a zároveň** `.env` + `docker compose up -d engine` — hodnota v DB přebíjí `.env`, takže samotná změna `.env` skončí skokem zpět na starý port (engine to hlásí `WARNING: Nastavení připojení ze Settings UI (DB) přebíjí .env`). |
@@ -2262,7 +2285,7 @@ je uvnitř VHDX). Proto:
   je kontejner, i zastavený; do #1825 rollback tagy z registru nepoznal, do #1567 piny nemazal,
   na PC jich 9. 12. 2026 leželo ~10 GB; revize jsou dál v GHCR a návrat přes pin si je stáhne),
   build cache starší 7 dnů a osiřelé image; volumes se nedotýká. Běží po
-  každém úspěšném deployi (`deploy-engine-offhours.ps1` krok 5c) a týdně v
+  každém úspěšném deployi (`deploy-engine-offhours.ps1` krok 5d) a týdně v
   sobotu 08:00 (Task Scheduler „GEXLens docker úklid“,
   `scripts/register-docker-cleanup-task.ps1`, log `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log`).
   Při < 15 GB volných na disku s VHDX nebo VHDX > 40 GB pošle alert
@@ -2549,7 +2572,7 @@ zprovoznění serveru jsou v epice #1094 (bootstrap #1802). Co k tomu má repo d
 | Reautentizace | `AUTO_RESTART_TIME` „04:05 PM“ v pásmu America/Chicago (tvar přesně `hh:mm AM/PM`, jinak ho IBC odmítne) (`TZ` kontejneru a `TimeZone` v `jts.ini`, který při každém `up` srovná `ib-gateway-init`; denně bez hesla a bez pushe, vždy v pauze Globexu i v týdnech posunu času, #1976), plný login v neděli 22:30 Europe/Prague dělá služba Gateway (`TWS_COLD_RESTART` prázdné: časovač IBC žije v JVM a 6. 12. v zaseklé JVM neproběhl, #1985) | IB Key push potvrzuje vlastník na telefonu. IBC se sám znovu nepřihlašuje (`RELOGIN_AFTER_TWOFA_TIMEOUT=no`, `TWOFA_TIMEOUT_ACTION=exit`, `restart: "no"`), start Gateway řídí jen služba: každý start = jeden push, bez potvrzení další nejdřív za 15 min, po 3. pushi Gateway stojí a server jede přes tasty (ADR-0063 bod 11, Rozhodnuto 10. 12. v #1094, 2 A; „Služba Gateway“ níže). Přihlášení druhého username jinde (web, mobil) odhlásí běžící Gateway: „Re-login is required“, IBC se znovu přihlásí a přijde nový push |
 | Past host/port v DB | Settings UI → host `ib-gateway`, port `4003` | hodnota z DB přebíjí `.env` i compose (#446/#992); po obnově dumpu z PC tam zůstal domácí `4001`. Trvale řeší nastavení stroje mimo synchronizaci (ADR-0063 bod 3, #1847, #1848) |
 | Název projektu | `compose.yml` → `name: gex` | kontejnery `gex-*` a image `gex-engine` nezávisle na názvu adresáře (`/srv/gexlens`) — deploy skript a rollback tag s nimi počítají |
-| Deploy | `pwsh scripts/deploy-engine-offhours.ps1 -Server` | `-Server` přidá override; zóna Chicago se hledá jako `America/Chicago` i `Central Standard Time` |
+| Deploy | z PC `pwsh scripts/deploy-server.ps1 [-Tag sha-<7>]` (#1807); na serveru `pwsh scripts/deploy-engine-offhours.ps1 -Server` | `deploy-server.ps1` zkontroluje tag a pauzu Globexu **před** připojením (mimo pauzu bez `-Force` se server nezmění), pak přes `ssh` (`GEXLENS_SERVER_SSH`, negitované nastavení) `cd /srv/gexlens && git pull --ff-only && pwsh scripts/deploy-engine-offhours.ps1 -Server -Tag …`; kód návratu je kód skriptu na serveru. `-Server` přidá override; IB Gateway se nedotkne (služby s `--no-deps`). Mění-li PR jednotky, balíky nebo `bootstrap.sh`, nejdřív bootstrap (kap. 14, krok 3). Log enginu jde do `data/logs` (2775 `10001:10001` z bootstrapu, #1968); zóna Chicago se hledá jako `America/Chicago` i `Central Standard Time` |
 | Walk-forward | `scripts/systemd/gexlens-walkforward.{service,timer}` | náhrada Task Scheduleru; po–pá 23:30 Europe/Prague, `Persistent=true`; instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (`sudo systemctl enable --now gexlens-walkforward.timer`; `.venv` zakládá `bootstrap.sh`) |
 | Úklid Dockeru a hlídka místa | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` | `docker-cleanup.ps1` jako `gex` v sobotu 08:00 Europe/Prague; málo místa = alert `disk_low` do zvonku a jednotka `failed`; instaluje a zapíná `bootstrap.sh` (#1567); ruční běh nanečisto `sudo -u gex pwsh -File /srv/gexlens/scripts/docker-cleanup.ps1 -WhatIf`, stav `systemctl list-timers 'gexlens-*'` |
 | Gateway podle role a přepínače | `scripts/systemd/gexlens-gateway.{path,service,timer}`, `scripts/gateway-control.ps1` | viz „Služba Gateway“ níže (#1850, #1976) |
@@ -2814,7 +2837,8 @@ Kroky v konzoli a přihlášení dělá vlastník; hesla ani klíče nejdou do c
    Co skript nastaví, je v jeho hlavičce (Docker z oficiálního repa, Tailscale, firewall,
    zram, unattended-upgrades bez rebootu a bez Dockeru, PowerShell 7 a uv se sha256, uživatel
    `gex` ve skupinách `docker` a `gexlens` (gid 10001 = uživatel kontejnerů, #542), `/srv/gexlens`
-   s `data/local` a `data/reports` 2775 `10001:10001`, `data/local/instance.json` s rolí prohlížení,
+   s `data/local`, `data/reports` a `data/logs` 2775 `10001:10001` a `data/local/versions` 755,
+   `data/local/instance.json` s rolí prohlížení,
    jednotky systemd ze `scripts/systemd/` se zapnutým úklidem Dockeru, #1567).
    Po změně jednotek v repu (po `git pull`) se na server dostanou dalším během bootstrapu v pauze Globexu.
    Tajemství nezakládá: `.env` (600) a `secrets/` (700) zůstanou prázdné.
@@ -2918,7 +2942,8 @@ balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí k
 na stderr.
 
 **Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR #1969):
-vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj. Ostatní skripty
+vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj (jen čtení) a `deploy-server.ps1`
+(#1807, nasazení na server přes týž `GEXLENS_SERVER_SSH`, jen v pauze po dotazu vlastníka). Ostatní skripty
 v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
 compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
 a `data/` běží jen na PC. Hlavička skriptu to neopakuje.
