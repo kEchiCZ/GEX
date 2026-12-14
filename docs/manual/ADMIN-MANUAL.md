@@ -346,7 +346,7 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí do #1851 | `GET /instance` |
 | `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele: `update_pc` úloha GEXLens update-pc na PC (#2006, kap. 13.6), `ibkr_login` služba Gateway serveru (#1992, kap. 14); `GET /instance` |
 | `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“, u `unresponsive` „restart nepomohl“ odešlo), `liveness_at` (UTC, restart kvůli živosti, po kterém API ještě neodpovědělo; první odpověď ho vymaže, #1992), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
-| `idle.json` | stav nečinnosti (#1806); tvar určí ta fáze | služba hostitele | `GET /instance` (přeposílá beze změny) |
+| `idle.json` | stav nečinnosti (F9b #2011); tvar určí ta fáze | hlídač serveru (F9b) | `GET /instance` (přeposílá beze změny) |
 
 **Bez `instance.json` je role aktivní** a PC se chová přesně jako před #1847. Engine
 i news-engine čtou roli **na začátku každé minuty**.
@@ -2420,7 +2420,7 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 
 | Úloha | K čemu | Rozvrh (místní čas) | Role stroje (#1857) | Registrace | Log | Linux server (#1094) |
 |---|---|---|---|---|---|---|
-| GEXLens docker-watchdog | restart zastaveného Docker Desktopu, upozornění na výpadek (#1552, kap. 13.4) | každých 5 min | obě; v prohlížení jen Docker (restart, upozornění Noční údržba), bez kontroly spojení enginu s IBKR a bez „sběr dat stojí“ | `pwsh -File scripts/register-docker-watchdog-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-watchdog.log` (jen při výpadku) | jinak: Docker Engine je služba systemd a po pádu ho restartuje systemd; upozornění na výpadek Dockeru zvenku zatím chybí → #1094 |
+| GEXLens docker-watchdog | restart zastaveného Docker Desktopu, upozornění na výpadek (#1552, kap. 13.4) | každých 5 min | obě; v prohlížení jen Docker (restart, upozornění Noční údržba), bez kontroly spojení enginu s IBKR a bez „sběr dat stojí“ | `pwsh -File scripts/register-docker-watchdog-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-watchdog.log` (jen při výpadku) | `scripts/systemd/gexlens-watchdog.{service,timer}` se skriptem `scripts/server-watchdog.ps1` (#1806, kap. 14 „Hlídač serveru“): po 5 min Docker, kontejnery a stav enginu; spadlý Docker restartuje systemd, zaseknutý hlídač (`sudo` jen na `systemctl restart docker`); instaluje a zapíná `bootstrap.sh`. Server celý dole hlídá alarm Oracle |
 | GEXLens update-offhours | WSL a Docker Desktop aktualizovat jen v pauze Globexu, před aktualizací Docker Desktopu záloha PG (#1552, kap. 13.4) | denně 23:10 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-update-offhours-task.ps1` (cíl zálohy PG `-BackupTarget`) | `%LOCALAPPDATA%\GEXLens\logs\update-offhours.log` | ne (WSL ani Docker Desktop tam nejsou); automatické aktualizace systému nastavit tak, aby Docker nerestartovaly mimo pauzu |
 | GEXLens compact-vhdx | kompaktace VHDX Docker Desktopu nad prahem (VHDX ≥ 40 GB a ≥ 10 GB k vrácení; #1127, #1277, kap. 13.4) | po, st, pá 23:05 a so 10:00 | obě, role se nečte | **jako správce** `pwsh -File scripts/register-compact-vhdx-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\compact-vhdx.log` | ne (VHDX má jen Docker Desktop) |
 | GEXLens docker úklid | rollback tagy a piny `sha-*` (3 image na jméno, image kontejneru nikdy, #1825, #1567), build cache starší 7 dnů, osiřelé image; alert `disk_low` do zvonku (#1127, kap. 13.4) | so 08:00 | obě, role se nečte | `pwsh -File scripts/register-docker-cleanup-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\docker-cleanup.log` | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` (so 08:00 Europe/Prague, týž skript, hlídka místa přes `df`, log `journalctl -u gexlens-docker-cleanup`); instaluje a zapíná `bootstrap.sh` (#1567) |
@@ -2597,7 +2597,8 @@ zprovoznění serveru jsou v epice #1094 (bootstrap #1802). Co k tomu má repo d
 | Walk-forward | `scripts/systemd/gexlens-walkforward.{service,timer}` | náhrada Task Scheduleru; po–pá 23:30 Europe/Prague, `Persistent=true`; instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (`sudo systemctl enable --now gexlens-walkforward.timer`; `.venv` zakládá `bootstrap.sh`) |
 | Úklid Dockeru a hlídka místa | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` | `docker-cleanup.ps1` jako `gex` v sobotu 08:00 Europe/Prague; málo místa = alert `disk_low` do zvonku a jednotka `failed`; instaluje a zapíná `bootstrap.sh` (#1567); ruční běh nanečisto `sudo -u gex pwsh -File /srv/gexlens/scripts/docker-cleanup.ps1 -WhatIf`, stav `systemctl list-timers 'gexlens-*'` |
 | Gateway podle role a přepínače | `scripts/systemd/gexlens-gateway.{path,service,timer}`, `scripts/gateway-control.ps1` | viz „Služba Gateway“ níže (#1850, #1976) |
-| Ostatní úlohy hostitele | kap. 13.6 | co z Task Scheduleru PC na serveru odpadá a co chybí (upozornění na výpadek Dockeru, záloha PG #1566) |
+| Hlídač serveru | `scripts/systemd/gexlens-watchdog.{service,timer}`, `scripts/server-watchdog.ps1` | viz „Hlídač serveru“ níže (#1806); celý server dole hlídá alarm Oracle |
+| Ostatní úlohy hostitele | kap. 13.6 | co z Task Scheduleru PC na serveru odpadá a co chybí (záloha PG #1566) |
 | Přístup k UI | `tailscale serve --bg --https=443 http://127.0.0.1:8080` (nastaví `bootstrap.sh`; na PC `scripts/tailscale-serve-pc.ps1`, viz „PC v tailnetu“ níže) | `GEXLENS_BIND_ADDR` zůstává loopback, `GEXLENS_ALLOWED_ORIGINS=https://<host>.<tailnet>.ts.net` (bootstrap ho doplní do `.env`); na veřejném rozhraní nic dovnitř, SSH přes Tailscale |
 | Docker × firewall | řetězec `DOCKER-USER` zahazuje vše z veřejného rozhraní do kontejnerů; Oracle v `/etc/iptables/rules.v4`, jinde v `/etc/ufw/after.rules` (`bootstrap.sh`) | druhá pojistka vedle loopback bindu; kontrola vždy `nmap` zvenčí |
 | Swap | `zram-tools`, `ALGO=zstd`, `PERCENT=25` (`bootstrap.sh`) | naměřeno 5,3 GB (kap. 13.2 + `docker stats` 9. 9. 2026): Oracle A1 12 GB (~44 %), plán B 8 GB; zram kryje špičky RTH, práh pro větší plán je 85 % (brána F6, ADR-0063 bod 11) |
@@ -2703,6 +2704,66 @@ a po každém odhlášení posílala žádost o IB Key.
   journalu i bloky skriptu, #1987), `systemctl list-timers 'gexlens-*'`,
   `python scripts/prod.py --target server api instance` (`gateway_state`), nanečisto
   `sudo -u gex pwsh -NoProfile -File /srv/gexlens/scripts/gateway-control.ps1 -WhatIf` (nic nemění, ani Telegram).
+
+#### Hlídač serveru (#1806; Rozhodnuto 14. 12. v #1094: 1 A, 2 A, 3 B, 4 A)
+
+Protějšek hlídače Dockeru z PC (kap. 13.4 a 13.6). `gexlens-watchdog.timer` spouští každých 5 min
+(`*:2/5:30`, mimo krok služby Gateway) `gexlens-watchdog.service`, která jako `gex` volá
+`scripts/server-watchdog.ps1`. Pravidla jsou čisté funkce v `scripts/lib/DockerHost.ps1`
+(`Resolve-ServerDockerAction`, `Get-ServerProblems`, `Resolve-ServerIncident`, testy
+`engine/tests/test_server_watchdog_lib.py`).
+- **Docker:** `docker info` do 20 s a API `GET :8010/status` do 10 s. Docker Engine je služba systemd
+  s `Restart=always`, spadlý daemon tedy restartuje systemd sám. Zaseknutý daemon (neodpovídá CLI ani API
+  2 průchody za sebou, #1565) restartuje hlídač `sudo -n systemctl restart docker`, nejvýš jednou za 30 min.
+  Pravidlo sudo `/etc/sudoers.d/gexlens-watchdog` povoluje `gex` jen tento příkaz a zakládá ho `bootstrap.sh`
+  po kontrole `visudo -c`. Kontejnery s `restart: unless-stopped` naběhnou samy. IB Gateway má `restart: "no"`,
+  takže ji do 5 min spustí služba Gateway a **přijde push IB Key** (výjimka pravidla Gateway, 2 A). Sám hlídač
+  na `gex-ib-gateway-1` ani na postgres nesahá. CLI bez odpovědi při živém API je jen řádek v logu (#1565).
+- **Kontejnery:** `postgres`, `api`, `engine`, `news-engine` a `frontend` musí běžet. Stav `restarting`
+  (smyčka restartů), `exited` nebo chybějící kontejner je výpadek. `ib-gateway` se počítá, jen když ho služba
+  Gateway drží v běhu (`gateway_state.json` `state: running`). Prohlížení, vypnuté IBKR a čekání na přihlášení
+  ji zastavují úmyslně (#1850). `ops` běží jen jako úloha (`docker compose run`) a hlídaný není. API, které
+  neodpovídá při běžícím kontejneru `api`, je také výpadek (#1779). Pád s restartem pozná hlídač podle
+  nárůstu `RestartCount` od minulého průchodu. Stav `restarting` smyčku skoro nikdy neukáže, protože
+  Docker po ≥ 10 s běhu prodlevu restartu nuluje. Upozornění přijde po pádech ve dvou pětiminutových
+  oknech za sebou; nový kontejner po nasazení má počet 0 a výpadkem není.
+- **Stav enginu:** jen na aktivním stroji a při otevřeném trhu. Výpadek je, když engine běží, ale stav
+  do API neposlal přes 3 min (`updated_at` v `/status`, engine ho posílá každou minutu).
+- **Upozornění:** téma Noční údržba (`Send-OpsAlert`), text začíná „Server:“. Odejde jedno na incident,
+  až po 2 průchodech za sebou, tj. do 10 min, a jen při otevřeném trhu (`Test-MarketClosed`). Při zavřeném
+  trhu jen řádek v logu a problém, který trvá přes otevření, se ohlásí po otevření. Kdo dostal upozornění
+  na výpadek, dostane i jeho konec, i při zavřeném trhu. Zpráva o konci není upozornění na chybějící data
+  a výpadek ohlášený před zavírkou by jinak zůstal bez konce celý víkend. **Telegram ze serveru jde až s tokenem v `.env` (migrace F12 #1809,
+  Rozhodnuto 14. 12. 1 A).** API serveru nemá bránu role a s tokenem by zdvojilo obchodní upozornění PC.
+  Do té doby je v logu „Telegram není nastavený — upozornění jen v logu“ a jednotka skončí `failed`
+  (exit 1 = potvrzený výpadek).
+- **Role:** čte ji `python -m gexlens_engine.instance gateway` z `.venv` repa. V prohlížení se stav enginu
+  nekontroluje a text dostane „Server je v prohlížení“. Roli, kterou nejde přečíst, hlídač hlídá jako aktivní
+  a chybu uvede v textu.
+- **Stav incidentu:** `/var/lib/gexlens-watchdog/state.json` (`StateDirectory`, vlastník `gex`; incident,
+  počet průchodů bez Dockeru a čas posledního restartu).
+- **Kontrola:** `journalctl -u gexlens-watchdog | grep -vE "ScriptBlock_Compile_Detail|Command_Health"`
+  (pwsh píše do journalu i bloky skriptu, #1987), `systemctl list-timers 'gexlens-*'`
+  a nanečisto `sudo -u gex pwsh -NoProfile -File /srv/gexlens/scripts/server-watchdog.ps1 -DryRun`
+  (nic nerestartuje, neposílá ani neukládá).
+- **Záměrné zastavení Dockeru** (ruční aktualizace v pauze, údržba): nejdřív
+  `sudo systemctl stop gexlens-watchdog.timer`, po návratu `sudo systemctl start gexlens-watchdog.timer`.
+  Jinak hlídač po 10 min Docker restartuje. Nasazení (`deploy-server.ps1`) hlídač nevypíná, protože
+  krátký restart kontejnerů dvě kola po sobě nepřetrvá.
+- **Server celý dole** (Oracle instanci zastavil, výpadek VM nebo sítě): hlídač na serveru nic nepošle.
+  Zvenku proto hlídá **alarm Oracle bez cizí služby** (Rozhodnuto 14. 12. 3 B; vlastník v konzoli Oracle,
+  jednou, v kódu nic):
+  1. Notifications → Topics → Create topic (např. `gexlens-server`) → Create subscription: protokol Email,
+     adresa vlastníka; potvrzovací e-mail odkliknout.
+  2. Monitoring → Alarm Definitions → Create alarm: metrika `CpuUtilization` (agent Oracle Cloud Agent na
+     serveru běží), dimenze `resourceId` = OCID instance, operátor **absent**. V Advanced Mode dotaz
+     `CpuUtilization[1m]{resourceId = "<OCID>"}.groupBy(resourceId).absent(5m)`, Trigger delay 10 min,
+     cíl = téma z kroku 1. Výchozí doba nepřítomnosti je 2 h, proto `absent(5m)`.
+  3. Events → Rules → Create rule: služba Compute, typy událostí akce instance (Instance – Action Begin
+     a End: zastavení, start, reset), akce Notifications → totéž téma.
+  4. Doručení e-mailu ověří Notifications → téma → Publish Message (zkušební zpráva); stav alarmu ukazuje
+     Alarm Definitions. Vypnutí VM kvůli zkoušce jen s výslovným svolením vlastníka.
+  Na nečinnost Always Free (prohlížení ≥ 5 dní a paměť < 20 %) upozorní hlídač až s F9b #2011.
 
 #### PC v tailnetu (#1850)
 

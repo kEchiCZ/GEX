@@ -34,8 +34,9 @@
 #     #1850; log enginu při nasazení, #1968), data/local/versions 755 (revize služeb, #1807);
 #   - .venv repa pro úlohy hostitele (`uv sync`, bez dev závislostí, #1850);
 #   - jednotky systemd ze scripts/systemd/ do /etc/systemd/system (#1567): zapne úklid Dockeru
-#     (sobota 08:00) a službu Gateway podle role a přepínače IBKR (#1850); walk-forward zapíná
-#     až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A).
+#     (sobota 08:00), službu Gateway podle role a přepínače IBKR (#1850) a hlídač serveru po 5 min
+#     (#1806); walk-forward zapíná až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A);
+#   - pravidlo sudo pro hlídač serveru: gex smí jen `systemctl restart docker` (#1806, 2 A).
 # Co nedělá: tajemství, `tailscale up` (přihlášení vlastníka), stack a IB Gateway (F6 #1803).
 #
 # Proměnné prostředí:
@@ -60,9 +61,11 @@ readonly DOCKER_PKGS=(docker-ce docker-ce-cli docker-ce-rootless-extras docker-b
 readonly STATE_DIR=/etc/gexlens
 readonly CLOSED_MARKER=$STATE_DIR/public-ssh-closed
 readonly PWSH_VERSION=7.6.9 UV_VERSION=0.11.26
-# Jednotky zapnuté bootstrapem: úklid Dockeru (#1567), služba Gateway (#1850, Rozhodnuto 10. 12. v #1094, 4 A)
-# a její časovač každých 5 min (#1976, Rozhodnuto 12. 12. v #1094, 2 A)
-readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer gexlens-gateway.path gexlens-gateway.timer)
+# Jednotky zapnuté bootstrapem: úklid Dockeru (#1567), služba Gateway (#1850, Rozhodnuto 10. 12. v #1094, 4 A),
+# její časovač každých 5 min (#1976, Rozhodnuto 12. 12. v #1094, 2 A) a hlídač serveru (#1806)
+readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer gexlens-gateway.path gexlens-gateway.timer gexlens-watchdog.timer)
+# Pravidlo sudo hlídače serveru (#1806, Rozhodnuto 14. 12. v #1094, 2 A): jen restart zaseknutého Dockeru
+readonly WATCHDOG_SUDOERS=/etc/sudoers.d/gexlens-watchdog
 
 CHANGES=0
 TODO=()
@@ -605,6 +608,23 @@ stage_units() {
   done
 }
 
+# Hlídač serveru (#1806, Rozhodnuto 14. 12. v #1094, 2 A) restartuje zaseknutý Docker jako gex přes
+# `sudo -n systemctl restart docker`; jiný příkaz pravidlo nepovoluje. Obsah se před zápisem ověří
+# `visudo -c`: vadný soubor v /etc/sudoers.d by vyřadil sudo celého stroje.
+stage_watchdog_sudo() {
+  local content tmp
+  content='# GEXLens bootstrap (#1806): hlídač serveru (gexlens-watchdog) smí jen restartovat zaseknutý Docker
+gex ALL=(root) NOPASSWD: /usr/bin/systemctl restart docker'
+  tmp=$(mktemp)
+  printf '%s\n' "$content" >"$tmp"
+  if ! visudo -cqf "$tmp"; then
+    rm -f "$tmp"
+    die "pravidlo sudo hlídače neprošlo visudo -c"
+  fi
+  rm -f "$tmp"
+  put_file "$WATCHDOG_SUDOERS" 440 root:root <<<"$content" || true
+}
+
 # Po ověřeném Tailscale SSH z PC: dočasný klíč PC pryč a veřejné 22 zavřít (Rozhodnuto 19. 11., #1802).
 close_public_ssh() {
   ts_refresh
@@ -686,6 +706,7 @@ main() {
   stage_repo
   stage_venv
   stage_units
+  stage_watchdog_sudo
   ((close_requested)) && close_public_ssh
   ((CLOSE_PUBLIC_SSH)) || todo "po ověření Tailscale SSH z PC: bootstrap --close-public-ssh (před vložením tajemství)"
   log "Hotovo: změn $CHANGES"

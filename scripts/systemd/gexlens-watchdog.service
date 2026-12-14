@@ -1,0 +1,23 @@
+# Hlídač serveru (#1806, Rozhodnuto 14. 12. v #1094: 1 A, 2 A, 3 B, 4 A): Docker, kontejnery
+# stacku a stav enginu v API, upozornění téma Noční údržba jen při otevřeném trhu
+# (scripts/server-watchdog.ps1). Spouští ho gexlens-watchdog.timer každých 5 min; instaluje
+# a zapíná scripts/server/bootstrap.sh (UNITS_ENABLE).
+# Bez závislosti Requires= na docker.service schválně: hlídač musí běžet, i když Docker stojí
+# nebo selhal.
+# Běží jako gex (skupina docker); zaseknutý Docker restartuje přes `sudo -n systemctl restart
+# docker`, jediný příkaz, který mu povoluje /etc/sudoers.d/gexlens-watchdog z bootstrapu.
+# Stav incidentu v /var/lib/gexlens-watchdog (StateDirectory, vlastník gex).
+# Log: journalctl -u gexlens-watchdog (exit 1 = potvrzený výpadek)
+[Unit]
+Description=GEXLens: hlídač serveru — Docker, kontejnery, stav enginu (#1806)
+After=docker.service
+
+[Service]
+Type=oneshot
+User=gex
+WorkingDirectory=/srv/gexlens
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+StateDirectory=gexlens-watchdog
+ExecStart=/usr/bin/pwsh -NoProfile -File /srv/gexlens/scripts/server-watchdog.ps1
+# Restart Dockeru (až 5 min), čekání na daemon (až 5 min) a kontejnery
+TimeoutStartSec=15min

@@ -263,7 +263,7 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
 ### 11. Provoz (Rozhodnuto 19. 11., krok 2 v #1094)
 - **Nečinnost Always Free: hlídat a připomenout.** F6 změří paměť serveru v prohlížení. Pod
   20 % → po 5 dnech aktivního PC Telegram a v bloku Stroj „server bude za 2 dny nečinný“
-  (#1806, #1852). Zastavenou instanci vlastník spustí z konzole, nouzově nový server (bod 10).
+  (F9b #2011, #1852; dohled serveru F9 #1806 bez nečinnosti, Rozhodnuto 14. 12. 4 A). Zastavenou instanci vlastník spustí z konzole, nouzově nový server (bod 10).
 
   | Varianta | + | − |
   |---|---|---|
@@ -395,7 +395,7 @@ přihlášený na lokálním PC, na serveru ho přihlašovat nechci“.
 zálohuje server do svého repa a PC kopíruje jeho snapshoty na T7 (#1805).
 
 **Nečinnost (bod 11):** server je do migrace aktivní jako test a po ní aktivní. V prohlížení
-bývá jen v nouzi, jen tehdy hrozí nečinnost. Hlídka #1806 platí beze změny.
+bývá jen v nouzi, jen tehdy hrozí nečinnost. Hlídka nečinnosti (F9b #2011, oddělená od #1806 14. 12.) platí beze změny.
 
 **Dopad na fáze #1094:**
 

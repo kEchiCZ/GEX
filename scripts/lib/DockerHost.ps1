@@ -858,11 +858,15 @@ function Get-DockerDesktopStatus {
     try { [string](($result.Out | ConvertFrom-Json).Status) } catch { 'unknown' }
 }
 
-# Stav enginu z API produkce (/status): online + spojení s IBKR; $null = API neodpovídá
+# Stav enginu z API produkce (/status): online + spojení s IBKR; $null = API neodpovídá.
+# UpdatedAt = čas posledního stavu od enginu (unix s, `StatusStore`), $null = API od startu žádný nemá.
 function Get-EngineStatus([string]$ApiBase = 'http://127.0.0.1:8010') {
     try {
         $s = Invoke-RestMethod -Uri "$ApiBase/status" -TimeoutSec 10 -Verbose:$false -Debug:$false
-        [pscustomobject]@{ Engine = [string]$s.engine; Connection = [string]$s.connection; LastTick = [string]$s.last_tick_ts }
+        [pscustomobject]@{
+            Engine = [string]$s.engine; Connection = [string]$s.connection; LastTick = [string]$s.last_tick_ts
+            UpdatedAt = $(if ($null -ne $s.updated_at) { [double]$s.updated_at } else { $null })
+        }
     } catch { $null }
 }
 function Wait-EngineConnected([int]$Minutes, [string]$ApiBase = 'http://127.0.0.1:8010') {
@@ -941,6 +945,189 @@ function Resolve-HostDiskAction([double]$FreeBytes, [double]$MinBytes, [bool]$Al
     if ($FreeBytes -ge $MinBytes) { return 'ok' }
     if ($Alerted -or $MarketClosed) { return 'wait' }
     'alert'
+}
+
+# ── Hlídač serveru (#1806; Rozhodnuto 14. 12. v #1094: 1 A, 2 A, 3 B, 4 A) ─────────────────
+# Čisté funkce pro scripts/server-watchdog.ps1. Docker je na Linux serveru služba systemd
+# s Restart=always: spadlý daemon restartuje systemd, hlídač řeší zaseknutý daemon, kontejnery
+# a stav enginu v API.
+
+# Restart Dockeru na serveru (2 A) — čistá funkce kvůli testům. $InfoOk = `docker info` do 20 s,
+# $ApiOk = `GET :8010/status` do 10 s, $Streak = kolik průchodů za sebou (včetně tohoto) neodpovídá
+# ani jedno, $LastRestart = poslední restart hlídačem (UTC; $null = žádný).
+#   ok        Docker odpovídá (API bez odpovědi při odpovídajícím Dockeru hlásí Get-ServerProblems)
+#   cli-slow  CLI neodpovídá, API ano → jen log (#1565, #1834: Docker běží, CLI zdržuje paměť)
+#   wait      daemon ani API, zatím méně než $Needed průchodů za sebou (#1565)
+#   restart   `sudo -n systemctl restart docker`
+#   held      restart hlídačem byl před méně než $MinRestartMinutes → jen upozornění incidentu
+function Resolve-ServerDockerAction {
+    param(
+        [bool]$InfoOk,
+        [bool]$ApiOk,
+        [int]$Streak,
+        $LastRestart,
+        [Parameter(Mandatory)][DateTime]$UtcNow,
+        [int]$Needed = 2,
+        [double]$MinRestartMinutes = 30
+    )
+    if ($ApiOk) { return $(if ($InfoOk) { 'ok' } else { 'cli-slow' }) }
+    if ($InfoOk) { return 'ok' }
+    if ($Streak -lt $Needed) { return 'wait' }
+    $last = ConvertTo-UtcDateTime $LastRestart
+    if ($last -and ((ConvertTo-UtcDateTime $UtcNow) - $last).TotalMinutes -lt $MinRestartMinutes) { return 'held' }
+    'restart'
+}
+
+# Stav a počet restartů kontejnerů z `docker inspect --format '<služba> {{.State.Status}} {{.RestartCount}}'` →
+# States (služba → stav: running, restarting, exited, created, paused, dead) a Restarts (služba →
+# RestartCount). Čistá funkce kvůli testům.
+function ConvertFrom-ServiceStates([AllowEmptyString()][AllowNull()][string]$Text) {
+    $states = @{}
+    $restarts = @{}
+    foreach ($line in "$Text" -split "`r?`n") {
+        $parts = $line.Trim() -split '\s+'
+        if ($parts.Count -ne 3 -or -not $parts[0]) { continue }
+        $states[$parts[0]] = $parts[1]
+        $count = 0
+        if ([int]::TryParse($parts[2], [ref]$count)) { $restarts[$parts[0]] = $count }
+    }
+    [pscustomobject]@{ States = $states; Restarts = $restarts }
+}
+
+# Drží služba Gateway IB Gateway v běhu? `saved` z `python -m gexlens_engine.instance gateway`
+# (gateway_state.json, #1850); $null = nic uloženého nebo soubor nejde přečíst. Čistá funkce.
+function Test-GatewayHeld($Saved) { [bool]($Saved -and "$($Saved.state)" -eq 'running') }
+
+# Problémy serveru v jednom průchodu hlídače (#1806) — čistá funkce kvůli testům; texty jdou do
+# upozornění po jednom na výstup (volající je sbírá `@(…)`), nic = vše v pořádku.
+#   $InfoOk, $ApiOk     jako u Resolve-ServerDockerAction
+#   $Containers         služba → stav (States z ConvertFrom-ServiceStates); $null = `docker ps`
+#                       neodpověděl
+#   $Restarts           služba → RestartCount teď; $PreviousRestarts totéž z minulého průchodu.
+#                       Nárůst = Docker kontejner od minulého průchodu restartoval (pád). Smyčku
+#                       restartů stav `restarting` skoro nikdy neukáže: Docker vynuluje prodlevu
+#                       restartu, když kontejner běžel ≥ 10 s. Nový kontejner (nasazení) má počet
+#                       0, pokles proto nevadí. Upozornění až po 2 průchodech za sebou = pád
+#                       v dvou pětiminutových oknech po sobě (Resolve-ServerIncident)
+#   $GatewayExpected    IB Gateway má běžet: Test-GatewayHeld; prohlížení, vypnuté IBKR a čekání na
+#                       přihlášení ji zastavují úmyslně (#1850). `ops` běží jen jako úloha (`docker
+#                       compose run`, profil ops), `ib-gateway-init` jen před startem Gateway
+#   $EngineAgeMinutes   stáří posledního stavu enginu v API v minutách; $null = nekontroluje se
+#                       (prohlížení, zavřený trh), +∞ = API od startu stav enginu nemá
+function Get-ServerProblems {
+    param(
+        [bool]$InfoOk,
+        [bool]$ApiOk,
+        [AllowNull()][hashtable]$Containers,
+        [AllowNull()][hashtable]$Restarts,
+        [AllowNull()][hashtable]$PreviousRestarts,
+        [bool]$GatewayExpected,
+        $EngineAgeMinutes = $null,
+        [double]$StaleMinutes = 3
+    )
+    if (-not $InfoOk) {
+        if ($ApiOk) { return }  # cli-slow: Docker běží, stav kontejnerů teď zjistit nejde
+        return 'Docker neodpovídá (docker info ani API :8010)'
+    }
+    if ($null -eq $Containers) { return 'Docker: docker ps neodpovídá (engine Dockeru stojí?)' }
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $expected = @('postgres', 'api', 'engine', 'news-engine', 'frontend') + @(if ($GatewayExpected) { 'ib-gateway' })
+    foreach ($service in $expected) {
+        $state = if ($Containers.ContainsKey($service)) { "$($Containers[$service])" } else { '' }
+        if ($state -eq 'running') {
+            if ($Restarts -and $PreviousRestarts -and $Restarts.ContainsKey($service) -and $PreviousRestarts.ContainsKey($service)) {
+                $delta = [int]$Restarts[$service] - [int]$PreviousRestarts[$service]
+                if ($delta -gt 0) { $problems.Add("kontejner $service od minulé kontroly $($delta)× restartoval (pád)") }
+            }
+            continue
+        }
+        $problems.Add($(if ($state) { "kontejner $($service): $state" } else { "kontejner $service chybí" }))
+    }
+    if (-not $ApiOk -and $Containers['api'] -eq 'running') {
+        $problems.Add('API :8010 neodpovídá, kontejner api přitom běží')
+    }
+    if ($ApiOk -and $null -ne $EngineAgeMinutes -and $Containers['engine'] -eq 'running' -and [double]$EngineAgeMinutes -gt $StaleMinutes) {
+        $problems.Add($(if ([double]::IsInfinity([double]$EngineAgeMinutes)) { 'engine běží, ale API od něj stav nemá' }
+                else { "engine běží, ale stav do API neposlal $([math]::Round([double]$EngineAgeMinutes)) min" }))
+    }
+    $problems.ToArray()
+}
+
+# Krok incidentu hlídače serveru (#1806) — čistá funkce kvůli testům. Incident začíná prvním
+# průchodem s problémem a končí prvním průchodem bez něj. Upozornění jedno na incident, až po
+# $Needed průchodech za sebou (#1565) a jen při otevřeném trhu (AGENTS.md: zavřený trh = jen log);
+# problém, který trvá přes otevření trhu, se ohlásí po otevření. Konec dostane, kdo dostal
+# začátek, i při zavřeném trhu: není to upozornění na chybějící data a výpadek ohlášený před
+# zavírkou by jinak zůstal bez konce celý víkend. $Saved = uložený incident (since, streak,
+# alerted) nebo $null. Vrací Action, Notify (poslat upozornění) a Incident (nový stav; $null = žádný):
+#   ok        bez problému a bez incidentu
+#   start     první průchod s problémem (jen log)
+#   wait      ještě méně než $Needed průchodů za sebou
+#   closed    trh zavřený → jen log
+#   alert     upozornění na výpadek (Notify)
+#   ongoing   výpadek trvá, upozornění už odešlo
+#   resolved  konec incidentu; Notify, když odešlo upozornění na začátek
+function Resolve-ServerIncident {
+    param(
+        $Saved,
+        [AllowEmptyCollection()][string[]]$Problems = @(),
+        [bool]$MarketClosed,
+        [Parameter(Mandatory)][DateTime]$UtcNow,
+        [int]$Needed = 2
+    )
+    $active = @($Problems | Where-Object { $_ })
+    $alerted = [bool]($Saved -and $Saved.alerted)
+    if ($active.Count -eq 0) {
+        $action = if ($Saved) { 'resolved' } else { 'ok' }
+        return [pscustomobject]@{ Action = $action; Notify = $alerted; Incident = $null }
+    }
+    $since = if ($Saved -and $Saved.since) { ConvertTo-UtcDateTime $Saved.since } else { ConvertTo-UtcDateTime $UtcNow }
+    $streak = if ($Saved) { [int]$Saved.streak + 1 } else { 1 }
+    $action = if ($alerted) { 'ongoing' }
+    elseif ($streak -lt $Needed) { if ($Saved) { 'wait' } else { 'start' } }
+    elseif ($MarketClosed) { 'closed' }
+    else { 'alert' }
+    $incident = [pscustomobject]@{ since = $since; streak = $streak; alerted = ($alerted -or $action -eq 'alert'); problems = $active }
+    [pscustomobject]@{ Action = $action; Notify = ($action -eq 'alert'); Incident = $incident }
+}
+
+# Text upozornění hlídače serveru (#1806) — čistá funkce kvůli testům. Začíná „Server:“, aby šel
+# odlišit od hlídače PC (oba posílají téma Noční údržba). $RoleAction z Resolve-RoleAction.
+#   down       výpadek od $Since: $Problems
+#   up         konec výpadku od $Since
+#   restarted      hlídač restartoval Docker; $Summary = problémy po restartu ('' = vše běží)
+#   failed         Docker nenaběhl ani po restartu
+#   restart-error  restart se nepodařilo spustit (`sudo -n` selhal); $Summary = kód a chyba
+function Format-ServerWatchdogMessage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('down', 'up', 'restarted', 'failed', 'restart-error')][string]$Kind,
+        [Parameter(Mandatory)][ValidateSet('run', 'docker-only', 'run-alert')][string]$RoleAction,
+        [string]$Since,
+        [AllowEmptyCollection()][string[]]$Problems = @(),
+        [string]$Summary,
+        [bool]$GatewayExpected,
+        [string]$RoleError
+    )
+    $text = switch ($Kind) {
+        'down' { "Server: výpadek od $Since — $($Problems -join '; ')." }
+        'up' { "Server: výpadek od $Since skončil, kontejnery a API běží." }
+        'restarted' {
+            "Server: hlídač restartoval Docker, daemon ani API neodpovídaly od $Since. Po restartu: " +
+                $(if ($Summary) { $Summary } else { 'kontejnery a API běží' }) + '.' +
+                $(if ($GatewayExpected) { ' IB Gateway spustí služba Gateway do 5 min, přijde push IB Key.' } else { '' })
+        }
+        'failed' {
+            "Server: Docker nenaběhl ani po restartu hlídačem (výpadek od $Since). " +
+                'Další restart nejdřív za 30 min; zkontroluj server přes SSH.'
+        }
+        'restart-error' {
+            "Server: Docker ani API neodpovídají od $Since a restart Dockeru se nepodařilo spustit ($Summary). " +
+                'Zkontroluj server přes SSH a pravidlo sudo z bootstrap.sh; další pokus nejdřív za 30 min.'
+        }
+    }
+    if ($RoleAction -eq 'docker-only') { $text += ' Server je v prohlížení, sběr na něm neběží.' }
+    if ($RoleAction -eq 'run-alert') { $text += " Pozor: $RoleError — hlídám jako aktivní stroj." }
+    $text
 }
 
 # Tabulky, které po zásahu zmizely nebo jim ubylo víc než MaxDropShare řádků —
