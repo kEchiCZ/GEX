@@ -1,9 +1,11 @@
 # Služba Gateway serveru každých 5 min (#1976, Rozhodnuto 12. 12. v #1094, 2 A): krok stavového
-# automatu (scripts/gateway-control.ps1) hlídá kolo loginu (další push IB Key nejdřív 15 min po
-# předchozím, po 3. pushi „čeká na přihlášení“), nedělní login 22:30 Europe/Prague, start
-# Gateway po pádu Dockeru (kontejner má restart "no") a upozornění po otevření trhu.
-# Sekunda :30 drží běh mimo začátek minuty, kdy engine začíná cyklus. Běh trvá ~1,6 s
-# (měření 12. 12.); když služba ještě běží, systemd další spuštění vynechá.
+# automatu (scripts/gateway-control.ps1) hlídá kolo loginu (další push IB Key až po zavření
+# dialogu 2FA a nejdřív 15 min po předchozím, #1995; po 3. pushi „čeká na přihlášení“), nedělní
+# login 22:30 Europe/Prague, živost API Gateway (#1992), start Gateway po pádu Dockeru (kontejner
+# má restart "no") a upozornění po otevření trhu.
+# Sekunda :30 drží běh mimo začátek minuty, kdy engine začíná cyklus. Běh trvá ~1,6 s (měření
+# 12. 12.), sonda API přidá dvě volání Dockeru a když API neodpovídá, až 10 s; když služba ještě
+# běží, systemd další spuštění vynechá.
 # Instaluje a zapíná scripts/server/bootstrap.sh (UNITS_ENABLE).
 [Unit]
 Description=GEXLens: služba Gateway každých 5 min (#1976)

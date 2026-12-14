@@ -1145,6 +1145,14 @@ _STUCK = "API Gateway neodpovídá"
             _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
             _STUCK,
         ),
+        # krok z .path po 9 min: ještě ne (práh 9,5 min)
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=540),
+            {"probe": "timeout"},
+            _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
+            _STUCK,
+        ),
         # 3. krok po sobě (changed_at zapsán po sondě, 10 min − 11 s) a otevřený trh → restart
         (
             "running",
@@ -1178,6 +1186,21 @@ _STUCK = "API Gateway neodpovídá"
             _STUCK,
         ),
         ("running", _saved("active"), {}, _expect("none", "running", "active", 0, None), None),
+        # po chybě (bez počítadla) nebo bez uloženého stavu se měří taky
+        (
+            "running",
+            _saved("error"),
+            {"probe": "timeout"},
+            _expect("none", "running", "unresponsive", 0, None),
+            _STUCK,
+        ),
+        (
+            "running",
+            None,
+            {"probe": "closed"},
+            _expect("none", "running", "unresponsive", 0, None),
+            _STUCK,
+        ),
         # kontejner mezitím skončil: běžný start = push 1, ne restart kvůli živosti
         (
             "exited",
@@ -1198,7 +1221,7 @@ _STUCK = "API Gateway neodpovídá"
 )
 def test_gateway_zivost(
     container: str,
-    saved: dict[str, Any],
+    saved: dict[str, Any] | None,
     kwargs: dict[str, Any],
     expected: dict[str, Any],
     detail: str | None,
@@ -1513,7 +1536,11 @@ def test_sluzba_gateway_cte_parser_enginu_a_kolo_loginu() -> None:
     assert "Send-LoginRequestResult $request 'failed'" in script
     # živost: sonda jen u přihlášené Gateway, restart s Telegramem až po uložení stavu kola
     assert "Test-GatewayApi -HostName $address" in script
-    assert "\"$($saved.reason)\" -in 'active', 'unresponsive'" in script
+    assert "-not (Test-GatewayInRound $saved)" in script
+    assert "\"$(if ($saved) { $saved.reason })\" -ne 'awaiting_login'" in script
+    # start = čas po `up`: log nové JVM a požadavek během zastavení nespustí druhé kolo
+    up_loop = script.index("foreach ($verb in $commands)")
+    assert up_loop < script.index("{ $step.PushAt = [DateTime]::UtcNow }")
     assert pre_save < script.index("$step.Liveness -and $PSCmdlet.ShouldProcess('Telegram'")
 
 

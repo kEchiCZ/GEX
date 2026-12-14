@@ -89,8 +89,8 @@ function Get-GatewayContainer {
     "$("$($result.Out)" -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)".Trim()
 }
 
-# Log IBC od posledního startu ($null = Docker neodpověděl). Jen pro Test-IbcLoginCompleted:
-# titulky oken nesou číslo účtu, nic z logu se nevypisuje.
+# Log IBC od posledního startu ($null = Docker neodpověděl). Jen pro Test-IbcLoginCompleted
+# a Test-IbcTwoFactorClosed: titulky oken nesou číslo účtu, nic z logu se nevypisuje.
 function Get-GatewayLog($SinceUtc) {
     $result = Invoke-Docker ($compose + @('logs', '--no-log-prefix', '--since', (Format-Utc $SinceUtc), 'ib-gateway')) 60
     if ($result.ExitCode -ne 0) {
@@ -221,11 +221,12 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         $twoFactorClosed = Test-IbcTwoFactorClosed $log
     }
     $weekly = Test-WeeklyLoginDue -UtcNow $now -PushAt $(if ($saved) { $saved.push_at })
-    # Živost (#1992): jen přihlášená Gateway mimo kolo loginu; nové kolo sondu nepotřebuje
+    # Živost (#1992): běžící Gateway mimo kolo loginu a mimo „čeká na přihlášení“ (i po chybě
+    # nebo bez uloženého stavu, ať se měření neztratí); nové kolo sondu nepotřebuje
     $probe = ''
     $marketClosed = $false
-    if ($target.state -eq 'running' -and (Test-GatewayUp $container) -and $saved -and
-        "$($saved.reason)" -in 'active', 'unresponsive' -and -not ($manual -or $due -or $weekly)) {
+    if ($target.state -eq 'running' -and (Test-GatewayUp $container) -and -not (Test-GatewayInRound $saved) -and
+        "$(if ($saved) { $saved.reason })" -ne 'awaiting_login' -and -not ($manual -or $due -or $weekly)) {
         $address = Get-GatewayAddress
         if ($address) { $probe = Test-GatewayApi -HostName $address }
         if ($probe -and $probe -ne 'ok') { $marketClosed = Test-MarketClosed -UtcNow $now }
@@ -288,6 +289,10 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         if ((Test-GatewayUp $container) -ne ($step.State -eq 'running')) {
             Exit-GatewayError "po akci $($step.Action) je kontejner '$container', čeká se $($step.State)" $step
         }
+        # Start = čas po `up` (#1992): log od něj nese jen řádky nové JVM (zastavená stará JVM
+        # může zalogovat zavření svého dialogu 2FA, #1995) a požadavek, který přišel během
+        # zastavení a startu, toto kolo splní (jinak by další kolo poslalo druhý push)
+        if ($step.Action -in 'start', 'restart') { $step.PushAt = [DateTime]::UtcNow }
         Write-Step "Gateway $($step.State): kontejner $container"
     }
 

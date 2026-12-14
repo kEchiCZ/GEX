@@ -2575,7 +2575,8 @@ a po každém odhlášení posílala žádost o IB Key.
   a `requests/ibkr_login.json` (#1992; API je zapisuje přes přejmenování, `PathChanged=` to zachytí, adresář
   `requests/` zakládá API prvním požadavkem) a spustí `gexlens-gateway.service`
   (`scripts/gateway-control.ps1`); `gexlens-gateway.timer` ji spouští každých 5 min (`*:0/5:30`, mimo začátek
-  minuty enginu; běh ~1,6 s, Rozhodnuto 12. 12. v #1094, 2 A). Služba běží i po startu systému, takže **po
+  minuty enginu; běh ~1,6 s, se sondou živosti až o 10 s déle, když API neodpovídá; Rozhodnuto 12. 12.
+  v #1094, 2 A). Služba běží i po startu systému, takže **po
   rebootu a po restartu Dockeru se stav Gateway řídí souborem**: kontejner má `restart: "no"` a spustí ho jen
   služba (#1976). Změna role nebo přepínače během zásahu = další kolo (nejvýš 5).
 - **Kolo loginu a limit pushů (#1976, ADR-0063 bod 11):** IBC se sám znovu nepřihlašuje, takže každý start
@@ -2599,21 +2600,23 @@ a po každém odhlášení posílala žádost o IB Key.
   `POST /api/instance/requests` s `{"kind": "ibkr_login"}` a tokenem, zapíše `data/local/requests/ibkr_login.json`.
   Služba ho vyzvedne hned (`.path`, záchranou časovač) a začne nové kolo s plným loginem jako `-Login`, i u
   přihlášené Gateway a i během běžícího kola (push 1/3, předchozí push propadne; Rozhodnuto 14. 12., 4 A).
-  Požadavek splní jen kolo, které začalo po něm (`push_at` ≥ `requested_at`); stav kola se zapisuje před
-  startem Gateway, takže druhé kolo nezačne, ani když zápis průběhu selže. Průběh a výsledek zapisuje
+  Požadavek splní jen kolo, které začalo po něm (`push_at` = čas po `up` ≥ `requested_at`); stav kola se
+  zapisuje před startem Gateway, takže druhé kolo nezačne, ani když zápis průběhu selže. Opakovaný
+  požadavek během kola, které spustil požadavek, nové kolo nezačne: API vrátí ještě otevřený požadavek (#1848). Průběh a výsledek zapisuje
   služba přes `PUT /instance/requests/ibkr_login` (`requests/` patří kontejnerům a pro `gex` je jen ke čtení,
   #1850; token `GEXLENS_API_TOKEN` čte z `.env` a nevypisuje): `running` s `push IB Key n/3`, `done` po
   loginu, `failed` po 3 pushích bez potvrzení, při chybě služby a hned v roli prohlížení nebo s vypnutým
   přepínačem (Gateway se nespustí). Zápis jen při změně stavu nebo detailu.
 - **Živost (#1992, nález #1985; Rozhodnuto 14. 12. v #1094, 1 A a 2 C):** stav kontejneru `running` nestačí,
   od 1. 12. byla JVM zaseklá (160–190 % CPU, žádný řádek IBC, engine 1 234× za den `TimeoutError`) a jádro
-  spojení přijímá dál. U přihlášené Gateway (`active` nebo `unresponsive`, kontejner běží, žádné kolo) služba
+  spojení přijímá dál. U běžící Gateway mimo kolo loginu a mimo „čeká na přihlášení“ služba
   v každém kroku pošle z hostitele na IP kontejneru `:4003` úvod připojení přes TWS API (`API\0` a rozsah
   verzí jako ib_async, `Test-GatewayApi`) a čeká nejvýš 10 s na verzi serveru; bez clientId a přihlašovacích
   údajů, IBC nic nezaloguje (pokus 13. 12.: verze 178 za 8 ms). Výsledek je v řádku journalu (`API: ok`,
   `timeout`, `refused`, `closed`, `error`). Bez odpovědi stav `unresponsive` (od kdy = `changed_at`, soubor
   se beze změny nepřepisuje), odpověď ho vrátí na `active`. Po 10 min bez odpovědi (3. krok časovače po
-  sobě) při otevřeném trhu restart = push 1/3 (kolo loginu s limitem, token denního restartu se smí použít)
+  sobě; práh 9,5 min kryje zpoždění zápisu, krok z `.path` mezi kroky časovače tak restartuje nejdřív
+  v 9,5. minutě) při otevřeném trhu restart = push 1/3 (kolo loginu s limitem, token denního restartu se smí použít)
   a Telegram; při zavřeném trhu jen stav a řádek v logu, restart v prvním kroku po otevření. Sonda, která
   neproběhla (Docker nedal IP), stav nemění. Denní restart 16:05 CT (engine odpojený ~22 s) práh přečká.
 - **Nedělní login:** v neděli 22:30–23:00 Europe/Prague restartuje přihlášenou Gateway jednou (poslední start

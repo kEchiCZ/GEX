@@ -353,7 +353,8 @@ function Test-GatewayInRound($Saved) {
 # změny nepřepisuje, detail je proto stálý). Odpověď API ji vrátí na `active`. Restart = push 1/3
 # až po $UnresponsiveMinutes a jen při otevřeném trhu; při zavřeném trhu stav zůstává a restart
 # přijde v prvním kroku po otevření. Práh: 10 min = 3. krok časovače po sobě; `changed_at`
-# prvního selhání zapisuje Python o sekundy později než čas kroku, proto 9.
+# prvního selhání zapisuje Python o sekundy později než čas kroku a sonda trvá do 10 s, proto
+# 9,5 (krok z .path mezi kroky časovače tak restartuje nejdřív v 9,5. minutě).
 # Přihlášená běžící Gateway se jinak restartuje jen nedělním loginem, ručně nebo požadavkem:
 # zápis role nebo nastavení (.path) push nepošle.
 function Resolve-GatewayStep {
@@ -372,7 +373,7 @@ function Resolve-GatewayStep {
         [int]$MaxPushes = 3,
         [int]$PushWaitMinutes = 15,
         [int]$PushMaxWaitMinutes = 25,
-        [int]$UnresponsiveMinutes = 9
+        [double]$UnresponsiveMinutes = 9.5
     )
     $now = ConvertTo-UtcDateTime $UtcNow
     $up = Test-GatewayUp $Container

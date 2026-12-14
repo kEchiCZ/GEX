@@ -288,6 +288,15 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
   v zaseklé JVM neproběhl (#1985). Telegram „čeká na přihlášení“ odejde jednou a jen při
   otevřeném trhu. Tlačítko „Přihlásit IBKR na serveru“ je F18b-2 #1992 a F21 #1853.
   ADMIN-MANUAL kap. 14 „Služba Gateway“.
+  **Dodatek 14. 12. 2026 (F18b-2 #1992)** podle rozhodnutí vlastníka 14. 12. v #1094.
+  (1 A) Zaseklou Gateway služba pozná úvodem připojení přes TWS API z hostitele, protože stav
+  kontejneru `running` nestačí: od 1. 12. byla JVM zaseklá a jádro spojení přijímalo dál (#1985).
+  (2 C) Po 10 min bez odpovědi restart jen při otevřeném trhu; při zavřeném trhu jen stav
+  `unresponsive` a restart po otevření. (3 A) Další push i zastavení po 3. pushi až po zavření
+  dialogu 2FA a nejdřív 15 min po předchozím, pojistka 25 min: dialog visel až 17,1 min (#1995),
+  takže samotných 15 min z dodatku 12. 12. předchozí push nezaručeně nechá vypršet. (4 A) Požadavek
+  přihlášení z UI začne vždy nové kolo s pushem 1/3. Heslo a účet IBKR dostává jen image
+  `gnzsnz/ib-gateway`; forky image se nepoužívají.
 
   | Varianta | + | − |
   |---|---|---|
