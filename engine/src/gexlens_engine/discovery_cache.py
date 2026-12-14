@@ -18,6 +18,11 @@ i pár dní starý záznam obsahuje dnešní 0DTE; strikes se od discovery
 mohou lišit — pásmo se roztahuje za běhu (ADR-0002) a chybějící vzdálené
 striky doplní další úspěšné discovery. Bez jediného úspěšného discovery
 v historii (čistá instalace) fallback není.
+
+Když cache nejde použít (roll date front kontraktu, záznam starší než
+`MAX_AGE_DAYS`), sestaví se definice z tastytrade (`tasty_discovery`, #1986,
+ADR-0025 dodatek 14. 12. 2026): podklad podle téhož roll pravidla a řetěz
+jeho opcí. Podklad z tasty nemá IBKR `conId` — kvalifikuje se až po návratu IBKR.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from pathlib import Path
 from gexlens_engine.compute.expiry_calendar import front_contract_eligible
 from gexlens_engine.ibkr.discovery import ExpiryInfo
 from gexlens_engine.instruments import expiry_expired
+from gexlens_engine.tasty.symbols import TastyDefinitions
 from gexlens_engine.ticker import pinned_contract
 
 logger = logging.getLogger(__name__)
@@ -38,6 +44,9 @@ logger = logging.getLogger(__name__)
 #: Starší záznam se nepoužije: striky i tradingClass mohly za tu dobu odjet
 MAX_AGE_DAYS = 14
 CACHE_FILENAME = "discovery_cache.json"
+#: Zdroj definic degradovaného startu: poslední IBKR discovery, nebo tastytrade (#1986)
+SOURCE_CACHE = "cache"
+SOURCE_TASTY = "tasty"
 
 
 @dataclass(frozen=True)
@@ -59,6 +68,12 @@ class CachedDiscovery:
     stored_at: dt.datetime
     front: FrontFuture
     expiries: tuple[ExpiryInfo, ...]
+    source: str = SOURCE_CACHE
+
+    @property
+    def source_label(self) -> str:
+        """Zdroj pro log a alert degradovaného startu."""
+        return "definic tastytrade" if self.source == SOURCE_TASTY else "cache"
 
     def unexpired(self, now: dt.datetime) -> tuple[ExpiryInfo, ...]:
         """Expirace se settle v budoucnu (řazení discovery = podle expirace):
@@ -169,3 +184,77 @@ class DiscoveryCache:
         if not front_contract_eligible(last_trade, now.date(), roll_days):
             return None
         return cached
+
+
+def _multiplier_text(value: float) -> str:
+    """Multiplikátor ve tvaru IBKR (`50`, ne `50.0`)."""
+    return f"{value:g}"
+
+
+def tasty_discovery(
+    symbol: str,
+    definitions: TastyDefinitions,
+    *,
+    now: dt.datetime,
+    front_roll_days: int = 0,
+    front_local_symbol: str | None = None,
+) -> CachedDiscovery | None:
+    """Definice degradovaného startu z tastytrade, když cache nejde použít (#1986).
+
+    Podklad: kontrakt s `localSymbol` od IBKR (`front_local_symbol`: IBKR podklad
+    našlo, jen řetěz ne), pinovaný kontrakt (#1191), jinak nejbližší kontrakt
+    nad roll oknem (`front_contract_eligible`, ADR-0039 bod 1) — žádný návrat
+    k dobíhajícímu kontraktu, ceny by šly z kontraktu, který nikdo neobchoduje.
+    Řetěz: expirace s `underlying-symbol` = podklad, stejně jako
+    `reqSecDefOptParams` nad `conId` podkladu (v roll týdnu tedy bez týdenních
+    opcí na dobíhající kontrakt). `con_id` 0 = IBKR ho nezná, doplní ho
+    kvalifikace po návratu IBKR.
+    """
+    if front_local_symbol:
+        candidates = [f for f in definitions.futures if f.exchange_symbol == front_local_symbol]
+    else:
+        pinned = pinned_contract(symbol)
+        # Pinovaný kontrakt (#1191) roll pravidlo nemá — platí do expirace
+        roll_days = 0 if pinned else front_roll_days
+        candidates = [
+            f
+            for f in definitions.futures
+            if (pinned is None or f.exchange_symbol == pinned)
+            and front_contract_eligible(f.last_trade_date, now.date(), roll_days)
+        ]
+    if not candidates:
+        return None
+    future = min(candidates, key=lambda f: f.last_trade_date)
+    multiplier = _multiplier_text(future.multiplier)
+    expiries = tuple(
+        sorted(
+            (
+                ExpiryInfo(
+                    trading_class=expiration.trading_class,
+                    expiry=expiration.expiry,
+                    exchange=future.exchange,
+                    multiplier=multiplier,
+                    strikes=expiration.strikes,
+                )
+                for expiration in definitions.expirations
+                if expiration.underlying == future.symbol
+            ),
+            key=lambda info: (info.expiry, info.trading_class),
+        )
+    )
+    cached = CachedDiscovery(
+        symbol=symbol,
+        stored_at=definitions.fetched_at,
+        front=FrontFuture(
+            symbol=symbol,
+            con_id=0,
+            exchange=future.exchange,
+            multiplier=multiplier,
+            last_trade_date=future.last_trade_date.strftime("%Y%m%d"),
+            local_symbol=future.exchange_symbol,
+            trading_class=future.product_code,
+        ),
+        expiries=expiries,
+        source=SOURCE_TASTY,
+    )
+    return cached if cached.unexpired(now) else None

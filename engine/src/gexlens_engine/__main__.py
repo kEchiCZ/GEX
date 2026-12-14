@@ -22,6 +22,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.adapters import (
+    QUALIFY_TIMEOUT_S,
     HttpPublisher,
     IbkrProvider,
     count_ib_lines,
@@ -43,9 +44,11 @@ from gexlens_engine.daystate import restore_day_state
 from gexlens_engine.diagnostics import install_stack_dump
 from gexlens_engine.discovery_cache import (
     CACHE_FILENAME,
+    SOURCE_TASTY,
     CachedDiscovery,
     DiscoveryCache,
     FrontFuture,
+    tasty_discovery,
 )
 from gexlens_engine.emrespect import EmRespectCollector
 from gexlens_engine.expiry_alerts import ExpiryCalendarAlerts
@@ -362,7 +365,8 @@ def _cancel_quietly(ib: IB, contract: Contract) -> None:
 
 def _contract_from_cache(front: FrontFuture) -> Contract:
     """ib_async kontrakt z cache — conId stačí pro reqMktData/reqRealTimeBars,
-    ostatní pole nese kvůli logům a `parse_multiplier`."""
+    ostatní pole nese kvůli logům a `parse_multiplier`. Podklad z definic tasty
+    má conId 0 a před IBKR subskripcí se kvalifikuje (`_qualify_front`, #1986)."""
     return Future(
         symbol=front.symbol,
         lastTradeDateOrContractMonth=front.last_trade_date,
@@ -371,6 +375,119 @@ def _contract_from_cache(front: FrontFuture) -> Contract:
         localSymbol=front.local_symbol,
         tradingClass=front.trading_class,
         conId=front.con_id,
+    )
+
+
+#: Definice z tastytrade pro degradovaný start (#1986): (symbol, okamžik, localSymbol
+#: podkladu od IBKR, nebo None) → podklad a řetěz, nebo None
+TastyDefinitionsLookup = Callable[[str, dt.datetime, str | None], CachedDiscovery | None]
+
+
+def _fallback_discovery(
+    symbol: str,
+    now: dt.datetime,
+    *,
+    discovery_cache: DiscoveryCache | None,
+    tasty_definitions: TastyDefinitionsLookup | None,
+    front_roll_days: int,
+    front_local_symbol: str | None = None,
+) -> CachedDiscovery | None:
+    """Definice pro degradovaný start: poslední IBKR discovery z cache, jinak tasty (#1986).
+
+    Cache nejde použít od roll date front kontraktu (nese jen jeden kontrakt
+    a jeho řetěz) ani po `MAX_AGE_DAYS` bez IBKR; tasty definice obnovuje denně.
+    """
+    cached = (
+        discovery_cache.load(symbol, now=now, front_roll_days=front_roll_days)
+        if discovery_cache is not None
+        else None
+    )
+    if cached is None and tasty_definitions is not None:
+        cached = tasty_definitions(symbol, now, front_local_symbol)
+    return cached
+
+
+async def _qualify_front(ib: IB, front: Contract, symbol: str) -> bool:
+    """Doplní conId podkladu z definic tasty (#1986); vrací, zda se to povedlo.
+
+    ib_async bez conId ticker nezaloží (hash kontraktu), kvalifikace kontrakt
+    doplní na místě — tentýž objekt drží `UnderlyingSubscriptions` i backfill.
+    """
+    try:
+        await asyncio.wait_for(ib.qualifyContractsAsync(front), timeout=QUALIFY_TIMEOUT_S)
+    except (TimeoutError, ConnectionError) as exc:
+        logger.warning(
+            "Podklad %s %s z definic tastytrade: kvalifikace v IBKR selhala (%s) — spot "
+            "a bary dál z tasty, další pokus s další obnovou subskripcí (#1986)",
+            symbol,
+            front.localSymbol,
+            type(exc).__name__,
+        )
+        return False
+    if not front.conId:
+        logger.warning(
+            "Podklad %s %s z definic tastytrade IBKR nezná — spot a bary dál z tasty (#1986)",
+            symbol,
+            front.localSymbol,
+        )
+        return False
+    logger.info(
+        "Podklad %s %s z definic tastytrade kvalifikován v IBKR (conId %d, #1986)",
+        symbol,
+        front.localSymbol,
+        front.conId,
+    )
+    return True
+
+
+async def _verify_tasty_chain(
+    discovery: ChainDiscovery,
+    front: Contract,
+    symbol: str,
+    info: ExpiryInfo,
+    discovery_cache: DiscoveryCache | None,
+) -> None:
+    """Pojistka #1986: třída řetězu z tasty proti IBKR discovery po návratu IBKR.
+
+    Shoda `option-root-symbol` s IBKR `tradingClass` je ověřená (14. 12. 2026,
+    49/49 dvojic), API ji nezaručuje. Při neshodě IBKR opční kontrakty
+    nekvalifikuje a řetěz jede dál z tasty — proto varování. Úspěšné
+    discovery zároveň obnoví cache.
+    """
+    underlying = Underlying(
+        symbol=symbol, sec_type="FUT", exchange=front.exchange, con_id=front.conId
+    )
+    try:
+        infos = await asyncio.wait_for(
+            discovery.discover(underlying), timeout=CHAIN_DISCOVERY_TIMEOUT_S
+        )
+    except (TimeoutError, ConnectionError) as exc:
+        logger.warning(
+            "Řetěz %s z definic tastytrade: IBKR discovery selhalo (%s), třída se neověří (#1986)",
+            symbol,
+            type(exc).__name__,
+        )
+        return
+    if not infos:
+        logger.warning("Řetěz %s z definic tastytrade: IBKR discovery prázdné (#1986)", symbol)
+        return
+    if discovery_cache is not None:
+        discovery_cache.store(_front_to_cache(front, symbol), infos)
+    if any(i.trading_class == info.trading_class and i.expiry == info.expiry for i in infos):
+        logger.info(
+            "Řetěz %s z definic tastytrade odpovídá IBKR: %s %s (#1986)",
+            symbol,
+            info.trading_class,
+            info.expiry,
+        )
+        return
+    logger.warning(
+        "Řetěz %s z definic tastytrade: třídu %s %s IBKR nezná (IBKR v ten den: %s) — IBKR "
+        "kotace opcí nepřijdou, řetěz jede z tasty do další pipeline (#1986)",
+        symbol,
+        info.trading_class,
+        info.expiry,
+        ", ".join(sorted({i.trading_class for i in infos if i.expiry == info.expiry})) or "nic",
     )
 
 
@@ -1078,6 +1195,7 @@ async def create_pipeline(
     bar_gap_fill: Callable[[str, dt.datetime, dt.datetime], Awaitable[int]] | None = None,
     tasty_bar: Callable[[str, dt.datetime], FuturesMinuteBar | None] | None = None,
     discovery_cache: DiscoveryCache | None = None,
+    tasty_definitions: TastyDefinitionsLookup | None = None,
     handover: EngineRuntime | None = None,
     restore_band: bool = True,
     on_scenario_created: Callable[[CreatedScenario], object] | None = None,
@@ -1089,8 +1207,9 @@ async def create_pipeline(
     Degradovaný start (#1153 A): když IBKR discovery selže (sec-def farma
     „broken" při Error 1100 = souběh s mobilem), pipeline se založí z posledního
     úspěšného discovery v `discovery_cache` a z tasty spotu; opční řetěz, OI
-    i svíčky dodají fallbacky #614/#1154, IBKR převezme po zotavení. Bez cache
-    (čistá instalace) se chová jako dřív — chyba a další pokus.
+    i svíčky dodají fallbacky #614/#1154, IBKR převezme po zotavení. Když cache
+    nejde použít (roll date, stáří), definice dodá tasty (`tasty_definitions`,
+    #1986). Bez obojího se chová jako dřív — chyba a další pokus.
 
     `handover` = sekundární runtime pipeline zastavené v rollu v settle (#1460,
     varianta C, jen pod tisky): je-li jeho expirace novou aktivní, převezme
@@ -1110,19 +1229,23 @@ async def create_pipeline(
     # zavřená): každé IBKR volání by hodilo ConnectionError — jde se rovnou
     # do cache a IBKR subskripce se založí až v `resubscribe` po reconnectu
     ib_connected = ib.isConnected()
-    if not ib_connected:
-        cached = (
-            discovery_cache.load(
-                symbol,
-                now=started,
-                front_roll_days=settings.front_roll_days,
-            )
-            if discovery_cache
-            else None
+
+    def fallback(front_local_symbol: str | None = None) -> CachedDiscovery | None:
+        return _fallback_discovery(
+            symbol,
+            started,
+            discovery_cache=discovery_cache,
+            tasty_definitions=tasty_definitions,
+            front_roll_days=settings.front_roll_days,
+            front_local_symbol=front_local_symbol,
         )
+
+    if not ib_connected:
+        cached = fallback()
         if cached is None:
             raise InstrumentSetupError(
-                f"{symbol}: IBKR odpojeno a bez cache discovery není z čeho pipeline založit"
+                f"{symbol}: IBKR odpojeno a bez cache discovery ani definic tastytrade "
+                "není z čeho pipeline založit"
             )
         degraded_reasons.append("IBKR API odpojeno")
         front = _contract_from_cache(cached.front)
@@ -1132,24 +1255,17 @@ async def create_pipeline(
                 ib, symbol, front_roll_days=settings.front_roll_days
             )
         except InstrumentSetupError as exc:
-            cached = (
-                discovery_cache.load(
-                    symbol,
-                    now=started,
-                    front_roll_days=settings.front_roll_days,
-                )
-                if discovery_cache
-                else None
-            )
+            cached = fallback()
             if cached is None:
                 raise
             degraded_reasons.append(f"discovery podkladu ({exc})")
             front = _contract_from_cache(cached.front)
     if cached is not None:
         logger.warning(
-            "IBKR discovery %s nedostupné — beru poslední známý kontrakt %s z cache (%s)",
+            "IBKR discovery %s nedostupné — beru kontrakt %s z %s (%s)",
             symbol,
             cached.front.local_symbol,
+            cached.source_label,
             cached.stored_at.date(),
         )
     multiplier = parse_multiplier(front.multiplier)
@@ -1321,6 +1437,11 @@ async def create_pipeline(
             return
         if not ib.isConnected():
             return  # bez socketu není co obnovovat — nasadí `resubscribe` po reconnectu
+        if not front.conId:
+            # Podklad z definic tasty (#1986) bez kvalifikace: stream nikdy nevznikl,
+            # založí ho `resubscribe`, až se kvalifikace povede
+            logger.debug("Obnova barů %s přeskočena — podklad bez conId (#1986)", symbol)
+            return
         underlying_subs.restart_bars()
         logger.info("Obnoven reqRealTimeBars stream %s po stall", symbol)
 
@@ -1357,7 +1478,8 @@ async def create_pipeline(
         symbol=symbol, sec_type="FUT", exchange=front.exchange, con_id=front.conId
     )
     infos: list[ExpiryInfo] = []
-    if ib_connected:
+    # Podklad z definic tasty (conId 0, #1986): IBKR discovery řetězu potřebuje conId
+    if ib_connected and front.conId:
         try:
             infos = await asyncio.wait_for(
                 discovery.discover(underlying), timeout=CHAIN_DISCOVERY_TIMEOUT_S
@@ -1379,17 +1501,14 @@ async def create_pipeline(
         if not expiry_expired(info.expiry, started, info.trading_class, symbol)
     ]
     if not infos:
-        if cached is None and discovery_cache is not None:
-            cached = discovery_cache.load(
-                symbol,
-                now=started,
-                front_roll_days=settings.front_roll_days,
-            )
+        if cached is None:
+            # IBKR podklad našlo, jen řetěz ne: tasty řetěz téhož kontraktu
+            cached = fallback(str(front.localSymbol))
         if cached is None:
             _cancel_quietly(ib, front)
             raise InstrumentSetupError(f"{symbol}: žádný FOP řetězec na {front.exchange}")
         infos = list(cached.unexpired(started))
-        degraded_reasons.append(f"řetěz z cache ({cached.stored_at.date()})")
+        degraded_reasons.append(f"řetěz z {cached.source_label} ({cached.stored_at.date()})")
     if degraded_reasons:
         logger.warning(
             "Degradovaný start %s (#1153): %s — IBKR převezme po zotavení",
@@ -1400,8 +1519,13 @@ async def create_pipeline(
             publisher,
             "degraded_start",
             symbol,
-            f"{symbol}: IBKR neodpovídá, pipeline založena z posledního známého "
-            f"discovery a tastytrade ({'; '.join(degraded_reasons)}). Spot, řetěz, "
+            f"{symbol}: IBKR neodpovídá, pipeline založena z "
+            + (
+                "definic tastytrade"
+                if cached is not None and cached.source == SOURCE_TASTY
+                else "posledního známého discovery a tastytrade"
+            )
+            + f" ({'; '.join(degraded_reasons)}). Spot, řetěz, "
             "OI i svíčky jedou z tasty, IBKR převezme po zotavení.",
             dt.datetime.now(dt.UTC),
         )
@@ -1877,6 +2001,14 @@ async def create_pipeline(
         """Po reconnectu obnoví trvalé subskripce podkladu (spot + realtime bary)."""
         if stopped:
             return
+        if not front.conId:
+            # Pipeline z definic tasty (#1986): podklad nejdřív kvalifikovat, pak
+            # na pozadí ověřit třídu řetězu proti IBKR (cyklus na to nečeká)
+            if not await _qualify_front(ib, front, symbol):
+                return
+            asyncio.create_task(
+                _verify_tasty_chain(discovery, front, symbol, info, discovery_cache)
+            )
         pipeline.ticker = subscribe_underlying()
         logger.info("Obnoveny subskripce podkladu %s po reconnectu", symbol)
 
@@ -2233,7 +2365,8 @@ async def main() -> None:
     discovery_cache = DiscoveryCache(settings.derived_dir / CACHE_FILENAME)
 
     def degraded_start_possible(symbol: str) -> bool:
-        """Pipeline jde založit i bez API socketu: cache discovery + čerstvý tasty spot.
+        """Pipeline jde založit i bez API socketu: cache discovery nebo definice
+        tastytrade (#1986) + čerstvý tasty spot.
 
         Bez toho by se při vyhozené Gateway (souběh s mobilem) nezaložila žádná
         pipeline, i když tasty má spot, řetěz, OI i svíčky (#1153).
@@ -2241,9 +2374,11 @@ async def main() -> None:
         if tasty_spot_lookup is None:
             return False
         if (
-            discovery_cache.load(
+            _fallback_discovery(
                 symbol,
-                now=dt.datetime.now(dt.UTC),
+                dt.datetime.now(dt.UTC),
+                discovery_cache=discovery_cache,
+                tasty_definitions=tasty_definitions_lookup,
                 front_roll_days=settings.front_roll_days,
             )
             is None
@@ -2366,6 +2501,8 @@ async def main() -> None:
     # obnova chain map; snapshot smyčka z něj čte
     extended_plan: dict[str, list[str]] = {}
     tasty_spot_lookup: Callable[[str], tuple[float | None, bool]] | None = None
+    # Definice podkladu a řetězu z tasty pro degradovaný start, když cache nejde použít (#1986)
+    tasty_definitions_lookup: TastyDefinitionsLookup | None = None
     tasty_oi_lookup: Callable[[OptionContractSpec], float | None] | None = None
     # Fallback celého řetězu (#614 fáze 2b): jedna instance pro celý engine —
     # market data lines jsou vlastnost účtu, takže výpadek bere ES i NQ naráz
@@ -2413,6 +2550,22 @@ async def main() -> None:
             )
         )
         symbol_map = SymbolMap(tasty_session, front_roll_days=settings.front_roll_days)
+
+        def _tasty_definitions(
+            symbol: str, now: dt.datetime, front_local_symbol: str | None
+        ) -> CachedDiscovery | None:
+            definitions = symbol_map.definitions(symbol)
+            if definitions is None:
+                return None
+            return tasty_discovery(
+                symbol,
+                definitions,
+                now=now,
+                front_roll_days=settings.front_roll_days,
+                front_local_symbol=front_local_symbol,
+            )
+
+        tasty_definitions_lookup = _tasty_definitions
         tasty_cache = TastyChainCache()
         # Recorder surových opčních printů (#795): učicí data, která jinak
         # nenávratně mizí. Fan-out callbacku — cache i recorder vidí tytéž eventy.
@@ -3861,6 +4014,7 @@ async def main() -> None:
                     tasty_bar=tasty_bar,
                     futures_cvd=futures_cvd,
                     discovery_cache=discovery_cache,
+                    tasty_definitions=tasty_definitions_lookup,
                     handover=roll_handovers.get(symbol),
                     restore_band=symbol not in fresh_band_symbols,
                     # Plán opce QQQ vzniká jen ze scénáře NQ (ADR-0062 bod 2)

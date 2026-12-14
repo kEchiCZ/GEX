@@ -1978,14 +1978,26 @@ spojení s IBKR, nebo Gateway vyhozená souběhem s mobilem — API port odmít�
   API socketu se z ní pipeline založí („degradovaný start", alert
   `degraded_start`, log `Degradovaný start ES (#1153): …`), úvodní spot dá
   tasty, řetěz/OI/svíčky fallbacky. Záznam se nepoužije, když je starší než
-  14 dní, front kontrakt expiroval nebo nemá dnešní expiraci → pipeline pak
-  čeká na IBKR (čistá instalace, roll během výpadku).
+  14 dní, front kontrakt je za roll date nebo nemá nevypršenou expiraci.
+  Cache nese jen jeden front kontrakt a řetěz jeho opcí, takže od roll date
+  (čtvrtek 8 dní před kvartální expirací) je k ničemu.
+- **Definice z tastytrade** (#1986, ADR-0025 dodatek 14. 12.) — když cache nejde
+  použít, sestaví se podklad a řetěz z dat, která tasty větev už stahuje
+  (`/instruments/futures`, nested řetěz): podklad podle téhož roll pravidla, řetěz
+  z expirací s `underlying-symbol` = podklad, třída = `option-root-symbol`. Log
+  `IBKR discovery ES nedostupné — beru kontrakt ESH7 z definic tastytrade (…)`
+  a `řetěz z definic tastytrade (…)`. Podklad nemá IBKR `conId`: po návratu IBKR
+  ho `resubscribe` kvalifikuje (`Podklad ES ESH7 z definic tastytrade kvalifikován
+  v IBKR`), do té doby jdou spot a bary z tasty. Na pozadí pak IBKR discovery ověří
+  třídu aktivní expirace (`Řetěz ES z definic tastytrade odpovídá IBKR` / varování
+  `… IBKR nezná …`) a obnoví cache. Bez cache i bez tasty definic (čistá instalace
+  s vypnutou tasty) pipeline čeká na IBKR.
 - **Po záměrném odpojení** (Přepojit IBKR #950, změna spojení ze Settings #446)
   se degradovaný start odkládá. Odpojení jde přes `ConnectionManager.force_reconnect`,
   takže stav je hned RECONNECTING. Pipeline čekají na spojení nejvýš 60 s
   (`RECONNECT_GRACE_S`, #1884) a vzniknou hned po stavu CONNECTED s plnou discovery
   a backfillem, protože CONNECTED i vypršení odkladu probudí smyčku. Když se IBKR
-  do 60 s nevrátí, platí degradovaný start z cache. Odklad neplatí, když bylo API
+  do 60 s nevrátí, platí degradovaný start z cache nebo z definic tastytrade. Odklad neplatí, když bylo API
   dole už před kliknutím (Gateway vyhozená souběhem s mobilem). Symbol, který
   minutu v plném běhu už zapsal, ji po novém založení v téže minutě nezapisuje
   znovu. Dřív vznikly pipeline degradovaně ve stejné iteraci jako odpojení

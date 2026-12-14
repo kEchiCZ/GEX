@@ -562,6 +562,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-14 — záloha pro start bez IBKR selhala přesně v rollu (#1986).** Cache discovery nesla
+  jeden front kontrakt a jeho řetěz. Od roll date ji pravidlo ADR-0039 správně zahodilo a nic jiného
+  nezbylo, takže server bez IBKR 10. 12. po settle nezaložil pipeline. Předpoklad „záznam před
+  rollem nese i expirace dalšího kontraktu“ vyvrátilo až srovnání s tasty: `reqSecDefOptParams`
+  vrací řetěz jen pro `conId` podkladu (řetěz H7 začíná EW3 18. 12., týdenní 14.–17. 12. jsou na Z6).
+  → U zálohy stavu, který se mění v kalendáři (roll, expirace), otestovat okamžik přechodu a stáří
+  bez obnovy, ne jen běžný den. Předpoklad o obsahu odpovědi API ověřit na datech z obou stran
+  přechodu.
 - **2026-12-14 — tasty po kvartálním rollu dva dny na starém kontraktu (#1991).** IBKR pipeline
   přešla 10. 12. v settle na H7, tasty front future zůstal na Z6 do restartu 12. 12. CVD podkladu
   tak měřilo jiný kontrakt než bary a řetěz a hodinová „Shoda barů“ ukazovala 0/60. Cache
