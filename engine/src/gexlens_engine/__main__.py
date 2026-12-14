@@ -227,7 +227,7 @@ from gexlens_engine.tasty.provider import TastyChainCache, _number
 from gexlens_engine.tasty.session import TastyCredentials, TastySession
 from gexlens_engine.tasty.spot_fallback import SpotFallback
 from gexlens_engine.tasty.stream import DxLinkStream
-from gexlens_engine.tasty.symbols import ChainSymbols, SymbolMap
+from gexlens_engine.tasty.symbols import ChainSymbols, SymbolMap, front_epoch
 from gexlens_engine.tasty.trade_branch import (
     TradeBranchMonitor,
     TradeRoutes,
@@ -282,6 +282,40 @@ async def wait_for_plan_tick(stop: asyncio.Event, wake: asyncio.Event, timeout: 
         for task in waiters:
             task.cancel()
     wake.clear()
+
+
+def _contract_expiry(contract: Contract) -> dt.date | None:
+    """Expirace kontraktu IBKR (`lastTradeDateOrContractMonth`); akcie a nečitelné → None."""
+    try:
+        return dt.datetime.strptime(str(contract.lastTradeDateOrContractMonth)[:8], "%Y%m%d").date()
+    except ValueError:
+        return None
+
+
+def _warn_front_mismatch(
+    symbol: str,
+    ibkr_expiry: dt.date | None,
+    tasty_expiry: dt.date | None,
+    reported: set[tuple[str, dt.date, dt.date]],
+) -> bool:
+    """Pojistka #1991: front kontrakt IBKR a tasty mají jinou expiraci.
+
+    Srovnává se datum, ne ticker (`ESH7` × `/ESH27:XCME`). Varuje jednou za
+    dvojici expirací; vrací, zda neshoda trvá.
+    """
+    if ibkr_expiry is None or tasty_expiry is None or ibkr_expiry == tasty_expiry:
+        return False
+    key = (symbol, ibkr_expiry, tasty_expiry)
+    if key not in reported:
+        reported.add(key)
+        logger.warning(
+            "Front future %s: IBKR expirace %s, tasty %s — CVD podkladu, bary a fallback "
+            "spotu z tasty měří jiný kontrakt než IBKR (#1991)",
+            symbol,
+            ibkr_expiry,
+            tasty_expiry,
+        )
+    return True
 
 
 def _front_to_cache(front: Contract, symbol: str) -> FrontFuture:
@@ -1636,6 +1670,7 @@ async def create_pipeline(
         archiver=OIArchiver(oi_repository, provider.oi_fetcher(), settings),
         oi_repository=oi_repository,
         ticker=fut_ticker,
+        front_expiry=_contract_expiry(front),
         minute_bars=minute_bars,
         incomplete_minutes=incomplete_minutes,
         forming_bar=lambda: aggregator.current,
@@ -2229,6 +2264,8 @@ async def main() -> None:
     # Streamer symbol front futures per instrument (#614) — zdroj spotu, když
     # IBKR přestane posílat (mobil přetáhl market data, výpadek farmy)
     shadow_front_future: dict[str, str] = {}
+    # Nahlášené neshody expirace front future IBKR × tasty (#1991): jednou za dvojici
+    front_mismatches: set[tuple[str, dt.date, dt.date]] = set()
     # Rekonstrukce děr po pozdním startu (#617) — jednorázově per symbol.
     # Doplněk k IBKR historical, ne náhrada (ADR-0025).
     candle_backfilled: set[str] = set()
@@ -3047,8 +3084,20 @@ async def main() -> None:
                                 spot_price, spot_fresh = _tasty_spot(symbol)
                                 dx_shadow.set_spot(spot_price if spot_fresh else None)
                         # Podklad (#614): bez něj by při výpadku IBKR zamrzl
-                        # cenový graf, i kdyby řetěz z tasty tekl dál
-                        front = await symbol_map.front_future(symbol)
+                        # cenový graf, i kdyby řetěz z tasty tekl dál. Roll
+                        # vyhodnotí tasty vlastním pravidlem v okamžiku rollu
+                        # IBKR pipeline (#1991, směr c)
+                        front = await symbol_map.front_future(
+                            symbol,
+                            epoch=front_epoch(pipe.generation if pipe is not None else None, today),
+                        )
+                        if front and pipe is not None:
+                            _warn_front_mismatch(
+                                symbol,
+                                pipe.front_expiry,
+                                symbol_map.front_expiry(symbol),
+                                front_mismatches,
+                            )
                         if front:
                             shadow_front_future[symbol] = front
                             if symbol not in candle_backfilled:

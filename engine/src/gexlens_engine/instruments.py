@@ -11,6 +11,7 @@ zatím ne — discovery podkladu hledá jen futures kontrakty (ADR-0003).
 
 import asyncio
 import datetime as dt
+import itertools
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Sequence
@@ -100,6 +101,9 @@ from gexlens_engine.verdict_writer import DayVerdictWriter
 from gexlens_engine.volregime import VolRegimeCollector
 
 logger = logging.getLogger(__name__)
+
+#: Pořadí založení pipeline v procesu (#1991)
+_PIPELINE_GENERATIONS = itertools.count(1)
 
 # OI retry každých ~30 minutových cyklů (CME publikuje OI jednou denně ráno, ADR-0001)
 OI_RETRY_CYCLES = 30
@@ -468,6 +472,13 @@ class InstrumentPipeline:
     # cena je chybějící vstup. None = zdroj nenapojený (testy) — chování v5
     spot_reading: Callable[[], SpotReading] | None = None
     spot_age_gate: bool = SPOT_AGE_GATE
+    # Pořadí založení v procesu (#1991, směr c): nová pipeline = roll v settle
+    # nebo restart pipeline. Tasty v ten okamžik znovu vyhodnotí svůj front
+    # future vlastním pravidlem (`tasty.symbols.front_epoch`)
+    generation: int = field(default_factory=lambda: next(_PIPELINE_GENERATIONS))
+    # Expirace front kontraktu IBKR — jen pojistka shody s tasty (#1991);
+    # výběr tasty kontraktu ji nečte. None = podklad bez expirace (akcie)
+    front_expiry: dt.date | None = None
     oi_available: bool = False
     # Snímek OI je definitivní (#463): pořízený po publikačním okně a potvrzený
     # druhým nezměněným čtením. Dokud ne, engine ho po okně obnovuje — jinak by

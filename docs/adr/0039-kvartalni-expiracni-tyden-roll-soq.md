@@ -129,3 +129,26 @@ Mechanika setupů v5 se nemění (detektory a úrovně stejné, jen hranice
 vyhodnocení), historické výsledky srovná přepočet se souhlasem uživatele.
 Ověřit na prosincové expiraci 18. 12. 2026: třídy z `reqSecDefOptParams` pro
 ESZ6/ESH7 a NQZ6/NQH7 na 20261218 a čas jejich vypořádání.
+
+## Dodatek 2026-12-14 — tasty front future roluje v okamžiku rollu IBKR pipeline (#1991)
+
+Bod 1 platil pro tasty jen při startu: `SymbolMap.front_future` uložil front
+kontrakt jednou za běh procesu. Při rollu 10. 12. 2026 přešla IBKR pipeline
+na H7 v settle (21:01 UTC), tasty zůstala na Z6 až do restartu enginu 12. 12.
+CVD podkladu z tasty tak dva dny měřilo jiný kontrakt než bary, spot a řetěz.
+
+Rozhodnutí (vlastník 14. 12., směr c): tasty vybírá front future dál sama,
+svým pravidlem `front_contract_eligible` (den UTC), ze svého API a se svými
+tickery. Od IBKR nebere nic o kontraktu, protože zápis tickerů se liší
+(`ESH7` × `/ESH27:XCME`). Bere jen okamžik: pravidlo vyhodnotí znovu při
+každé nové IBKR pipeline (`InstrumentPipeline.generation`, roll v settle
+nebo restart pipeline), takže obě strany dojdou ke stejné expiraci. Bez
+běžící pipeline (start bez IBKR, server) se pravidlo vyhodnotí při změně dne
+UTC. Pojistka: log porovná data expirace front kontraktu IBKR a tasty
+a při rozdílu jednou varuje.
+
+Zamítnuté:
+- a: tasty přebírá expiraci z IBKR pipeline;
+- b: cache s datem, tasty by v roll date rolovala o půlnoci UTC, asi 21 h
+  před IBKR;
+- d: vlastní hodiny tasty v settle, okamžik settle by určovaly dva kusy kódu.
