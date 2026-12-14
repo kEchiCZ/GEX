@@ -321,8 +321,8 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa druhého stroje `http(s)://…`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
 | `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine a news-engine při startu procesu (v obou rolích) | `GET /instance` |
-| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807, #1850), `GET /instance` |
-| `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“ odešlo), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
+| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807; `ibkr_login` služba Gateway serveru #1992, kap. 14), `GET /instance` |
+| `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“ odešlo), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
 | `idle.json` | stav nečinnosti (#1806); tvar určí ta fáze | služba hostitele | `GET /instance` (přeposílá beze změny) |
 
 **Bez `instance.json` je role aktivní** a PC se chová přesně jako před #1847. Engine
@@ -2391,7 +2391,8 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 
 Jen na serveru běží navíc **služba Gateway** (`scripts/systemd/gexlens-gateway.{path,service,timer}`, #1850, #1976):
 IB Gateway podle role stroje a přepínače „IBKR na serveru“ s nejvýš 3 pushi IB Key za kolo loginu, nedělní login
-22:30 Europe/Prague a krok každých 5 min (kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník.
+22:30 Europe/Prague, požadavek přihlášení `ibkr_login` z UI, hlídání živosti API Gateway a krok každých 5 min
+(kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník.
 Úlohy hostitele na serveru běží jako `gex` a do `data/local` a `data/reports` zapisují přes skupinu `gexlens`
 (gid 10001), protože kontejnery vracejí `data/` na `10001:10001` (#542).
 
@@ -2566,12 +2567,13 @@ a po každém odhlášení posílala žádost o IB Key.
 
 | Role | Přepínač | Gateway | `gateway_state.json` |
 |---|---|---|---|
-| aktivní | zapnuto (i bez klíče) | běží; přihlášená se kvůli zápisu role nebo nastavení **nerestartuje** (nový login = push IB Key) | `running` / `active`, během loginu `running` / `login`, po 3 pushích `stopped` / `awaiting_login` |
+| aktivní | zapnuto (i bez klíče) | běží; přihlášená se kvůli zápisu role nebo nastavení **nerestartuje** (nový login = push IB Key) | `running` / `active`, během loginu `running` / `login`, po 3 pushích `stopped` / `awaiting_login`, API neodpovídá `running` / `unresponsive` |
 | aktivní | vypnuto | `docker compose stop ib-gateway`, engine jede přes tasty (degradovaný start #1153) | `stopped` / `ibkr_off` |
 | prohlížení | cokoli | `docker compose stop ib-gateway` | `stopped` / `viewer` |
 
-- **Spouštění:** `gexlens-gateway.path` sleduje `data/local/instance.json` a `instance_settings.json`
-  (API je zapisuje přes přejmenování, `PathChanged=` to zachytí) a spustí `gexlens-gateway.service`
+- **Spouštění:** `gexlens-gateway.path` sleduje `data/local/instance.json`, `instance_settings.json`
+  a `requests/ibkr_login.json` (#1992; API je zapisuje přes přejmenování, `PathChanged=` to zachytí, adresář
+  `requests/` zakládá API prvním požadavkem) a spustí `gexlens-gateway.service`
   (`scripts/gateway-control.ps1`); `gexlens-gateway.timer` ji spouští každých 5 min (`*:0/5:30`, mimo začátek
   minuty enginu; běh ~1,6 s, Rozhodnuto 12. 12. v #1094, 2 A). Služba běží i po startu systému, takže **po
   rebootu a po restartu Dockeru se stav Gateway řídí souborem**: kontejner má `restart: "no"` a spustí ho jen
@@ -2581,17 +2583,39 @@ a po každém odhlášení posílala žádost o IB Key.
   (`scripts/lib/DockerHost.ps1`) nad `gateway_state.json`, stavem kontejneru a logem IBC od posledního startu:
   - Gateway stojí a cíl je running (první start, reboot, pád Dockeru, změna role na aktivní) → start, `login`, push 1/3;
   - v logu `IBC: Login has completed` → `active`, počítadlo 0 (z logu se nic nekopíruje, titulky oken nesou číslo účtu);
-  - bez loginu se další start smí až 15 min po předchozím (29. 11. dialog 2FA visel 12–14,5 min): restart
-    (`stop` + `up -d`, nová JVM) = push 2/3, pak 3/3; krok běží každých 5 min, takže rozestup je 15–20 min
-    a od 1. pushe do „čeká na přihlášení“ uplyne 45–60 min;
+  - bez loginu se další start smí až po zavření dialogu 2FA předchozího pushe (řádek IBC `Second Factor
+    Authentication; event=Closed` od posledního startu) a nejdřív 15 min po něm; když řádek nepřijde, po 25 min
+    (#1995, Rozhodnuto 14. 12. v #1094, 3 A: dialog visel 11,6–17,1 min, 13. 12. ho stop po 3. pushi zastihl
+    otevřený): restart (`stop` + `up -d`, nová JVM) = push 2/3, pak 3/3; krok běží každých 5 min, takže
+    rozestup je 15–30 min a od 1. pushe do „čeká na přihlášení“ uplyne 45–90 min;
   - stav kola (`login`, `pushes`, `push_at`) se zapíše **před** startem Gateway: když zápis selže, služba
     Gateway nespustí (jinak by každý krok poslal znovu push 1/3);
-  - po 3. pushi `stop` a `awaiting_login`: server jede přes tasty, Gateway se nespustí ani po rebootu nebo zápisu role;
+  - po 3. pushi (také až po zavření jeho dialogu) `stop` a `awaiting_login`: server jede přes tasty, Gateway se nespustí ani po rebootu nebo zápisu role;
   - chyba Dockeru při startu počítadlo nevynuluje (stav `error` s `pushes` > 0 kolo drží).
 - **Ven z „čeká na přihlášení“:** nedělní login, ručně `sudo -u gex pwsh -NoProfile -File
   /srv/gexlens/scripts/gateway-control.ps1 -Login` (push 1/3 i u přihlášené Gateway), nebo přepínač
-  „IBKR na serveru“ vypnout a zapnout (`PUT /settings/ibkr_on_server`). Požadavek `ibkr_login` z tlačítka
-  přidá F18b-2 #1992.
+  „IBKR na serveru“ vypnout a zapnout (`PUT /settings/ibkr_on_server`), nebo požadavek `ibkr_login` (níže).
+- **Požadavek přihlášení `ibkr_login` (#1992):** tlačítko „Přihlásit IBKR na serveru“ (F21 #1853), zatím
+  `POST /api/instance/requests` s `{"kind": "ibkr_login"}` a tokenem, zapíše `data/local/requests/ibkr_login.json`.
+  Služba ho vyzvedne hned (`.path`, záchranou časovač) a začne nové kolo s plným loginem jako `-Login`, i u
+  přihlášené Gateway a i během běžícího kola (push 1/3, předchozí push propadne; Rozhodnuto 14. 12., 4 A).
+  Požadavek splní jen kolo, které začalo po něm (`push_at` ≥ `requested_at`); stav kola se zapisuje před
+  startem Gateway, takže druhé kolo nezačne, ani když zápis průběhu selže. Průběh a výsledek zapisuje
+  služba přes `PUT /instance/requests/ibkr_login` (`requests/` patří kontejnerům a pro `gex` je jen ke čtení,
+  #1850; token `GEXLENS_API_TOKEN` čte z `.env` a nevypisuje): `running` s `push IB Key n/3`, `done` po
+  loginu, `failed` po 3 pushích bez potvrzení, při chybě služby a hned v roli prohlížení nebo s vypnutým
+  přepínačem (Gateway se nespustí). Zápis jen při změně stavu nebo detailu.
+- **Živost (#1992, nález #1985; Rozhodnuto 14. 12. v #1094, 1 A a 2 C):** stav kontejneru `running` nestačí,
+  od 1. 12. byla JVM zaseklá (160–190 % CPU, žádný řádek IBC, engine 1 234× za den `TimeoutError`) a jádro
+  spojení přijímá dál. U přihlášené Gateway (`active` nebo `unresponsive`, kontejner běží, žádné kolo) služba
+  v každém kroku pošle z hostitele na IP kontejneru `:4003` úvod připojení přes TWS API (`API\0` a rozsah
+  verzí jako ib_async, `Test-GatewayApi`) a čeká nejvýš 10 s na verzi serveru; bez clientId a přihlašovacích
+  údajů, IBC nic nezaloguje (pokus 13. 12.: verze 178 za 8 ms). Výsledek je v řádku journalu (`API: ok`,
+  `timeout`, `refused`, `closed`, `error`). Bez odpovědi stav `unresponsive` (od kdy = `changed_at`, soubor
+  se beze změny nepřepisuje), odpověď ho vrátí na `active`. Po 10 min bez odpovědi (3. krok časovače po
+  sobě) při otevřeném trhu restart = push 1/3 (kolo loginu s limitem, token denního restartu se smí použít)
+  a Telegram; při zavřeném trhu jen stav a řádek v logu, restart v prvním kroku po otevření. Sonda, která
+  neproběhla (Docker nedal IP), stav nemění. Denní restart 16:05 CT (engine odpojený ~22 s) práh přečká.
 - **Nedělní login:** v neděli 22:30–23:00 Europe/Prague restartuje přihlášenou Gateway jednou (poslední start
   před 22:30) a začne kolo 1/3; čekající Gateway spustí. Zmeškané okno (server dole) se nedohání restartem
   při otevřeném trhu; po startu serveru Gateway startuje tak jako tak.
@@ -2603,7 +2627,8 @@ a po každém odhlášení posílala žádost o IB Key.
   login hotový a kolo skončí.
 - **Upozornění:** `awaiting_login` jde jednou na Telegram (`Send-OpsAlert`, téma IBKR spojení `ibkr_connection`),
   jen při otevřeném trhu (`Test-MarketClosed`): když Gateway zastaví o víkendu nebo v neděli před otevřením,
-  odejde při prvním kroku po otevření; při zavřeném trhu jen řádek v logu (AGENTS.md).
+  odejde při prvním kroku po otevření; při zavřeném trhu jen řádek v logu (AGENTS.md). Restart kvůli
+  živosti jde na Telegram vždy (nastává jen při otevřeném trhu a roli aktivní) se stejným tématem.
 - **Zdroj pravdy:** roli a přepínač čte parser enginu `python -m gexlens_engine.instance gateway` z `.venv`
   repa (Rozhodnuto 10. 12. v #1094, 2 A; `.venv` zakládá `bootstrap.sh`), stav zapisuje týž modul
   (`gateway-state`). Poškozený soubor stavu stroje = Gateway se nemění, stav `error` s důvodem, jednotka `failed`.
@@ -2618,7 +2643,8 @@ a po každém odhlášení posílala žádost o IB Key.
 - **Nasazení:** `bootstrap.sh` jednotky instaluje a `gexlens-gateway.path` i `gexlens-gateway.timer` zapíná
   (Rozhodnuto 10. 12., 4 A; 12. 12., 2 A); první stav zapíše `sudo systemctl start gexlens-gateway.service`.
   Změnu kontejneru Gateway (`compose.server.yml`) převezme až nový start: běžící přihlášenou Gateway služba
-  nerestartuje, proto po `git pull` a bootstrapu `gateway-control.ps1 -Login` (= push, vlastník s telefonem). Stack se na serveru nasazuje vždy
+  nerestartuje, proto po `git pull` a bootstrapu `gateway-control.ps1 -Login` nebo požadavek `ibkr_login`
+  (= push, vlastník s telefonem). Stack se na serveru nasazuje vždy
   s `--no-deps` a výčtem služeb (`up -d --no-deps engine api news-engine frontend`): samotné `up -d`
   nebo `up -d engine` by zastavenou Gateway spustilo (engine na ni má `depends_on`).
 - **Kontrola:** `journalctl -u gexlens-gateway | grep -vE "ScriptBlock_Compile_Detail|Command_Health"` (řádek
@@ -2626,7 +2652,6 @@ a po každém odhlášení posílala žádost o IB Key.
   journalu i bloky skriptu, #1987), `systemctl list-timers 'gexlens-*'`,
   `python scripts/prod.py --target server api instance` (`gateway_state`), nanečisto
   `sudo -u gex pwsh -NoProfile -File /srv/gexlens/scripts/gateway-control.ps1 -WhatIf` (nic nemění, ani Telegram).
-- **Mimo tuto službu (F18b-2 #1992):** požadavek `ibkr_login` z tlačítka (F21 #1853) a hlídání zaseklé Gateway (#1985).
 
 #### PC v tailnetu (#1850)
 
