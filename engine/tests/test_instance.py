@@ -931,6 +931,33 @@ def test_gateway_state_zapis_jen_pri_zmene(tmp_path: Path) -> None:
     )
 
 
+def test_gateway_neodpovida_drzi_cas_prvniho_selhani(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # #1992: služba měří, jak dlouho API Gateway neodpovídá, z changed_at — opakovaný zápis
+    # téhož stavu ho nesmí posunout
+    times = iter([T0, T0 + dt.timedelta(minutes=5), T0 + dt.timedelta(minutes=10)])
+    push_at = T0 - dt.timedelta(hours=3)
+    for _ in range(3):
+        instance.write_gateway_state(
+            tmp_path,
+            instance.GatewayState.RUNNING,
+            instance.GatewayReason.UNRESPONSIVE,
+            "API Gateway neodpovídá",
+            push_at=push_at,
+            now=lambda: next(times),
+        )
+    stored = instance.read_gateway_state(tmp_path)
+    assert stored is not None
+    assert (stored["reason"], stored["changed_at"]) == ("unresponsive", "2026-12-02T15:30:00Z")
+    # CLI služby důvod přijme (bez detailu a push_at je to změna)
+    assert (
+        instance.main(["gateway-state", "running", "unresponsive", "--data-dir", str(tmp_path)])
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == "changed"
+
+
 def test_gateway_state_pole_kola_loginu(tmp_path: Path) -> None:
     # #1976: soubor ze služby před F18b pole kola nemá — výchozí hodnoty ho nepřepíšou
     (tmp_path / "local").mkdir()

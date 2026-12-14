@@ -338,6 +338,10 @@ class GatewayReason(StrEnum):
     #: po `GATEWAY_MAX_PUSHES` nepotvrzených pushích Gateway stojí a čeká na přihlášení (#1976,
     #: ADR-0063 bod 11); server jede přes tasty
     AWAITING_LOGIN = "awaiting_login"
+    #: kontejner běží, ale API Gateway neodpovídá na úvod připojení (#1992, nález #1985 zaseklá
+    #: JVM); od kdy, říká `changed_at` (služba stav beze změny nepřepisuje). Po 10 min při
+    #: otevřeném trhu služba Gateway restartuje.
+    UNRESPONSIVE = "unresponsive"
 
 
 #: Délka `detail` v `gateway_state.json`, stejný strop jako u požadavků z UI

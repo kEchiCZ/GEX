@@ -4,19 +4,26 @@
 #   - role prohlížení nebo ibkr_on_server = false → `docker compose stop ib-gateway`;
 #   - role aktivní a přepínač zapnutý (výchozí) → Gateway běží. Každý start Gateway je jeden
 #     push IB Key (IBC se sám znovu nepřihlašuje, kontejner má restart "no", #1976): bez loginu
-#     další start nejdřív 15 min po předchozím, po 3. pushi Gateway stojí ve stavu
-#     „čeká na přihlášení“ a server jede přes tasty;
-#   - přihlášená běžící Gateway se restartuje jen nedělním loginem 22:30 Europe/Prague nebo
-#     ručně (-Login), nikdy kvůli zápisu role nebo nastavení;
+#     další start až po zavření dialogu 2FA a nejdřív 15 min po předchozím, bez řádku o zavření
+#     po 25 min (#1995); po 3. pushi Gateway stojí ve stavu „čeká na přihlášení“ a server jede
+#     přes tasty;
+#   - požadavek přihlášení z UI (data/local/requests/ibkr_login.json, POST /instance/requests,
+#     #1992) začne nové kolo s plným loginem jako -Login; průběh a výsledek služba zapíše přes
+#     PUT /instance/requests/ibkr_login (requests/ je pro gex jen ke čtení, #1850);
+#   - živost (#1992, nález #1985): u přihlášené Gateway služba v každém kroku zkusí úvod
+#     připojení přes API; bez odpovědi stav „neodpovídá“ (unresponsive), po 10 min při
+#     otevřeném trhu restart (= push 1/3) a Telegram, při zavřeném trhu restart po otevření;
+#   - přihlášená běžící Gateway se jinak restartuje jen nedělním loginem 22:30 Europe/Prague,
+#     ručně (-Login) nebo požadavkem, nikdy kvůli zápisu role nebo nastavení;
 #   - výsledek do data/local/gateway_state.json (API ho přeposílá v GET /instance, UI F21);
 #   - „čeká na přihlášení“ při otevřeném trhu jednou na Telegram (téma ibkr_connection), při
 #     zavřeném trhu jen do logu a na Telegram po otevření.
 # Rozhodnutí kroku je čistá funkce Resolve-GatewayStep (scripts/lib/DockerHost.ps1).
 #
-# Spouští ho systemd: gexlens-gateway.path při každém zápisu data/local/instance.json
-# nebo instance_settings.json, gexlens-gateway.timer každých 5 min (Rozhodnuto 12. 12.
-# v #1094, 2 A) a gexlens-gateway.service po startu systému (po rebootu se stav Gateway řídí
-# souborem). Instaluje a zapíná scripts/server/bootstrap.sh.
+# Spouští ho systemd: gexlens-gateway.path při každém zápisu data/local/instance.json,
+# instance_settings.json nebo requests/ibkr_login.json, gexlens-gateway.timer každých 5 min
+# (Rozhodnuto 12. 12. v #1094, 2 A) a gexlens-gateway.service po startu systému (po rebootu se
+# stav Gateway řídí souborem). Instaluje a zapíná scripts/server/bootstrap.sh.
 # Log: journalctl -u gexlens-gateway
 #
 # Roli a přepínač čte jediný parser (`python -m gexlens_engine.instance gateway`) z .venv
@@ -44,6 +51,9 @@ $repo = Get-RepoRoot
 $dataDir = Join-Path $repo 'data'
 # Absolutní cesty: Set-Location nemění pracovní adresář spouštěných procesů (Invoke-Native)
 $compose = @('compose', '-f', (Join-Path $repo 'compose.yml'), '-f', (Join-Path $repo 'compose.server.yml'))
+$requestFile = Join-Path $dataDir 'local/requests/ibkr_login.json'
+# API na hostiteli (compose.yml: 127.0.0.1:8010)
+$apiBase = 'http://127.0.0.1:8010'
 
 if (-not $IsLinux) {
     Write-Step 'CHYBA: služba Gateway patří jen na Linux server (compose.server.yml); na PC TWS přihlašuje vlastník.'
@@ -90,6 +100,55 @@ function Get-GatewayLog($SinceUtc) {
     "$($result.Out)`n$($result.Err)"
 }
 
+# IP kontejneru ib-gateway v síti Compose pro sondu API (#1992): port 4003 (socat → 4001) se na
+# hostitele nepublikuje. $null = Docker neodpověděl nebo kontejner IP nemá (sonda neproběhne).
+function Get-GatewayAddress {
+    $ps = Invoke-Docker ($compose + @('ps', '-q', 'ib-gateway')) 60
+    $id = "$("$($ps.Out)" -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)".Trim()
+    if ($ps.ExitCode -ne 0 -or -not $id) {
+        Write-Step "VAROVÁNÍ: id kontejneru ib-gateway nejde zjistit (kód $($ps.ExitCode)) — živost se v tomto kroku neměří."
+        return $null
+    }
+    $inspect = Invoke-Docker @('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}', $id) 60
+    $address = "$($inspect.Out)".Trim() -split '\s+' | Where-Object { $_ } | Select-Object -First 1
+    if ($inspect.ExitCode -ne 0 -or -not $address) {
+        Write-Step "VAROVÁNÍ: IP kontejneru ib-gateway nejde zjistit (kód $($inspect.ExitCode)) — živost se v tomto kroku neměří."
+        return $null
+    }
+    $address
+}
+
+# Požadavek přihlášení z UI (#1992); $null = žádný. Poškozený soubor = žádný požadavek s varováním
+# (API ho dalším požadavkem přepíše).
+function Read-LoginRequest {
+    if (-not (Test-Path -LiteralPath $requestFile)) { return $null }
+    try { Get-Content -LiteralPath $requestFile -Raw -Encoding utf8 | ConvertFrom-Json }
+    catch { Write-Step "VAROVÁNÍ: požadavek $requestFile nejde přečíst: $($_.Exception.Message)"; $null }
+}
+
+# Průběh nebo výsledek požadavku přes API (#1992), jen když se liší od zapsaného. Token z .env
+# jménem GEXLENS_API_TOKEN, hodnota se nikdy nevypisuje. Selhání jen varuje: další krok výsledek
+# spočítá znovu (stav kola je uložený před startem Gateway, druhé kolo nezačne).
+function Send-LoginRequestResult($Request, [string]$State, [string]$Detail) {
+    $text = if ($Detail.Length -gt 500) { $Detail.Substring(0, 500) } else { $Detail }
+    if ("$($Request.state)" -eq $State -and "$($Request.detail)" -eq $text) { return }
+    if ($WhatIfPreference) { Write-Step "WhatIf: požadavek ibkr_login → $State ($text)"; return }
+    $token = Get-OpsAlertSetting 'GEXLENS_API_TOKEN'
+    if (-not $token) {
+        Write-Step 'VAROVÁNÍ: GEXLENS_API_TOKEN není v prostředí ani v .env — stav požadavku ibkr_login se nezapíše.'
+        return
+    }
+    $body = @{ id = "$($Request.id)"; state = $State; detail = $text } | ConvertTo-Json -Compress
+    try {
+        Invoke-RestMethod -Method Put -Uri "$apiBase/instance/requests/ibkr_login" -TimeoutSec 10 `
+            -Headers @{ 'X-GEXLens-Token' = $token } -ContentType 'application/json; charset=utf-8' `
+            -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+        Write-Step "Požadavek ibkr_login $($Request.id): $State ($text)"
+    } catch {
+        Write-Step "VAROVÁNÍ: stav požadavku ibkr_login nejde zapsat přes API: $($_.Exception.Message)"
+    }
+}
+
 # Zápis gateway_state.json ($Step z Resolve-GatewayStep nebo stejný tvar)
 function Save-GatewayState($Step) {
     if ($WhatIfPreference) { return $true }
@@ -125,18 +184,23 @@ function Exit-GatewayError([string]$Why, $Round) {
                     State = $state; Reason = 'error'; Detail = $Why; Pushes = $pushes; PushAt = $pushAt; Alerted = [bool]$alerted
                 }))
     }
+    # Otevřený požadavek z UI končí chybou s důvodem; nový požadavek začne nové kolo (#1992)
+    if (Test-LoginRequestOpen $request) { Send-LoginRequestResult $request 'failed' "chyba služby Gateway: $Why" }
     exit 1
 }
 
 $previous = $null
 $saved = $null
+$request = $null
 $manual = [bool]$Login
 for ($round = 1; $round -le $MaxRounds; $round++) {
+    $request = Read-LoginRequest
     $read = Invoke-Instance @('gateway')
     if ($read.ExitCode -ne 0) { Exit-GatewayError "stav stroje nejde přečíst: $(Get-LastLine $read.Err)" $null }
     $target = "$($read.Out)" | ConvertFrom-Json
-    $key = "$($target.state)/$($target.reason)"
-    # Po zásahu se cíl čte znovu: změna během zásahu = další kolo, beze změny = hotovo
+    $key = "$($target.state)/$($target.reason)/$(if (Test-LoginRequestOpen $request) { $request.id })"
+    # Po zásahu se cíl a požadavek čtou znovu: změna během zásahu (role, přepínač, nový požadavek,
+    # jehož spuštění systemd sloučil s běžící službou) = další kolo, beze změny = hotovo
     if ($key -eq $previous) { exit 0 }
     $saved = $target.saved
     if ($target.saved_error) {
@@ -146,26 +210,54 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
     $container = Get-GatewayContainer
     if ($null -eq $container) { Exit-GatewayError 'stav kontejneru ib-gateway nejde zjistit' $null }
     $now = [DateTime]::UtcNow
+    # Požadavek z UI začne nové kolo s plným loginem jako -Login (#1992, Rozhodnuto 14. 12., 4 A)
+    $due = $target.state -eq 'running' -and (Test-LoginRequestDue $request $saved)
     $loginSeen = $false
+    $twoFactorClosed = $false
     if ($target.state -eq 'running' -and (Test-GatewayInRound $saved) -and $saved.push_at) {
         $log = Get-GatewayLog $saved.push_at
         if ($null -eq $log) { Exit-GatewayError 'log ib-gateway nejde přečíst' $null }
         $loginSeen = Test-IbcLoginCompleted $log
+        $twoFactorClosed = Test-IbcTwoFactorClosed $log
     }
     $weekly = Test-WeeklyLoginDue -UtcNow $now -PushAt $(if ($saved) { $saved.push_at })
+    # Živost (#1992): jen přihlášená Gateway mimo kolo loginu; nové kolo sondu nepotřebuje
+    $probe = ''
+    $marketClosed = $false
+    if ($target.state -eq 'running' -and (Test-GatewayUp $container) -and $saved -and
+        "$($saved.reason)" -in 'active', 'unresponsive' -and -not ($manual -or $due -or $weekly)) {
+        $address = Get-GatewayAddress
+        if ($address) { $probe = Test-GatewayApi -HostName $address }
+        if ($probe -and $probe -ne 'ok') { $marketClosed = Test-MarketClosed -UtcNow $now }
+    }
     $step = Resolve-GatewayStep -Target $target.state -TargetReason $target.reason -Container $container `
-        -Saved $saved -LoginSeen $loginSeen -WeeklyDue $weekly -Login:$manual -UtcNow $now
+        -Saved $saved -LoginSeen $loginSeen -TwoFactorClosed $twoFactorClosed -WeeklyDue $weekly `
+        -Login:($manual -or $due) -Probe $probe -MarketClosed $marketClosed -UtcNow $now
     $shown = if ($container) { $container } else { 'kontejner není' }
     $was = if ($saved) { "$($saved.state)/$($saved.reason)$(if ([int]$saved.pushes) { " $($saved.pushes)×" })" } else { 'nic' }
     Write-Step ("Role $($target.role), IBKR na serveru $($target.ibkr_on_server) → Gateway $($target.state) ($($target.reason)); " +
-        "uloženo: $was; kontejner: $shown$(if ($loginSeen) { '; login hotový' })$(if ($weekly) { '; nedělní login' }); " +
+        "uloženo: $was; kontejner: $shown$(if ($probe) { "; API: $probe" })$(if ($loginSeen) { '; login hotový' })" +
+        "$(if ($twoFactorClosed) { '; dialog 2FA zavřený' })$(if ($weekly) { '; nedělní login' })" +
+        "$(if ($due) { "; požadavek ibkr_login $($request.id)" }); " +
         "akce: $($step.Action) → $($step.State)/$($step.Reason)$(if ($step.Detail) { " ($($step.Detail))" })")
+    if ($step.Reason -eq 'unresponsive' -and $marketClosed) {
+        Write-Step 'Trh zavřený: Gateway neodpovídá, restart až v prvním kroku po otevření trhu (Rozhodnuto 14. 12., 2 C).'
+    }
 
     if ($step.Action -ne 'none') {
         if (-not $PSCmdlet.ShouldProcess('ib-gateway', "$($step.Action)$(if ($step.Cold) { ' (plný login)' })")) { exit 0 }
         # Stav kola napřed (nález ověřovatele #1976): když zápis selže, Gateway se nespustí —
         # jinak by každý krok časovače poslal znovu push 1/3 a limit by neplatil
         if ($false -eq (Save-GatewayState $step)) { exit 1 }
+        # Restart kvůli živosti jen při otevřeném trhu (Resolve-GatewayStep), role aktivní plyne
+        # z cíle running: Telegram vysvětlí push, který vzápětí přijde na telefon
+        if ($step.Liveness -and $PSCmdlet.ShouldProcess('Telegram', 'upozornění „Gateway neodpovídá“')) {
+            $since = ConvertTo-UtcDateTime $saved.changed_at
+            $minutes = if ($since) { " $([int][Math]::Floor(($now - $since).TotalMinutes)) min" } else { '' }
+            Send-OpsAlert ("IBKR na serveru: API IB Gateway neodpovídá$minutes, kontejner přitom běží (zaseklá JVM, #1985). " +
+                'Služba Gateway ji restartuje: může přijít push IB Key 1/3, bez potvrzení platí limit 3 pushů.') `
+                -Topic 'ibkr_connection'
+        }
         # restart = stop + up: nová JVM, nový login (push), a `up` po změně compose.server.yml
         # kontejner vytvoří znovu; stop má od compose 10 s, up případně i init svazku.
         # Plný login (nedělní, -Login): před `up` smazat token denního restartu ve svazku,
@@ -200,7 +292,8 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         if (Test-GatewayAlertDue $step.Reason $step.Alerted (Test-MarketClosed -UtcNow $now)) {
             if ($PSCmdlet.ShouldProcess('Telegram', 'upozornění „čeká na přihlášení“')) {
                 Send-OpsAlert ("IBKR na serveru čeká na přihlášení: $($step.Pushes) pushe IB Key bez potvrzení, " +
-                    'Gateway stojí a server jede přes tasty. Nový login: nedělní 22:30, ručně ' +
+                    'Gateway stojí a server jede přes tasty. Nový login: nedělní 22:30, požadavek ibkr_login ' +
+                    '(POST /api/instance/requests), ručně ' +
                     "``sudo -u gex pwsh -NoProfile -File $repo/scripts/gateway-control.ps1 -Login`` na serveru, " +
                     'nebo přepínač IBKR na serveru vypnout a zapnout.') `
                     -Topic 'ibkr_connection'
@@ -211,6 +304,8 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         }
     }
     if ($false -eq (Save-GatewayState $step)) { exit 1 }
+    $result = Resolve-LoginRequestResult $request $step $target.reason
+    if ($result) { Send-LoginRequestResult $request $result.State $result.Detail }
     $previous = $key
     $manual = $false
 }

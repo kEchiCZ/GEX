@@ -1,15 +1,18 @@
-# Služba Gateway na Linux serveru (#1850): zápis role (data/local/instance.json) nebo
-# nastavení stroje (instance_settings.json, přepínač „IBKR na serveru“) spustí
-# gexlens-gateway.service, která IB Gateway zastaví nebo spustí (scripts/gateway-control.ps1).
+# Služba Gateway na Linux serveru (#1850): zápis role (data/local/instance.json),
+# nastavení stroje (instance_settings.json, přepínač „IBKR na serveru“) nebo požadavku
+# přihlášení z UI (requests/ibkr_login.json, #1992) spustí gexlens-gateway.service, která
+# IB Gateway zastaví, spustí nebo přihlásí (scripts/gateway-control.ps1). Adresář requests/
+# zakládá API prvním požadavkem; dokud chybí, systemd hlídá nejbližší existující nadřazený.
 # Instaluje a zapíná scripts/server/bootstrap.sh (UNITS_ENABLE, Rozhodnuto 10. 12. v #1094,
 # 4 A); `systemctl enable` zapne přes Also= i spuštění služby po startu systému.
 # API i engine píšou přes dočasný soubor a přejmenování, PathChanged= to zachytí.
 [Unit]
-Description=GEXLens: hlídá roli a přepínač IBKR serveru (#1850)
+Description=GEXLens: hlídá roli, přepínač IBKR serveru a požadavek přihlášení (#1850, #1992)
 
 [Path]
 PathChanged=/srv/gexlens/data/local/instance.json
 PathChanged=/srv/gexlens/data/local/instance_settings.json
+PathChanged=/srv/gexlens/data/local/requests/ibkr_login.json
 Unit=gexlens-gateway.service
 
 [Install]
