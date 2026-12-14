@@ -10,19 +10,21 @@
 #     IB Gateway má restart "no": po restartu Dockeru ho spustí služba Gateway s pushem IB Key (2 A);
 #     hlídač sám na gex-ib-gateway-1 ani postgres nesahá;
 #   - kontejnery postgres, api, engine, news-engine a frontend; ib-gateway jen, když ho služba
-#     Gateway drží v běhu (gateway_state.json `running`, #1850). `ops` běží jen jako úloha;
+#     Gateway drží v běhu (gateway_state.json `running`, #1850). `ops` běží jen jako úloha.
+#     Výpadek je i pád s restartem od minulého průchodu (nárůst RestartCount, smyčka restartů);
 #   - stav enginu v API, jen na aktivním stroji a při otevřeném trhu: engine běží, ale stav
 #     do API neposílá (> 3 min).
 # Upozornění (téma Noční údržba, Send-OpsAlert) jedno na incident, až po 2 průchodech za sebou
 # a jen při otevřeném trhu (Test-MarketClosed = compute/marketclock.is_market_closed); při zavřeném
 # trhu jen log a problém, který trvá přes otevření trhu, se ohlásí po otevření. Kdo dostal
-# upozornění na výpadek, dostane i konec. Telegram ze serveru jde až s tokenem v .env (F12 #1809,
+# upozornění na výpadek, dostane i konec, i při zavřeném trhu. Telegram ze serveru jde až s tokenem v .env (F12 #1809,
 # 1 A); do té doby Send-OpsAlert zapíše „Telegram není nastavený — upozornění jen v logu“.
 # Server celý dole (Oracle ho zastavil, síť) hlídá zvenku alarm Oracle (3 B, ADMIN-MANUAL kap. 14).
 # Role stroje a cíl Gateway čte jediný parser `python -m gexlens_engine.instance gateway` z .venv
 # repa; v prohlížení hlídač stav enginu nekontroluje (sběr na stroji neběží) a roli, kterou nejde
 # přečíst, hlídá jako aktivní (Rozhodnuto 3. 12., 2 A).
-# Stav incidentu: /var/lib/gexlens-watchdog/state.json (StateDirectory jednotky, vlastník gex).
+# Stav: /var/lib/gexlens-watchdog/state.json (StateDirectory jednotky, vlastník gex): incident,
+# průchody bez Dockeru, poslední restart hlídačem a RestartCount kontejnerů.
 # Log: journalctl -u gexlens-watchdog (exit 1 = potvrzený výpadek, jednotka failed).
 #
 # Ručně (jako gex na serveru):  pwsh -NoProfile -File scripts/server-watchdog.ps1 [-DryRun]
@@ -58,11 +60,11 @@ function Format-Local($Value) {
     $utc.ToLocalTime().ToString('d. M. HH:mm', [Globalization.CultureInfo]::InvariantCulture)
 }
 
-function New-WatchdogState { [pscustomobject]@{ incident = $null; docker_streak = 0; last_restart = $null } }
+function New-WatchdogState { @{ incident = $null; docker_streak = 0; last_restart = $null; restarts = $null } }
 
 function Read-WatchdogState {
     if (-not (Test-Path -LiteralPath $StatePath)) { return New-WatchdogState }
-    try { return Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json }
+    try { return Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json -AsHashtable }
     catch {
         Write-Warning "Stav hlídače $StatePath nejde přečíst ($($_.Exception.Message)) — začínám bez incidentu."
         return New-WatchdogState
@@ -90,15 +92,23 @@ function Get-ServerInstance {
     }
     try { $info = $result.Out | ConvertFrom-Json }
     catch { return [pscustomobject]@{ Role = $null; GatewayExpected = $false; Error = "výstup parseru role není JSON: $(Get-LastLine $result.Out)" } }
-    [pscustomobject]@{ Role = [string]$info.role; GatewayExpected = [bool]($info.saved -and "$($info.saved.state)" -eq 'running'); Error = $null }
+    # Poškozený gateway_state.json: Gateway se tento průchod nehlídá, ale ne potichu
+    if ($info.saved_error) { Write-Warning "Stav služby Gateway nejde přečíst ($($info.saved_error)) — IB Gateway tento průchod nehlídám." }
+    [pscustomobject]@{ Role = [string]$info.role; GatewayExpected = (Test-GatewayHeld $info.saved); Error = $null }
 }
 
-# Kontejnery služeb projektu gex (bez jednorázových `docker compose run`): služba → stav;
-# $null = `docker ps` neodpověděl
+# Kontejnery služeb projektu gex (bez jednorázových `docker compose run`): States (služba → stav)
+# a Restarts (služba → RestartCount); $null = Docker neodpověděl. Kontejner smazaný mezi
+# `ps` a `inspect` (nasazení) vrátí chybu jen za sebe, ostatní řádky platí.
 function Get-ServerContainers {
-    $result = Invoke-Docker @('ps', '-a', '--filter', 'label=com.docker.compose.project=gex',
-        '--filter', 'label=com.docker.compose.oneoff=False', '--format', '{{.Label "com.docker.compose.service"}} {{.State}}')
-    if ($result.ExitCode -ne 0) { return $null }
+    $ids = Invoke-Docker @('ps', '-aq', '--filter', 'label=com.docker.compose.project=gex',
+        '--filter', 'label=com.docker.compose.oneoff=False')
+    if ($ids.ExitCode -ne 0) { return $null }
+    $list = @("$($ids.Out)" -split '\s+' | Where-Object { $_ })
+    if ($list.Count -eq 0) { return ConvertFrom-ServiceStates '' }
+    $result = Invoke-Docker (@('inspect', '--format',
+            '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.RestartCount}}') + $list)
+    if ($result.ExitCode -ne 0 -and -not "$($result.Out)".Trim()) { return $null }
     ConvertFrom-ServiceStates $result.Out
 }
 
@@ -142,8 +152,12 @@ switch ($dockerAction) {
             Save-WatchdogState $saved
             Write-Step 'Docker ani API neodpovídají 2 průchody za sebou → sudo -n systemctl restart docker.'
             $result = Invoke-Native 'sudo' @('-n', '/usr/bin/systemctl', 'restart', 'docker') 300
-            if ($result.ExitCode -ne 0) { Write-Warning "Restart Dockeru skončil kódem $($result.ExitCode): $(Get-LastLine $result.Err)" }
-            if (Wait-DockerReady $ReadyMinutes) {
+            if ($result.ExitCode -ne 0) {
+                # Restart se nespustil (chybí pravidlo sudo, systemd odmítl): text to musí říct
+                $sudoError = "sudo -n systemctl restart docker skončil kódem $($result.ExitCode): $(Get-LastLine $result.Err)"
+                Write-Warning $sudoError
+                $restart = 'error'
+            } elseif (Wait-DockerReady $ReadyMinutes) {
                 # Kontejnery s restart: unless-stopped naběhnou samy, API potřebuje chvíli
                 Start-Sleep -Seconds 30
                 $restart = 'ok'
@@ -157,9 +171,12 @@ switch ($dockerAction) {
 }
 
 $containers = if ($infoOk) { Get-ServerContainers } else { $null }
+$states = if ($containers) { $containers.States } else { $null }
+$restarts = if ($containers) { $containers.Restarts } else { $null }
 # Stav enginu jen na aktivním stroji a při otevřeném trhu (v prohlížení engine nesbírá, #1847)
 $engineAge = if ($apiOk -and $roleAction -ne 'docker-only' -and -not $closed) { Get-EngineAgeMinutes $api } else { $null }
-$problems = @(Get-ServerProblems -InfoOk $infoOk -ApiOk $apiOk -Containers $containers -GatewayExpected $instance.GatewayExpected -EngineAgeMinutes $engineAge)
+$problems = @(Get-ServerProblems -InfoOk $infoOk -ApiOk $apiOk -Containers $states -Restarts $restarts -PreviousRestarts $saved.restarts `
+        -GatewayExpected $instance.GatewayExpected -EngineAgeMinutes $engineAge)
 $step = Resolve-ServerIncident -Saved $saved.incident -Problems $problems -MarketClosed $closed -UtcNow $nowUtc
 $since = if ($step.Incident) { Format-Local $step.Incident.since } elseif ($saved.incident) { Format-Local $saved.incident.since } else { Format-Local $nowUtc }
 $market = if ($closed) { 'trh zavřený' } else { 'trh otevřený' }
@@ -174,8 +191,9 @@ if ($DryRun) {
 $messageArgs = @{ RoleAction = $roleAction; Since = $since; GatewayExpected = $instance.GatewayExpected; RoleError = $instance.Error }
 if ($restart) {
     # Restart se ohlásí jen při otevřeném trhu; upozornění nahradí upozornění incidentu v tomto průchodu
-    $kind = if ($restart -eq 'ok') { 'restarted' } else { 'failed' }
-    $text = Format-ServerWatchdogMessage $kind -Summary $summary @messageArgs
+    $kind = switch ($restart) { 'ok' { 'restarted' } 'failed' { 'failed' } default { 'restart-error' } }
+    $detail = if ($restart -eq 'error') { $sudoError } else { $summary }
+    $text = Format-ServerWatchdogMessage $kind -Summary $detail @messageArgs
     if ($closed) { Write-Step "Trh zavřený — bez upozornění: $text" }
     else {
         Send-WatchdogAlert $text
@@ -200,5 +218,8 @@ switch ($step.Action) {
     }
 }
 
-Save-WatchdogState ([pscustomobject]@{ incident = $step.Incident; docker_streak = $dockerStreak; last_restart = $lastRestart })
-if ($restart -eq 'failed' -or $step.Action -in 'closed', 'alert', 'ongoing') { exit 1 }
+Save-WatchdogState @{
+    incident = $step.Incident; docker_streak = $dockerStreak; last_restart = $lastRestart
+    restarts = $(if ($restarts) { $restarts } else { $saved.restarts })
+}
+if ($restart -in 'failed', 'error' -or $step.Action -in 'closed', 'alert', 'ongoing') { exit 1 }

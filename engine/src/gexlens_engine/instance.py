@@ -12,7 +12,7 @@ Stav stroje žije v `data/local/` a patří jen tomuto stroji. Záloha ani obnov
 - `engine_stopped.json`: potvrzení řádného zastavení: engine po přechodu do prohlížení nebo
   po SIGTERM (`docker stop`, nasazení, #1849) dopsal minutu a recordery a odpojil se od zdrojů.
   Čeká na ně orchestrace přepnutí (#1808), se změnou role ho páruje `role_changed_at`.
-- `gateway_state.json` (#1850) a `idle.json` (#1806) zapisují služby hostitele, API je jen
+- `gateway_state.json` (#1850) a `idle.json` (F9b #2011) zapisují služby hostitele, API je jen
   přeposílá v `GET /instance`. Služba Gateway serveru (`scripts/gateway-control.ps1`) píše
   přes CLI níže (`gateway-state`), tvar souboru tak drží jen tento modul.
 - `versions/<služba>.json`: revize image, kterou služba zapsala při startu (#1848).

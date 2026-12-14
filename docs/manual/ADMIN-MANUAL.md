@@ -2723,13 +2723,17 @@ Protějšek hlídače Dockeru z PC (kap. 13.4 a 13.6). `gexlens-watchdog.timer` 
   (smyčka restartů), `exited` nebo chybějící kontejner je výpadek. `ib-gateway` se počítá, jen když ho služba
   Gateway drží v běhu (`gateway_state.json` `state: running`). Prohlížení, vypnuté IBKR a čekání na přihlášení
   ji zastavují úmyslně (#1850). `ops` běží jen jako úloha (`docker compose run`) a hlídaný není. API, které
-  neodpovídá při běžícím kontejneru `api`, je také výpadek (#1779).
+  neodpovídá při běžícím kontejneru `api`, je také výpadek (#1779). Pád s restartem pozná hlídač podle
+  nárůstu `RestartCount` od minulého průchodu. Stav `restarting` smyčku skoro nikdy neukáže, protože
+  Docker po ≥ 10 s běhu prodlevu restartu nuluje. Upozornění přijde po pádech ve dvou pětiminutových
+  oknech za sebou; nový kontejner po nasazení má počet 0 a výpadkem není.
 - **Stav enginu:** jen na aktivním stroji a při otevřeném trhu. Výpadek je, když engine běží, ale stav
   do API neposlal přes 3 min (`updated_at` v `/status`, engine ho posílá každou minutu).
 - **Upozornění:** téma Noční údržba (`Send-OpsAlert`), text začíná „Server:“. Odejde jedno na incident,
   až po 2 průchodech za sebou, tj. do 10 min, a jen při otevřeném trhu (`Test-MarketClosed`). Při zavřeném
   trhu jen řádek v logu a problém, který trvá přes otevření, se ohlásí po otevření. Kdo dostal upozornění
-  na výpadek, dostane i jeho konec. **Telegram ze serveru jde až s tokenem v `.env` (migrace F12 #1809,
+  na výpadek, dostane i jeho konec, i při zavřeném trhu. Zpráva o konci není upozornění na chybějící data
+  a výpadek ohlášený před zavírkou by jinak zůstal bez konce celý víkend. **Telegram ze serveru jde až s tokenem v `.env` (migrace F12 #1809,
   Rozhodnuto 14. 12. 1 A).** API serveru nemá bránu role a s tokenem by zdvojilo obchodní upozornění PC.
   Do té doby je v logu „Telegram není nastavený — upozornění jen v logu“ a jednotka skončí `failed`
   (exit 1 = potvrzený výpadek).

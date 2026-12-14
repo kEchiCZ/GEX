@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -78,15 +79,32 @@ def test_restart_dockeru_po_dvou_selhanich_a_jednou_za_30_min(
 # ── Kontejnery a stav enginu ───────────────────────────────────────────
 
 
-def test_stav_kontejneru_z_docker_ps() -> None:
-    text = "postgres running\napi running\nengine exited\r\nib-gateway restarting\n\n"
+def test_stav_kontejneru_z_docker_inspect() -> None:
+    text = "postgres running 0\napi running 2\nengine exited 0\r\nib-gateway restarting 7\n\nx y\n"
     assert _pwsh(f"ConvertFrom-ServiceStates '{text}'") == {
-        "postgres": "running",
-        "api": "running",
-        "engine": "exited",
-        "ib-gateway": "restarting",
+        "States": {
+            "postgres": "running",
+            "api": "running",
+            "engine": "exited",
+            "ib-gateway": "restarting",
+        },
+        "Restarts": {"postgres": 0, "api": 2, "engine": 0, "ib-gateway": 7},
     }
-    assert _pwsh("ConvertFrom-ServiceStates ''") == {}
+    assert _pwsh("ConvertFrom-ServiceStates ''") == {"States": {}, "Restarts": {}}
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        ("@{ state = 'running'; reason = 'active' }", True),
+        ("@{ state = 'running'; reason = 'login' }", True),
+        ("@{ state = 'stopped'; reason = 'awaiting_login' }", False),
+        ("@{ state = 'stopped'; reason = 'viewer' }", False),
+        ("$null", False),  # nic uloženého nebo poškozený gateway_state.json
+    ],
+)
+def test_gateway_drzena_sluzbou(saved: str, expected: bool) -> None:
+    assert _pwsh(f"Test-GatewayHeld ([pscustomobject]{saved})") is expected
 
 
 def _problems(
@@ -96,20 +114,41 @@ def _problems(
     api_ok: bool = True,
     gateway: bool = True,
     age: str = "$null",
+    restarts: str = "$null",
+    previous: str = "$null",
 ) -> list[str]:
     containers = _ps_hashtable(ALL_RUNNING if states is None else states)
     result: list[str] = _pwsh(
         f", @(Get-ServerProblems -InfoOk {_ps_bool(info_ok)} -ApiOk {_ps_bool(api_ok)} "
-        f"-Containers {containers} -GatewayExpected {_ps_bool(gateway)} -EngineAgeMinutes {age})"
+        f"-Containers {containers} -Restarts {restarts} -PreviousRestarts {previous} "
+        f"-GatewayExpected {_ps_bool(gateway)} -EngineAgeMinutes {age})"
     )
     return result
 
 
 def test_vse_bezi_bez_problemu() -> None:
     assert _problems() == []
-    # ops běží jen jako úloha (`docker compose run`) a mezi hlídanými není (#1804, revize #1806)
-    assert "ops" not in ALL_RUNNING
     assert _problems(age="2.5") == []
+    # ops běží jen jako úloha (`docker compose run`) a mezi hlídanými není (#1804, revize #1806)
+    assert _problems({**ALL_RUNNING, "ops": "exited"}) == []
+
+
+def test_pad_s_restartem_od_minule_kontroly() -> None:
+    # Smyčku restartů stav `restarting` skoro neukáže (prodleva se po ≥ 10 s běhu nuluje)
+    assert _problems(restarts="@{ engine = 3; api = 0 }", previous="@{ engine = 1; api = 0 }") == [
+        "kontejner engine od minulé kontroly 2× restartoval (pád)"
+    ]
+    # beze změny, nový kontejner po nasazení (pokles na 0) a první průchod nejsou výpadek
+    assert _problems(restarts="@{ engine = 3 }", previous="@{ engine = 3 }") == []
+    assert _problems(restarts="@{ engine = 0 }", previous="@{ engine = 5 }") == []
+    assert _problems(restarts="@{ engine = 4 }", previous="$null") == []
+    assert _problems(restarts="@{ engine = 4 }", previous="@{ api = 0 }") == []
+    # stojící kontejner se hlásí stavem, ne ještě počtem restartů
+    assert _problems(
+        {**ALL_RUNNING, "engine": "restarting"},
+        restarts="@{ engine = 9 }",
+        previous="@{ engine = 1 }",
+    ) == ["kontejner engine: restarting"]
 
 
 def test_zastaveny_engine_a_chybejici_postgres() -> None:
@@ -207,8 +246,10 @@ def test_konec_incidentu_ohlasi_jen_kdo_dostal_upozorneni() -> None:
         "Incident": None,
     }
     assert _incident(_saved(1, False), [], closed=False)["Notify"] is False
-    # konec při zavřeném trhu jen do logu
-    assert _incident(_saved(3, True), [], closed=True)["Notify"] is False
+    # Konec dostane, kdo dostal začátek, i při zavřeném trhu (není to upozornění na chybějící
+    # data; výpadek ohlášený před zavírkou by jinak zůstal bez konce celý víkend)
+    assert _incident(_saved(3, True), [], closed=True)["Notify"] is True
+    assert _incident(_saved(3, False), [], closed=True)["Notify"] is False
 
 
 def test_vypadek_pres_otevreni_trhu_se_ohlasi_po_otevreni() -> None:
@@ -272,6 +313,12 @@ def test_texty_upozorneni() -> None:
         "Server: Docker nenaběhl ani po restartu hlídačem (výpadek od 15. 12. 16:00)."
         " Další restart nejdřív za 30 min; zkontroluj server přes SSH."
     )
+    # sudo -n selhal: restart neproběhl a text to říká (ne „nenaběhl ani po restartu“)
+    assert _message("restart-error", Summary="'sudo -n … skončil kódem 1: heslo'") == (
+        "Server: Docker ani API neodpovídají od 15. 12. 16:00 a restart Dockeru se nepodařilo"
+        " spustit (sudo -n … skončil kódem 1: heslo). Zkontroluj server přes SSH"
+        " a pravidlo sudo z bootstrap.sh; další pokus nejdřív za 30 min."
+    )
     assert _message("up", "docker-only").endswith(" Server je v prohlížení, sběr na něm neběží.")
     assert _message("down", "run-alert", RoleError="'roli nejde přečíst'").endswith(
         " Pozor: roli nejde přečíst — hlídám jako aktivní stroj."
@@ -294,7 +341,8 @@ def test_skript_pouziva_sdilene_brany_a_nesaha_na_gateway() -> None:
     code = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
     docker_calls = [line.strip() for line in code if "Invoke-Docker" in line]
     assert docker_calls == [
-        "$result = Invoke-Docker @('ps', '-a', '--filter', 'label=com.docker.compose.project=gex',"
+        "$ids = Invoke-Docker @('ps', '-aq', '--filter', 'label=com.docker.compose.project=gex',",
+        "$result = Invoke-Docker (@('inspect', '--format',",
     ]
     assert not [line for line in code if "ib-gateway" in line or "compose'" in line]
     assert [line.strip() for line in code if "Invoke-Native 'sudo'" in line] == [
@@ -333,38 +381,51 @@ def test_bootstrap_zapina_hlidac_a_pravidlo_sudo() -> None:
     assert main.index("stage_units") < main.index("stage_watchdog_sudo")
 
 
-# ── Celý průchod skriptu s náhradním Dockerem (jen Linux, CI) ──────────
+# ── Celý průchod skriptu v izolovaném repu (jen Linux, CI) ─────────────
+# Kopie skriptu a knihoven v dočasném „repu“ bez `.env` (Telegram tak poslat nejde) s náhradním
+# `docker` a `sudo` v PATH; `.venv` se připojí odkazem, aby šla brána trhu a role přes Python.
 
-FAKE_DOCKER = """#!/bin/sh
+FAKE_DOCKER = r"""#!/bin/sh
+[ -e "$FAKE_DIR/docker-down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
 case "$1" in
   info) echo 29.0.0 ;;
-  ps) printf 'postgres running\\napi running\\nengine exited\\n'
-      printf 'news-engine running\\nfrontend running\\n' ;;
+  ps) printf 'a1\nb2\nc3\nd4\ne5\n' ;;
+  inspect)
+    printf 'postgres running 0\napi running 0\nengine exited 0\n'
+    printf 'news-engine running %s\nfrontend running 0\n' "$(cat "$FAKE_DIR/news-restarts")" ;;
   *) echo "neočekávané volání docker $*" >&2; exit 3 ;;
 esac
 """
 
+FAKE_SUDO = r"""#!/bin/sh
+echo "$*" >> "$FAKE_DIR/sudo.log"
+"""
+
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="hlídač serveru je jen pro Linux")
-def test_pruchody_skriptu_incident_a_stav(tmp_path: Path) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    docker = bin_dir / "docker"
-    docker.write_text(FAKE_DOCKER, encoding="utf-8")
-    docker.chmod(0o755)
+def test_pruchody_skriptu_incident_restart_a_stav(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy2(SCRIPT, repo / "scripts" / SCRIPT.name)
+    shutil.copytree(REPO / "scripts" / "lib", repo / "scripts" / "lib")
+    if (REPO / ".venv").exists():
+        (repo / ".venv").symlink_to(REPO / ".venv")
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    for name, body in (("docker", FAKE_DOCKER), ("sudo", FAKE_SUDO)):
+        path = fake / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+    (fake / "news-restarts").write_text("0", encoding="utf-8")
     state = tmp_path / "state.json"
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        # Telegram se v testu nikdy neposílá
-        "GEXLENS_PUSH_TELEGRAM_TOKEN": "",
-        "GEXLENS_PUSH_TELEGRAM_CHAT_ID": "",
-    }
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GEXLENS_")}
+    env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_DIR=str(fake))
 
-    def run() -> subprocess.CompletedProcess[str]:
+    def run(*extra: str) -> subprocess.CompletedProcess[str]:
         assert PWSH is not None
         return subprocess.run(
-            [PWSH, "-NoProfile", "-File", str(SCRIPT), "-StatePath", str(state)],
+            [PWSH, "-NoProfile", "-File", str(repo / "scripts" / SCRIPT.name)]
+            + ["-StatePath", str(state), "-ReadyMinutes", "0", *extra],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -373,32 +434,51 @@ def test_pruchody_skriptu_incident_a_stav(tmp_path: Path) -> None:
             check=False,
         )
 
+    def saved() -> Any:
+        return json.loads(state.read_text(encoding="utf-8-sig"))
+
     first = run()
     assert first.returncode == 0, first.stdout + first.stderr
     assert "Možný výpadek" in first.stdout
-    saved = json.loads(state.read_text(encoding="utf-8-sig"))
-    assert saved["incident"]["streak"] == 1
     # API na :8010 v testu neběží: hlásí se vedle stojícího enginu
-    assert saved["incident"]["problems"] == [
+    assert saved()["incident"]["problems"] == [
         "kontejner engine: exited",
         "API :8010 neodpovídá, kontejner api přitom běží",
     ]
-    assert saved["docker_streak"] == 0
-    assert saved["last_restart"] is None
+    assert saved()["incident"]["streak"] == 1
+    assert saved()["restarts"]["news-engine"] == 0
+    # druhý průchod potvrdí výpadek (upozornění, nebo při zavřeném trhu jen log): exit 1
+    (fake / "news-restarts").write_text("2", encoding="utf-8")
     second = run()
-    # druhý průchod potvrdí výpadek: upozornění (otevřený trh) nebo jen log (zavřený), exit 1
     assert second.returncode == 1, second.stdout + second.stderr
-    saved = json.loads(state.read_text(encoding="utf-8-sig"))
-    assert saved["incident"]["streak"] == 2
-    assert PWSH is not None
-    dry = subprocess.run(
-        [PWSH, "-NoProfile", "-File", str(SCRIPT), "-StatePath", str(state), "-DryRun"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=env,
-        timeout=180,
-        check=False,
+    assert saved()["incident"]["streak"] == 2
+    assert (
+        "kontejner news-engine od minulé kontroly 2× restartoval (pád)"
+        in (saved()["incident"]["problems"])
     )
+    # -DryRun nic neukládá
+    dry = run("-DryRun")
     assert "DryRun:" in dry.stdout
-    assert json.loads(state.read_text(encoding="utf-8-sig"))["incident"]["streak"] == 2
+    assert saved()["incident"]["streak"] == 2
+
+    # Docker ani API neodpovídají: restart až na druhém průchodu, pak nejvýš jednou za 30 min
+    (fake / "docker-down").write_text("", encoding="utf-8")
+    run()
+    assert saved()["docker_streak"] == 1
+    assert not (fake / "sudo.log").exists()
+    restart = run()
+    assert restart.returncode == 1, restart.stdout + restart.stderr
+    assert (fake / "sudo.log").read_text(encoding="utf-8").splitlines() == [
+        "-n /usr/bin/systemctl restart docker"
+    ]
+    assert saved()["last_restart"] is not None
+    held = run()
+    assert "další restart nejdřív po 30 min" in held.stdout
+    assert len((fake / "sudo.log").read_text(encoding="utf-8").splitlines()) == 1
+    # Docker je zpět: incident skončí, počítadlo se vynuluje, čas restartu zůstane
+    (fake / "docker-down").unlink()
+    (fake / "news-restarts").write_text("2", encoding="utf-8")
+    run()
+    after = saved()
+    assert after["docker_streak"] == 0
+    assert after["last_restart"] is not None
