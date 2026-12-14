@@ -306,6 +306,15 @@ function Test-IbcLoginCompleted([AllowEmptyString()][AllowNull()][string]$LogTex
     "$LogText" -match 'IBC: Login has completed'
 }
 
+# Zavřel se dialog 2FA posledního pushe? (#1995) $LogText jako u Test-IbcLoginCompleted. IBC píše
+# `IBC: detected dialog entitled: Second Factor Authentication; event=Closed` po vypršení pushe
+# i po potvrzení (pak následuje login). Dialog visel 11,6–17,1 min (#1995, 13. 12. ještě 14:52 min
+# při zastavení po 3. pushi), takže pevný odstup 15 min nezaručí, že předchozí push vypršel.
+# Čistá funkce kvůli testům.
+function Test-IbcTwoFactorClosed([AllowEmptyString()][AllowNull()][string]$LogText) {
+    "$LogText" -match 'Second Factor Authentication; event=Closed'
+}
+
 # Běží kolo loginu? (#1976) Uložený stav `login`, nebo `error` s počítadlem pushů: start, který
 # Docker ohlásil jako chybu, mohl push poslat, a chyba nesmí počítadlo vynulovat. Čistá funkce.
 function Test-GatewayInRound($Saved) {
@@ -321,17 +330,36 @@ function Test-GatewayInRound($Saved) {
 #   $Saved                  `saved` z téhož výstupu ($null = služba nic neuložila nebo soubor
 #                           nejde přečíst); pole state, reason, pushes, push_at, alerted
 #   $LoginSeen              Test-IbcLoginCompleted nad logem od posledního startu (jen v kole)
+#   $TwoFactorClosed        Test-IbcTwoFactorClosed nad týmž logem (jen v kole, #1995)
 #   $WeeklyDue              Test-WeeklyLoginDue
-#   $Login                  ruční nové kolo (`gateway-control.ps1 -Login`, nasazení)
+#   $Login                  nové kolo s plným loginem: ruční `gateway-control.ps1 -Login`
+#                           a požadavek `ibkr_login` z UI (Test-LoginRequestDue, #1992)
+#   $Probe                  sonda API Test-GatewayApi (#1992): ok | timeout | refused | closed |
+#                           error; '' = neproběhla (nic se z ní nehádá, stav zůstává)
+#   $MarketClosed           Test-MarketClosed; potřeba jen při selhání sondy
 # Vrací Action (start | restart | stop | none), Cold (plný login: před startem smazat token
-# denního restartu `autorestart` — nedělní login a -Login) a nový stav: State (skutečný stav
-# kontejneru po akci), Reason, Pushes, PushAt (UTC), Alerted, Detail. Limit pushů (Rozhodnuto 10. 12., 2 A): IBC se sám znovu nepřihlašuje
-# (RELOGIN_AFTER_TWOFA_TIMEOUT=no, restart "no"), takže každý start Gateway je právě jeden
-# push. Bez loginu se další start smí až $PushWaitMinutes po předchozím (29. 11. dialog visel
-# 12–14,5 min), po $MaxPushes služba Gateway zastaví a čeká na přihlášení. Z čekání vede ven
-# jen nedělní login, ruční -Login a změna role nebo přepínače (přes stav viewer / ibkr_off).
-# Přihlášená běžící Gateway se restartuje jen nedělním loginem nebo ručně: zápis role nebo
-# nastavení (.path) push nepošle.
+# denního restartu `autorestart` — nedělní login a -Login), Liveness (restart kvůli živosti,
+# služba posílá Telegram) a nový stav: State (skutečný stav kontejneru po akci), Reason,
+# Pushes, PushAt (UTC), Alerted, Detail. Limit pushů (Rozhodnuto 10. 12., 2 A): IBC se sám
+# znovu nepřihlašuje (RELOGIN_AFTER_TWOFA_TIMEOUT=no, restart "no"), takže každý start Gateway
+# je právě jeden push. Bez loginu se další start smí až po zavření dialogu 2FA předchozího pushe
+# a nejdřív $PushWaitMinutes po něm, bez řádku o zavření po $PushMaxWaitMinutes (#1995,
+# Rozhodnuto 14. 12., 3 A; zavření nejdřív po 15 min drží odstup i pro odmítnutý push); po
+# $MaxPushes služba Gateway zastaví a čeká na přihlášení, také až po zavření dialogu. Z čekání
+# vede ven jen nedělní login, ruční -Login nebo požadavek a změna role nebo přepínače (přes
+# stav viewer / ibkr_off).
+# Živost (#1992, nález #1985; Rozhodnuto 14. 12., 1 A a 2 C): přihlášená Gateway, jejíž API
+# neodpovídá, má stav `unresponsive`; od kdy, drží `changed_at` uloženého stavu (soubor se beze
+# změny nepřepisuje, detail je proto stálý). Odpověď API ji vrátí na `active`. Restart = push 1/3
+# až po $UnresponsiveMinutes a jen při otevřeném trhu; při zavřeném trhu stav zůstává a restart
+# přijde v prvním kroku po otevření. Jeden restart na výpadek (Rozhodnuto 14. 12., 5 A): LivenessAt
+# (`liveness_at`) drží čas restartu kvůli živosti napříč stavy, dokud API neodpoví; neodpoví-li
+# ani po něm, další restart nepřijde, jen RestartFailed (služba pošle jedno upozornění, `alerted`).
+# Práh: 10 min = 3. krok časovače po sobě; `changed_at`
+# prvního selhání zapisuje Python o sekundy později než čas kroku a sonda trvá do 10 s, proto
+# 9,5 (krok z .path mezi kroky časovače tak restartuje nejdřív v 9,5. minutě).
+# Přihlášená běžící Gateway se jinak restartuje jen nedělním loginem, ručně nebo požadavkem:
+# zápis role nebo nastavení (.path) push nepošle.
 function Resolve-GatewayStep {
     param(
         [Parameter(Mandatory)][ValidateSet('running', 'stopped')][string]$Target,
@@ -339,11 +367,16 @@ function Resolve-GatewayStep {
         [AllowEmptyString()][AllowNull()][string]$Container = '',
         $Saved,
         [bool]$LoginSeen = $false,
+        [bool]$TwoFactorClosed = $false,
         [bool]$WeeklyDue = $false,
         [switch]$Login,
+        [AllowEmptyString()][AllowNull()][string]$Probe = '',
+        [bool]$MarketClosed = $false,
         [Parameter(Mandatory)][DateTime]$UtcNow,
         [int]$MaxPushes = 3,
-        [int]$PushWaitMinutes = 15
+        [int]$PushWaitMinutes = 15,
+        [int]$PushMaxWaitMinutes = 25,
+        [double]$UnresponsiveMinutes = 9.5
     )
     $now = ConvertTo-UtcDateTime $UtcNow
     $up = Test-GatewayUp $Container
@@ -351,16 +384,19 @@ function Resolve-GatewayStep {
     $pushes = if ($Saved -and $Saved.pushes) { [int]$Saved.pushes } else { 0 }
     $pushAt = if ($Saved) { ConvertTo-UtcDateTime $Saved.push_at } else { $null }
     $alerted = [bool]($Saved -and $Saved.alerted)
+    # Restart kvůli živosti, po kterém API ještě neodpovědělo (5 A); drží se napříč stavy
+    $liveAt = if ($Saved) { ConvertTo-UtcDateTime $Saved.liveness_at } else { $null }
 
-    $step = { param($Action, $State, $Reason, $Pushes, $PushAt, $Alerted, $Detail, [bool]$Cold = $false)
+    $step = { param($Action, $State, $Reason, $Pushes, $PushAt, $Alerted, $Detail, [bool]$Cold = $false, [bool]$Liveness = $false)
         [pscustomobject]@{
-            Action = $Action; Cold = $Cold; State = $State; Reason = $Reason; Pushes = $Pushes
-            PushAt = $PushAt; Alerted = $Alerted; Detail = $Detail
+            Action = $Action; Cold = $Cold; Liveness = $Liveness; State = $State; Reason = $Reason
+            Pushes = $Pushes; PushAt = $PushAt; Alerted = $Alerted; Detail = $Detail
+            LivenessAt = $liveAt; RestartFailed = $false
         }
     }
     # Start Gateway = push $n z $MaxPushes (restart = stop + up: nová JVM, nový login)
-    $push = { param([int]$n, [bool]$Cold = $false)
-        & $step $(if ($up) { 'restart' } else { 'start' }) 'running' 'login' $n $now $false "push IB Key $n/$MaxPushes" $Cold
+    $push = { param([int]$n, [bool]$Cold = $false, [bool]$Liveness = $false)
+        & $step $(if ($up) { 'restart' } else { 'start' }) 'running' 'login' $n $now $false "push IB Key $n/$MaxPushes" $Cold $Liveness
     }
     $upState = if ($up) { 'running' } else { 'stopped' }
 
@@ -378,7 +414,9 @@ function Resolve-GatewayStep {
         'login' {
             if ($LoginSeen -and $up) { return & $step 'none' 'running' 'active' 0 $pushAt $false $null }
             if ($LoginSeen) { return & $push 1 }  # po loginu skončila: nové kolo
-            $waited = ($null -eq $pushAt) -or (($now - $pushAt).TotalMinutes -ge $PushWaitMinutes)
+            $minutes = if ($pushAt) { ($now - $pushAt).TotalMinutes } else { $null }
+            $waited = ($null -eq $minutes) -or ($minutes -ge $PushMaxWaitMinutes) -or
+                ($TwoFactorClosed -and $minutes -ge $PushWaitMinutes)
             if (-not $waited) {
                 # Předchozí push ještě platí, i když IBC mezitím skončil (stav = kontejner)
                 return & $step 'none' $upState 'login' $pushes $pushAt $false "push IB Key $pushes/$MaxPushes"
@@ -389,12 +427,161 @@ function Resolve-GatewayStep {
             return & $step $(if ($up) { 'stop' } else { 'none' }) 'stopped' 'awaiting_login' $pushes $pushAt $alerted $detail
         }
         default {
-            # active, viewer, ibkr_off, error nebo nic uloženého
+            # active, unresponsive, viewer, ibkr_off, error nebo nic uloženého
             if ($WeeklyDue) { return & $push 1 $true }
             if (-not $up) { return & $push 1 }
-            return & $step 'none' 'running' 'active' 0 $pushAt $false $null
+            $failed = $Probe -and $Probe -ne 'ok'
+            $stuck = 'API Gateway neodpovídá'
+            # `alerted` u unresponsive = upozornění „restart nepomohl“ odešlo
+            $stuckAlerted = $savedReason -eq 'unresponsive' -and $alerted
+            if ($savedReason -eq 'unresponsive' -and -not $Probe) {
+                return & $step 'none' 'running' 'unresponsive' 0 $pushAt $stuckAlerted $stuck
+            }
+            if (-not $failed) {
+                $liveAt = $null  # API odpovědělo: další výpadek smí zase restartovat
+                return & $step 'none' 'running' 'active' 0 $pushAt $false $null
+            }
+            $since = if ($savedReason -eq 'unresponsive') { ConvertTo-UtcDateTime $Saved.changed_at } else { $now }
+            $long = ($null -eq $since) -or (($now - $since).TotalMinutes -ge $UnresponsiveMinutes)
+            if ($long -and $liveAt) {
+                # Jeden restart na výpadek (Rozhodnuto 14. 12., 5 A): po restartu kvůli živosti API
+                # neodpovědělo, další by nepomohl — jen stav a jedno upozornění (RestartFailed)
+                $result = & $step 'none' 'running' 'unresponsive' 0 $pushAt $stuckAlerted $stuck
+                $result.RestartFailed = $true
+                return $result
+            }
+            if ($long -and -not $MarketClosed) {
+                $liveAt = $now
+                return & $push 1 $false $true
+            }
+            return & $step 'none' 'running' 'unresponsive' 0 $pushAt $stuckAlerted $stuck
         }
     }
+}
+
+# Odpovídá API IB Gateway? (#1992, nález #1985; Rozhodnuto 14. 12. v #1094, 1 A) Stav kontejneru
+# `running` nestačí: od 1. 12. byla JVM zaseklá (160–190 % CPU, žádný řádek IBC, engine
+# 1 234× za den `TimeoutError`) a jádro přijímá TCP spojení i za zaseklou JVM. Sonda pošle úvod
+# každého připojení přes API (handshake TWS API jako ib_async: `API\0`, délka a rozsah verzí
+# `v157..178`) a čeká na odpověď s verzí serveru. Bez clientId a startApi Gateway žádného klienta
+# nezaloží a IBC nic nezaloguje (pokus na serveru 13. 12.: verze 178 za 8 ms); žádné přihlašovací
+# údaje. Vrací ok | timeout | refused | closed | error.
+function Test-GatewayApi {
+    param(
+        [Parameter(Mandatory)][string]$HostName,
+        [int]$Port = 4003,
+        [int]$TimeoutMs = 10000
+    )
+    $client = [Net.Sockets.TcpClient]::new()
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        if (-not $client.ConnectAsync($HostName, $Port).Wait($TimeoutMs)) { return 'timeout' }
+        $stream = $client.GetStream()
+        $hello = Get-ApiHandshakeBytes
+        $stream.Write($hello, 0, $hello.Length)
+        $head = Read-StreamBytes $stream 4 $watch $TimeoutMs
+        if ($null -eq $head) { return 'closed' }
+        $length = [int](([uint32]$head[0] -shl 24) -bor ([uint32]$head[1] -shl 16) -bor ([uint32]$head[2] -shl 8) -bor $head[3])
+        if ($length -lt 1 -or $length -gt 4096) { return 'error' }
+        $payload = Read-StreamBytes $stream $length $watch $TimeoutMs
+        if ($null -eq $payload) { return 'closed' }
+        if ($null -eq (ConvertFrom-ApiHandshake $payload)) { return 'error' }
+        'ok'
+    } catch {
+        $inner = $_.Exception
+        while ($inner.InnerException) { $inner = $inner.InnerException }
+        if ($inner -is [TimeoutException]) { return 'timeout' }
+        if ($inner -is [Net.Sockets.SocketException]) {
+            switch ("$($inner.SocketErrorCode)") {
+                'ConnectionRefused' { return 'refused' }
+                'TimedOut' { return 'timeout' }
+                { $_ -in 'ConnectionReset', 'ConnectionAborted', 'Shutdown' } { return 'closed' }
+            }
+        }
+        'error'
+    } finally {
+        $client.Dispose()
+    }
+}
+
+# Úvod připojení přes TWS API (#1992): `API\0` + délka (4 bajty big-endian) + `v157..178`
+function Get-ApiHandshakeBytes {
+    $versions = [Text.Encoding]::ASCII.GetBytes('v157..178')
+    $length = [byte[]]@(0, 0, 0, $versions.Length)
+    , ([byte[]]([Text.Encoding]::ASCII.GetBytes("API`0") + $length + $versions))
+}
+
+# Verze serveru z odpovědi Gateway na úvod (#1992): `verze\0čas připojení\0`; $null = cizí tvar.
+# Čistá funkce kvůli testům.
+function ConvertFrom-ApiHandshake([byte[]]$Payload) {
+    $fields = [Text.Encoding]::ASCII.GetString($Payload) -split "`0"
+    $version = 0
+    if ($fields.Count -ge 2 -and [int]::TryParse($fields[0], [ref]$version) -and $version -gt 0) { return $version }
+    $null
+}
+
+# Přečte přesně $Count bajtů do vypršení $TimeoutMs od startu $Watch; $null = spojení skončilo
+function Read-StreamBytes($Stream, [int]$Count, $Watch, [int]$TimeoutMs) {
+    $buffer = [byte[]]::new($Count)
+    $offset = 0
+    while ($offset -lt $Count) {
+        $left = $TimeoutMs - [int]$Watch.ElapsedMilliseconds
+        if ($left -le 0) { throw [TimeoutException]::new('API Gateway neodpověděla včas') }
+        $Stream.ReadTimeout = $left
+        $read = $Stream.Read($buffer, $offset, $Count - $offset)
+        if ($read -eq 0) { return $null }
+        $offset += $read
+    }
+    , $buffer
+}
+
+# Čas na celé sekundy UTC: API zapisuje `requested_at` a služba `push_at` bez zlomků (#1992)
+function ConvertTo-UtcSecond($Value) {
+    $utc = ConvertTo-UtcDateTime $Value
+    if ($null -eq $utc) { return $null }
+    $utc.AddTicks(-($utc.Ticks % [TimeSpan]::TicksPerSecond))
+}
+
+# Otevřený požadavek přihlášení z UI? (#1992) $Request = obsah data/local/requests/ibkr_login.json
+# přes ConvertFrom-Json ($null = žádný); tvar zapisuje API (`POST /instance/requests`, #1848).
+# Čistá funkce kvůli testům.
+function Test-LoginRequestOpen($Request) {
+    if (-not $Request -or "$($Request.kind)" -ne 'ibkr_login' -or -not "$($Request.id)") { return $false }
+    if ("$($Request.state)" -notin 'pending', 'running') { return $false }
+    try { $null -ne (ConvertTo-UtcDateTime $Request.requested_at) } catch { $false }
+}
+
+# Začne požadavek nové kolo loginu? (#1992, Rozhodnuto 14. 12., 4 A) Požadavek splní jen kolo,
+# které začalo po něm: poslední start Gateway (`push_at` uloženého stavu) je starší než požadavek,
+# nebo žádný není. I během běžícího kola tak začne nové s pushem 1/3 („mám telefon v ruce“).
+# Stav kola se zapisuje před startem Gateway, takže požadavek nespustí druhé kolo, ani když
+# zápis jeho průběhu přes API selže. Čistá funkce kvůli testům.
+function Test-LoginRequestDue($Request, $Saved) {
+    if (-not (Test-LoginRequestOpen $Request)) { return $false }
+    $pushAt = if ($Saved) { ConvertTo-UtcSecond $Saved.push_at } else { $null }
+    ($null -eq $pushAt) -or ($pushAt -lt (ConvertTo-UtcSecond $Request.requested_at))
+}
+
+# Průběh nebo výsledek požadavku přihlášení po kroku služby (#1992) — čistá funkce kvůli testům.
+# $Step z Resolve-GatewayStep, $TargetReason z cíle. Vrací @{ State; Detail } pro
+# `PUT /instance/requests/ibkr_login`, nebo $null (žádný otevřený požadavek, kolo po něm nezačalo):
+#   role prohlížení / vypnutý přepínač  failed s důvodem, Gateway se nespustí
+#   kolo běží (login)                    running „push IB Key n/3“
+#   login hotový (active, unresponsive)  done
+#   čeká na přihlášení                   failed „3 pushe IB Key bez potvrzení“
+function Resolve-LoginRequestResult($Request, $Step, [string]$TargetReason) {
+    if (-not (Test-LoginRequestOpen $Request)) { return $null }
+    $result = { param($State, $Detail) [pscustomobject]@{ State = $State; Detail = $Detail } }
+    if ($TargetReason -eq 'viewer') { return & $result 'failed' 'role prohlížení: IBKR drží aktivní stroj, Gateway se nespouští' }
+    if ($TargetReason -eq 'ibkr_off') { return & $result 'failed' 'přepínač „IBKR na serveru“ je vypnutý, Gateway se nespouští' }
+    $pushAt = ConvertTo-UtcSecond $Step.PushAt
+    if ($null -eq $pushAt -or $pushAt -lt (ConvertTo-UtcSecond $Request.requested_at)) { return $null }
+    switch ("$($Step.Reason)") {
+        'login' { return & $result 'running' "$($Step.Detail)" }
+        { $_ -in 'active', 'unresponsive' } { return & $result 'done' 'IBKR na serveru přihlášené' }
+        'awaiting_login' { return & $result 'failed' "$($Step.Detail)" }
+    }
+    $null
 }
 
 # Poslat upozornění „IBKR na serveru čeká na přihlášení“? (#1976, AGENTS.md: zavřený trh =

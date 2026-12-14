@@ -16,6 +16,20 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-14 — kontejner IB Gateway `running` týden, ale JVM zaseklá a nikdo o tom nevěděl (#1985, #1992).**
+  Od 1. 12. na serveru java 160–190 % CPU, žádný řádek IBC a engine 1 234× za den `API connection
+  failed: TimeoutError()`; služba Gateway viděla jen `docker compose ps` = `running`. Jádro přijímá
+  TCP spojení i za zaseklou JVM, takže ani kontrola portu nestačí (správce gnzsnz/ib-gateway-docker,
+  diskuse #124). → Živost služby měřit jejím vlastním protokolem (úvod připojení TWS API: verze
+  serveru, bez clientId), ne stavem kontejneru ani otevřeným portem. Test atrapou: `TcpListener`
+  bez `Accept` napodobí zaseklou JVM (spojení přijato, odpověď nepřijde).
+- **2026-12-14 — odstup 15 min mezi pushi IB Key stál na jednom měření (#1995).**
+  Limit pushů (#1976) bral „dialog 2FA visel 12–14,5 min“ z jediné noci 29. 11. Log 13. 12. ukázal
+  1 026 s (17,1 min) a dialog 3. pushe ještě otevřený, když ho služba po 15 min zastavila.
+  → Časový limit odvozený z jednoho vzorku nahradit událostí, když ji systém loguje (IBC:
+  `Second Factor Authentication; event=Closed`), a čas nechat jen jako pojistku; log číst od startu
+  nové JVM, ne od chvíle před zastavením staré (ta může zalogovat zavření svého dialogu).
+
 - **2026-12-13 — předfiltr v SQL zpomalil denní cestu 4× (#2002): `OR` z `NOT EXISTS` plánovač hashuje z celé tabulky.**
   Předfiltr vyhodnocení predikcí „aspoň jedno okno z 8 bez outcome“ (`OR` osmi `NOT EXISTS`) zpomalil
   dávku 5 000 predikcí z ~1 s na 5,2 s a denní cestu z 16 s na 64 s. `EXPLAIN ANALYZE` ukázal

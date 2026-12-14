@@ -338,13 +338,23 @@ class GatewayReason(StrEnum):
     #: po `GATEWAY_MAX_PUSHES` nepotvrzených pushích Gateway stojí a čeká na přihlášení (#1976,
     #: ADR-0063 bod 11); server jede přes tasty
     AWAITING_LOGIN = "awaiting_login"
+    #: kontejner běží, ale API Gateway neodpovídá na úvod připojení (#1992, nález #1985 zaseklá
+    #: JVM); od kdy, říká `changed_at` (služba stav beze změny nepřepisuje). Po 10 min při
+    #: otevřeném trhu služba Gateway restartuje.
+    UNRESPONSIVE = "unresponsive"
 
 
 #: Délka `detail` v `gateway_state.json`, stejný strop jako u požadavků z UI
 GATEWAY_DETAIL_MAX = 500
 
-#: Výchozí hodnoty polí kola loginu (#1976); soubor ze služby před F18b je nemá
-_GATEWAY_LOGIN_DEFAULTS: dict[str, object] = {"pushes": 0, "push_at": None, "alerted": False}
+#: Výchozí hodnoty polí kola loginu (#1976) a živosti (#1992); soubor ze služby před F18b
+#: a F18b-2 je nemá
+_GATEWAY_LOGIN_DEFAULTS: dict[str, object] = {
+    "pushes": 0,
+    "push_at": None,
+    "alerted": False,
+    "liveness_at": None,
+}
 
 
 def read_ibkr_on_server(data_dir: Path) -> bool:
@@ -382,6 +392,7 @@ def write_gateway_state(
     pushes: int = 0,
     push_at: dt.datetime | None = None,
     alerted: bool = False,
+    liveness_at: dt.datetime | None = None,
     now: Callable[[], dt.datetime] = _utcnow,
 ) -> bool:
     """Zapíše `gateway_state.json`, jen když se něco změnilo; vrací, zda psal.
@@ -390,8 +401,11 @@ def write_gateway_state(
     nastavení stroje, po startu systému a z časovače každých 5 min (#1976) a beze změny soubor
     nepřepisuje. Pole kola loginu (#1976): `pushes` = počet startů Gateway v kole, `push_at` =
     čas posledního startu (po úspěšném loginu zůstává kvůli nedělnímu loginu), `alerted` =
-    upozornění „čeká na přihlášení“ odešlo. Chybějící pole (soubor ze služby před #1976) mají
-    výchozí hodnoty, takže se kvůli nim soubor nepřepíše. Poškozený soubor se přepíše novým stavem.
+    upozornění „čeká na přihlášení“ (u `unresponsive` „restart nepomohl“) odešlo. `liveness_at`
+    (#1992, Rozhodnuto 14. 12., 5 A) = čas restartu kvůli živosti, po kterém API ještě neodpovědělo:
+    další restart kvůli živosti nepřijde, první odpověď API pole vymaže. Chybějící pole (soubor ze
+    služby před #1976 a #1992) mají výchozí hodnoty, takže se kvůli nim soubor nepřepíše. Poškozený
+    soubor se přepíše novým stavem.
     """
     if pushes < 0:
         raise ValueError(f"pushes má být ≥ 0, je {pushes}")
@@ -403,6 +417,9 @@ def write_gateway_state(
         "pushes": pushes,
         "push_at": _iso(push_at.replace(microsecond=0)) if push_at is not None else None,
         "alerted": alerted,
+        "liveness_at": (
+            _iso(liveness_at.replace(microsecond=0)) if liveness_at is not None else None
+        ),
     }
     try:
         current = read_local_object(data_dir, GATEWAY_STATE_FILE)
@@ -438,6 +455,7 @@ def read_gateway_state(data_dir: Path) -> dict[str, object] | None:
         raise InstanceError(f"{path}: `alerted` má být true nebo false, je {alerted!r}")
     detail = data.get("detail")
     push_at = _parse_utc(data.get("push_at"), path, "push_at")
+    liveness_at = _parse_utc(data.get("liveness_at"), path, "liveness_at")
     changed_at = _parse_utc(data.get("changed_at"), path, "changed_at")
     return {
         "state": state.value,
@@ -446,6 +464,7 @@ def read_gateway_state(data_dir: Path) -> dict[str, object] | None:
         "pushes": _non_negative_int(data.get("pushes", 0), path, "pushes"),
         "push_at": _iso(push_at) if push_at is not None else None,
         "alerted": alerted,
+        "liveness_at": _iso(liveness_at) if liveness_at is not None else None,
         "changed_at": _iso(changed_at) if changed_at is not None else None,
     }
 
@@ -846,7 +865,8 @@ def main(argv: list[str] | None = None) -> int:
     - `gateway`: JSON s rolí, přepínačem IBKR, cílovým stavem Gateway (`gateway_target`)
       a uloženým stavem služby `saved` (`read_gateway_state`, #1976); poškozený
       `gateway_state.json` dá `saved: null` a text chyby v `saved_error`, cíl platí dál;
-    - `gateway-state STAV DŮVOD [--detail TEXT] [--pushes N] [--push-at ISO] [--alerted]`:
+    - `gateway-state STAV DŮVOD [--detail TEXT] [--pushes N] [--push-at ISO] [--alerted]
+      [--liveness-at ISO]`:
       zapíše `gateway_state.json` (jen při změně) a vypíše `changed` nebo `unchanged`.
     Neplatný soubor role nebo nastavení stroje = text chyby na stderr a kód 2.
     """
@@ -875,6 +895,9 @@ def main(argv: list[str] | None = None) -> int:
     state_cmd.add_argument("--pushes", type=int, default=0, help="počet startů v kole loginu")
     state_cmd.add_argument("--push-at", default=None, help="čas posledního startu, ISO 8601")
     state_cmd.add_argument("--alerted", action="store_true", help="upozornění odešlo")
+    state_cmd.add_argument(
+        "--liveness-at", default=None, help="čas restartu kvůli živosti (#1992), ISO 8601"
+    )
     args = parser.parse_args(argv)
     data_dir: Path = args.data_dir
     try:
@@ -901,6 +924,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.pushes < 0:
                 raise InstanceError(f"--pushes má být ≥ 0, je {args.pushes}")
             push_at = _parse_utc(args.push_at, Path("--push-at"), "push_at")
+            liveness_at = _parse_utc(args.liveness_at, Path("--liveness-at"), "liveness_at")
             changed = write_gateway_state(
                 data_dir,
                 GatewayState(args.state),
@@ -909,6 +933,7 @@ def main(argv: list[str] | None = None) -> int:
                 pushes=args.pushes,
                 push_at=push_at,
                 alerted=args.alerted,
+                liveness_at=liveness_at,
             )
             print("changed" if changed else "unchanged")
     except InstanceError as exc:

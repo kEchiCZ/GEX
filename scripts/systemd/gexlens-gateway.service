@@ -1,6 +1,7 @@
 # IB Gateway podle role stroje a přepínače „IBKR na serveru“ (#1850, ADR-0063 body 2, 8 a 11):
 # role prohlížení nebo vypnutý přepínač = Gateway stojí, jinak běží s nejvýš 3 pushi IB Key
-# za kolo loginu (#1976); přihlášená se restartuje jen nedělním loginem 22:30 Europe/Prague.
+# za kolo loginu (#1976); přihlášená se restartuje jen nedělním loginem 22:30 Europe/Prague,
+# ručně (-Login), požadavkem ibkr_login z UI a když její API 10 min neodpovídá (#1992).
 # Spouští ji gexlens-gateway.path (změna souborů v data/local/), gexlens-gateway.timer každých
 # 5 min a start systému (po rebootu se stav Gateway řídí souborem, kontejner má restart "no").
 # Instaluje a zapíná scripts/server/bootstrap.sh.

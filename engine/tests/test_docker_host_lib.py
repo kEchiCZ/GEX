@@ -691,6 +691,7 @@ def test_parametry_ulohy_do_prikazu() -> None:
 
 # Sobota 12. 12. 2026 21:00 SEČ: trh zavřený, mimo nedělní okno
 _NOW = "2026-12-12 20:00"
+_NOW_UTC = dt.datetime(2026, 12, 12, 20, 0, tzinfo=dt.UTC)
 
 
 def _saved(
@@ -705,6 +706,9 @@ def _saved(
             .replace("+00:00", "Z")
         )
     state = "stopped" if reason in ("viewer", "ibkr_off", "awaiting_login") else "running"
+    changed_at = "2026-12-12T19:00:00Z"
+    if "changed_seconds_ago" in extra:
+        changed_at = _utc_iso(_NOW_UTC - dt.timedelta(seconds=extra["changed_seconds_ago"]))
     return {
         "state": state,
         "reason": reason,
@@ -712,8 +716,13 @@ def _saved(
         "pushes": pushes,
         "push_at": push_at,
         "alerted": extra.get("alerted", False),
-        "changed_at": "2026-12-12T19:00:00Z",
+        "liveness_at": extra.get("liveness_at"),
+        "changed_at": changed_at,
     }
+
+
+def _utc_iso(value: dt.datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
 
 
 def _step(
@@ -723,8 +732,11 @@ def _step(
     target: str = "running",
     reason: str = "active",
     login_seen: bool = False,
+    closed: bool = False,
     weekly: bool = False,
     login: bool = False,
+    probe: str = "",
+    market_closed: str = "$false",
     now: str = _NOW,
 ) -> dict[str, Any]:
     saved_ps = "$null"
@@ -734,9 +746,12 @@ def _step(
     body = (
         f"$r = Resolve-GatewayStep -Target '{target}' -TargetReason '{reason}' "
         f'-Container "{container}" -Saved {saved_ps} -LoginSeen ${str(login_seen).lower()} '
+        f"-TwoFactorClosed ${str(closed).lower()} "
         f"-WeeklyDue ${str(weekly).lower()} -Login:${str(login).lower()} "
+        f"-Probe '{probe}' -MarketClosed {market_closed} "
         f"-UtcNow ([datetime]'{now}')\n"
         "if ($r.PushAt) { $r.PushAt = $r.PushAt.ToString('yyyy-MM-dd HH:mm') }\n"
+        "if ($r.LivenessAt) { $r.LivenessAt = $r.LivenessAt.ToString('yyyy-MM-dd HH:mm') }\n"
         "$r"
     )
     result: dict[str, Any] = _pwsh(body)
@@ -837,37 +852,71 @@ def _core(result: dict[str, Any]) -> dict[str, Any]:
             {"login_seen": True},
             _expect("start", "running", "login", 1, "2026-12-12 20:00"),
         ),
-        # push vypršel: další start (restart = nová JVM = push)
+        # push vypršel (dialog 2FA zavřený, 15 min): další start (restart = nová JVM = push)
         (
             "running",
             _saved("login", 1, 15),
-            {},
+            {"closed": True},
             _expect("restart", "running", "login", 2, "2026-12-12 20:00"),
         ),
         (
             "exited",
             _saved("login", 2, 16),
-            {},
+            {"closed": True},
             _expect("start", "running", "login", 3, "2026-12-12 20:00"),
         ),
-        # po 3. pushi stop a „čeká na přihlášení“ (počítadlo a čas zůstávají)
+        # #1995: dialog 2FA ještě visí (13. 12. až 17,1 min) — další push nejde
+        (
+            "running",
+            _saved("login", 1, 20),
+            {},
+            _expect("none", "running", "login", 1, "2026-12-12 19:40"),
+        ),
+        # zavřený, ale před 15 min (odmítnutý push): odstup platí dál
+        (
+            "running",
+            _saved("login", 1, 10),
+            {"closed": True},
+            _expect("none", "running", "login", 1, "2026-12-12 19:50"),
+        ),
+        # pojistka 25 min, když řádek o zavření nepřijde (kontejner zmizel, jiný tvar logu)
+        (
+            "running",
+            _saved("login", 1, 25),
+            {},
+            _expect("restart", "running", "login", 2, "2026-12-12 20:00"),
+        ),
+        # po 3. pushi stop a „čeká na přihlášení“ (počítadlo a čas zůstávají), až po zavření
         (
             "running",
             _saved("login", 3, 20),
-            {},
+            {"closed": True},
             _expect("stop", "stopped", "awaiting_login", 3, "2026-12-12 19:40"),
         ),
         (
             "exited",
             _saved("login", 3, 20),
-            {},
+            {"closed": True},
             _expect("none", "stopped", "awaiting_login", 3, "2026-12-12 19:40"),
+        ),
+        # 13. 12. 16:30: dialog 3. pushe visel ještě 14:52 min, když ho služba zastavila
+        (
+            "running",
+            _saved("login", 3, 15),
+            {},
+            _expect("none", "running", "login", 3, "2026-12-12 19:45"),
+        ),
+        (
+            "running",
+            _saved("login", 3, 25),
+            {},
+            _expect("stop", "stopped", "awaiting_login", 3, "2026-12-12 19:35"),
         ),
         # chyba Dockeru při startu počítadlo nevynuluje
         (
             "exited",
             _saved("error", 2, 16),
-            {},
+            {"closed": True},
             _expect("start", "running", "login", 3, "2026-12-12 20:00"),
         ),
         (
@@ -933,7 +982,7 @@ def test_gateway_ceka_na_prihlaseni_drzi_upozorneni_a_detail() -> None:
     result = _step("exited", saved)
     assert (result["Alerted"], result["Detail"]) == (True, "3 pushe IB Key bez potvrzení")
     # přechod do čekání: upozornění teprve půjde
-    result = _step("running", _saved("login", 3, 20))
+    result = _step("running", _saved("login", 3, 20), closed=True)
     assert (result["Alerted"], result["Detail"]) == (False, "3 pushe IB Key bez potvrzení")
     assert _step("", None)["Detail"] == "push IB Key 1/3"
 
@@ -947,7 +996,7 @@ def test_gateway_ceka_na_prihlaseni_drzi_upozorneni_a_detail() -> None:
         ("running", _saved("active", minutes_ago=600), {"login": True}, True),
         # ostatní starty token použít smějí: bez pushe je login hotový
         ("exited", _saved("active", minutes_ago=600), {}, False),
-        ("running", _saved("login", 1, 15), {}, False),
+        ("running", _saved("login", 1, 15), {"closed": True}, False),
         ("", None, {}, False),
     ],
 )
@@ -1043,6 +1092,413 @@ def test_login_ibc_dokoncen(log: str, expected: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    ("log", "expected"),
+    [
+        # tvar řádků IBC ze serveru 13. 12. (#1995)
+        (
+            "2026-12-13 09:14:47:120 IBC: detected dialog entitled: Second Factor "
+            "Authentication; event=Closed\n"
+            "2026-12-13 09:14:47:121 IBC: Duration since login: 1026 seconds",
+            True,
+        ),
+        (
+            "2026-12-13 08:57:41:350 IBC: Second Factor Authentication initiated\n"
+            "2026-12-13 08:57:41:512 IBC: detected dialog entitled: Second Factor "
+            "Authentication; event=Opened",
+            False,
+        ),
+        ("", False),
+    ],
+)
+def test_dialog_2fa_zavreny(log: str, expected: bool) -> None:
+    quoted = log.replace("'", "''")
+    assert _pwsh(f"Test-IbcTwoFactorClosed '{quoted}'") is expected
+
+
+# --- živost Gateway (#1992, nález #1985; Rozhodnuto 14. 12., 1 A a 2 C) ------------------------
+
+_STUCK = "API Gateway neodpovídá"
+
+
+@pytest.mark.parametrize(
+    ("container", "saved", "kwargs", "expected", "detail"),
+    [
+        # API odpovídá: přihlášená Gateway zůstává
+        (
+            "running",
+            _saved("active", minutes_ago=600),
+            {"probe": "ok"},
+            _expect("none", "running", "active", 0, "2026-12-12 10:00"),
+            None,
+        ),
+        # stav z #1985: kontejner running, API bez odpovědi → neodpovídá (od teď)
+        (
+            "running",
+            _saved("active", minutes_ago=600),
+            {"probe": "timeout"},
+            _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
+            _STUCK,
+        ),
+        # 5 min (2. krok časovače): pořád jen stav
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=300 - 11),
+            {"probe": "timeout"},
+            _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
+            _STUCK,
+        ),
+        # krok z .path po 9 min: ještě ne (práh 9,5 min)
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=540),
+            {"probe": "timeout"},
+            _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
+            _STUCK,
+        ),
+        # 3. krok po sobě (changed_at zapsán po sondě, 10 min − 11 s) a otevřený trh → restart
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=600 - 11),
+            {"probe": "refused"},
+            _expect("restart", "running", "login", 1, "2026-12-12 20:00"),
+            "push IB Key 1/3",
+        ),
+        # zavřený trh: jen stav, restart po otevření (2 C)
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=3600),
+            {"probe": "timeout", "market_closed": "$true"},
+            _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
+            _STUCK,
+        ),
+        # API zase odpovídá → přihlášená
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=3600),
+            {"probe": "ok"},
+            _expect("none", "running", "active", 0, "2026-12-12 10:00"),
+            None,
+        ),
+        # sonda neproběhla (Docker nedal IP): stav ani čas se nemění, nic se nehádá
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=3600),
+            {},
+            _expect("none", "running", "unresponsive", 0, "2026-12-12 10:00"),
+            _STUCK,
+        ),
+        ("running", _saved("active"), {}, _expect("none", "running", "active", 0, None), None),
+        # po chybě (bez počítadla) nebo bez uloženého stavu se měří taky
+        (
+            "running",
+            _saved("error"),
+            {"probe": "timeout"},
+            _expect("none", "running", "unresponsive", 0, None),
+            _STUCK,
+        ),
+        (
+            "running",
+            None,
+            {"probe": "closed"},
+            _expect("none", "running", "unresponsive", 0, None),
+            _STUCK,
+        ),
+        # kontejner mezitím skončil: běžný start = push 1, ne restart kvůli živosti
+        (
+            "exited",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=60),
+            {},
+            _expect("start", "running", "login", 1, "2026-12-12 20:00"),
+            "push IB Key 1/3",
+        ),
+        # nedělní login má přednost (plný login)
+        (
+            "running",
+            _saved("unresponsive", minutes_ago=600, changed_seconds_ago=60),
+            {"weekly": True, "probe": "timeout"},
+            _expect("restart", "running", "login", 1, "2026-12-12 20:00"),
+            "push IB Key 1/3",
+        ),
+    ],
+)
+def test_gateway_zivost(
+    container: str,
+    saved: dict[str, Any] | None,
+    kwargs: dict[str, Any],
+    expected: dict[str, Any],
+    detail: str | None,
+) -> None:
+    result = _step(container, saved, **kwargs)
+    assert _core(result) == expected
+    assert result["Detail"] == detail
+    liveness = expected["Action"] == "restart" and not kwargs.get("weekly")
+    assert result["Liveness"] is liveness
+    assert result["Cold"] is bool(kwargs.get("weekly"))
+
+
+def test_jeden_restart_kvuli_zivosti_na_vypadek() -> None:
+    # Rozhodnuto 14. 12., 5 A: restart kvůli živosti si zapamatuje čas ...
+    stuck = _saved("unresponsive", minutes_ago=600, changed_seconds_ago=600)
+    restart = _step("running", stuck, probe="timeout")
+    assert (restart["Action"], restart["Liveness"]) == ("restart", True)
+    assert restart["LivenessAt"] == "2026-12-12 20:00"
+    # ... drží ho kolo loginu i přihlášená Gateway po něm ...
+    marked = "2026-12-12T19:30:00Z"
+    in_round = _step("running", _saved("login", 1, 5, liveness_at=marked))
+    assert in_round["LivenessAt"] == "2026-12-12 19:30"
+    logged = _step("running", _saved("login", 1, 5, liveness_at=marked), login_seen=True)
+    assert (logged["Reason"], logged["LivenessAt"]) == ("active", "2026-12-12 19:30")
+    # ... a když API neodpoví ani po něm, další restart nepřijde: jen stav a jedno upozornění
+    again = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=600, liveness_at=marked)
+    result = _step("running", again, probe="timeout")
+    assert _core(result) == _expect("none", "running", "unresponsive", 0, "2026-12-12 19:30")
+    assert (result["RestartFailed"], result["Alerted"], result["Liveness"]) == (True, False, False)
+    assert result["LivenessAt"] == "2026-12-12 19:30"
+    sent = _step("running", {**again, "alerted": True}, probe="timeout")
+    assert (sent["RestartFailed"], sent["Alerted"]) == (True, True)
+    # před prahem ještě není co hlásit
+    early = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=120, liveness_at=marked)
+    assert _step("running", early, probe="timeout")["RestartFailed"] is False
+    # první odpověď API omezení zruší; další výpadek smí zase restartovat
+    ok = _step("running", again, probe="ok")
+    assert (ok["Reason"], ok["LivenessAt"]) == ("active", None)
+    # jiné starty (nedělní login, požadavek) čas nemažou
+    weekly = _step("running", again, probe="timeout", weekly=True)
+    assert (weekly["Action"], weekly["LivenessAt"]) == ("restart", "2026-12-12 19:30")
+
+
+@pytest.mark.parametrize(
+    ("utc", "restart"),
+    [
+        ("2026-12-12 20:00", False),  # sobota
+        ("2026-12-15 22:30", False),  # úterý, denní pauza 16:30 CT
+        ("2026-12-13 22:35", False),  # neděle 23:35 SEČ, před otevřením
+        ("2026-12-13 23:05", True),  # nedělní otevření 17:05 CT
+        ("2026-12-15 15:00", True),  # úterý, otevřený trh
+    ],
+)
+def test_restart_zivosti_a_telegram_jen_pri_otevrenem_trhu(utc: str, restart: bool) -> None:
+    # Restart kvůli živosti nese Liveness = Telegram; obojí jen při otevřeném trhu (AGENTS.md)
+    now = dt.datetime.strptime(utc, "%Y-%m-%d %H:%M").replace(tzinfo=dt.UTC)
+    saved = _saved("unresponsive", minutes_ago=600)
+    saved["changed_at"] = _utc_iso(now - dt.timedelta(minutes=30))
+    result = _step(
+        "running",
+        saved,
+        probe="timeout",
+        market_closed=f"(Test-MarketClosed -UtcNow ([datetime]'{utc}'))",
+        now=utc,
+    )
+    assert (result["Action"], result["Liveness"]) == (
+        ("restart", True) if restart else ("none", False)
+    )
+
+
+def _listener_probe(server: str, timeout_ms: int = 5000) -> Any:
+    """Test-GatewayApi proti lokálnímu TcpListener; `server` = tělo vlákna (param $l)."""
+    job = "$null"
+    if server:
+        job = f"Start-ThreadJob -ArgumentList $l -ScriptBlock {{ param($l) {server} }}"
+    body = (
+        "& {\n"
+        "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start()\n"
+        "$port = $l.LocalEndpoint.Port\n"
+        f"$job = {job}\n"
+        f"try {{ Test-GatewayApi -HostName 127.0.0.1 -Port $port -TimeoutMs {timeout_ms} }}\n"
+        "finally { if ($job) { $job | Wait-Job -Timeout 10 | Remove-Job -Force }; $l.Stop() }\n"
+        "}"
+    )
+    return _pwsh(body)
+
+
+_REPLY = (
+    "$c = $l.AcceptTcpClient(); $s = $c.GetStream(); $b = [byte[]]::new(64); "
+    "[void]$s.Read($b, 0, 64); "
+    '$m = [Text.Encoding]::ASCII.GetBytes("178`020261213 23:55:01 CET`0"); '
+    "$r = [byte[]](@(0, 0, 0, $m.Length) + $m); $s.Write($r, 0, $r.Length); "
+    "Start-Sleep -Milliseconds 300; $c.Dispose()"
+)
+
+
+def test_sonda_api_odpoved_gateway() -> None:
+    assert _listener_probe(_REPLY) == "ok"
+
+
+def test_sonda_api_zasekla_jvm_1985() -> None:
+    # Jádro spojení přijme (backlog listeneru), JVM neodpoví — přesně stav z #1985
+    assert _listener_probe("", timeout_ms=700) == "timeout"
+
+
+def test_sonda_api_spojeni_ukoncene_a_odmitnute() -> None:
+    assert _listener_probe("$c = $l.AcceptTcpClient(); $c.Dispose()") == "closed"
+    body = (
+        "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start()\n"
+        "$port = $l.LocalEndpoint.Port; $l.Stop()\n"
+        "Test-GatewayApi -HostName 127.0.0.1 -Port $port -TimeoutMs 5000"
+    )
+    assert _pwsh(body) == "refused"
+
+
+def test_sonda_api_uvod_a_odpoved() -> None:
+    # Úvod jako ib_async: `API\0`, délka 9 big-endian, `v157..178`; žádné přihlašovací údaje
+    hello = _pwsh("[Convert]::ToHexString((Get-ApiHandshakeBytes))")
+    assert bytes.fromhex(hello) == b"API\x00\x00\x00\x00\x09v157..178"
+    parse = 'ConvertFrom-ApiHandshake ([Text.Encoding]::ASCII.GetBytes("{}"))'
+    assert _pwsh(parse.format("178`020261213 23:55:01 CET`0")) == 178
+    assert _pwsh(f"$null -eq ({parse.format('HTTP/1.1 400')})") is True
+
+
+# --- požadavek přihlášení z UI (#1992) ----------------------------------------------------------
+
+
+def _request(state: str = "pending", requested: str = "2026-12-12T19:58:00Z", **extra: Any) -> Any:
+    return {
+        "id": "0123456789abcdef",
+        "kind": "ibkr_login",
+        "state": state,
+        "requested_at": requested,
+        "updated_at": requested,
+        "detail": None,
+        **extra,
+    }
+
+
+def _ps_json(value: Any) -> str:
+    if value is None:
+        return "$null"
+    quoted = json.dumps(value, ensure_ascii=False).replace("'", "''")
+    return f"('{quoted}' | ConvertFrom-Json)"
+
+
+@pytest.mark.parametrize(
+    ("request_", "expected"),
+    [
+        (None, False),
+        (_request("pending"), True),
+        (_request("running"), True),
+        (_request("done"), False),
+        (_request("failed"), False),
+        (_request(kind="update_pc"), False),
+        (_request(id=""), False),
+        (_request(requested_at=None), False),
+        (_request(requested_at="včera"), False),
+    ],
+)
+def test_pozadavek_otevreny(request_: Any, expected: bool) -> None:
+    assert _pwsh(f"Test-LoginRequestOpen {_ps_json(request_)}") is expected
+
+
+@pytest.mark.parametrize(
+    ("request_", "saved", "expected"),
+    [
+        # žádné kolo nebo kolo starší než požadavek → nové kolo
+        (_request(), None, True),
+        (_request(), _saved("active", minutes_ago=600), True),
+        (_request(), _saved("awaiting_login", 3, 60), True),
+        # 4 A: požadavek během běžícího kola (push 2/3 před 5 min) začne nové
+        (_request(), _saved("login", 2, 5), True),
+        # kolo začalo po požadavku (i v téže sekundě): splněno, druhé kolo nezačne
+        (_request(requested="2026-12-12T19:55:00Z"), _saved("login", 1, 5), False),
+        (_request("running", "2026-12-12T19:50:00Z"), _saved("login", 1, 5), False),
+        (_request(requested="2026-12-12T19:30:00Z"), _saved("active", minutes_ago=20), False),
+        # uzavřený požadavek nic nespouští
+        (_request("done"), _saved("active", minutes_ago=600), False),
+    ],
+)
+def test_pozadavek_zacne_kolo(request_: Any, saved: Any, expected: bool) -> None:
+    assert _pwsh(f"Test-LoginRequestDue {_ps_json(request_)} {_ps_json(saved)}") is expected
+
+
+def _result(request_: Any, step: dict[str, Any], target_reason: str = "active") -> Any:
+    step_ps = (
+        f"[pscustomobject]@{{ Reason = '{step['Reason']}'; Detail = '{step.get('Detail') or ''}'; "
+        f"PushAt = {step['PushAt']} }}"
+    )
+    return _pwsh(f"Resolve-LoginRequestResult {_ps_json(request_)} ({step_ps}) '{target_reason}'")
+
+
+_AFTER = "([datetime]'2026-12-12 20:00')"
+_BEFORE = "([datetime]'2026-12-12 10:00')"
+
+
+@pytest.mark.parametrize(
+    ("request_", "step", "target_reason", "expected"),
+    [
+        (
+            _request(),
+            {"Reason": "viewer", "PushAt": _BEFORE},
+            "viewer",
+            {
+                "State": "failed",
+                "Detail": "role prohlížení: IBKR drží aktivní stroj, Gateway se nespouští",
+            },
+        ),
+        (
+            _request("running"),
+            {"Reason": "ibkr_off", "PushAt": _AFTER},
+            "ibkr_off",
+            {
+                "State": "failed",
+                "Detail": "přepínač „IBKR na serveru“ je vypnutý, Gateway se nespouští",
+            },
+        ),
+        (
+            _request(),
+            {"Reason": "login", "Detail": "push IB Key 1/3", "PushAt": _AFTER},
+            "active",
+            {"State": "running", "Detail": "push IB Key 1/3"},
+        ),
+        (
+            _request("running"),
+            {"Reason": "active", "PushAt": _AFTER},
+            "active",
+            {"State": "done", "Detail": "IBKR na serveru přihlášené"},
+        ),
+        (
+            _request("running"),
+            {"Reason": "unresponsive", "Detail": _STUCK, "PushAt": _AFTER},
+            "active",
+            {"State": "done", "Detail": "IBKR na serveru přihlášené"},
+        ),
+        (
+            _request("running"),
+            {
+                "Reason": "awaiting_login",
+                "Detail": "3 pushe IB Key bez potvrzení",
+                "PushAt": _AFTER,
+            },
+            "active",
+            {"State": "failed", "Detail": "3 pushe IB Key bez potvrzení"},
+        ),
+        # kolo po požadavku ještě nezačalo (např. -WhatIf): beze změny
+        (_request(), {"Reason": "active", "PushAt": _BEFORE}, "active", None),
+        (_request(), {"Reason": "active", "PushAt": "$null"}, "active", None),
+        (_request("done"), {"Reason": "active", "PushAt": _AFTER}, "active", None),
+        (None, {"Reason": "login", "PushAt": _AFTER}, "active", None),
+    ],
+)
+def test_vysledek_pozadavku(
+    request_: Any, step: dict[str, Any], target_reason: str, expected: Any
+) -> None:
+    assert _result(request_, step, target_reason) == expected
+
+
+def test_pozadavek_behem_kola_zacne_nove_s_pushem_1() -> None:
+    # 4 A: push 2/3 visí na telefonu, vlastník pošle požadavek → nové kolo 1/3 s plným loginem
+    request_ = _request(requested="2026-12-12T19:59:00Z")
+    saved = _saved("login", 2, 5)
+    due = _pwsh(f"Test-LoginRequestDue {_ps_json(request_)} {_ps_json(saved)}")
+    step = _step("running", saved, login=due)
+    assert _core(step) == _expect("restart", "running", "login", 1, "2026-12-12 20:00")
+    assert step["Cold"] is True
+    pushed = {"Reason": "login", "Detail": step["Detail"], "PushAt": _AFTER}
+    assert _result(request_, pushed) == {"State": "running", "Detail": "push IB Key 1/3"}
+    # další krok: kolo je novější než požadavek, další kolo nezačne
+    saved_after = _saved("login", 1, 0)
+    assert _pwsh(f"Test-LoginRequestDue {_ps_json(request_)} {_ps_json(saved_after)}") is False
+
+
+@pytest.mark.parametrize(
     ("utc", "reason", "alerted", "expected"),
     [
         ("2026-12-12 20:00", "awaiting_login", False, False),  # sobota
@@ -1096,6 +1552,36 @@ def test_sluzba_gateway_cte_parser_enginu_a_kolo_loginu() -> None:
     assert "SupportsShouldProcess" in script
     assert "ShouldProcess('ib-gateway'" in script
     assert "ShouldProcess('Telegram'" in script
+    # #1995: další push až po zavření dialogu 2FA (z téhož logu jako login)
+    assert "$twoFactorClosed = Test-IbcTwoFactorClosed $log" in script
+    # #1992 požadavek z UI: nové kolo jako -Login, průběh jen přes API (requests/ je pro gex
+    # jen ke čtení, #1850), token jménem z .env a nikdy do logu
+    assert "Test-LoginRequestDue $request $saved" in script
+    assert "-Login:($manual -or $due)" in script
+    assert '-Method Put -Uri "$apiBase/instance/requests/ibkr_login"' in script
+    assert "Get-OpsAlertSetting 'GEXLENS_API_TOKEN'" in script
+    assert "'X-GEXLens-Token' = $token" in script
+    assert not re.search(r"Write-(Step|Host|Warning)[^\n]*\$token", script)
+    assert "Set-Content" not in script and "Out-File" not in script
+    # výsledek požadavku až po uložení stavu; chyba služby požadavek uzavře
+    final_save = script.rindex("if ($false -eq (Save-GatewayState $step)) { exit 1 }")
+    assert final_save < script.index("Resolve-LoginRequestResult $request $step")
+    assert "Send-LoginRequestResult $request 'failed'" in script
+    # živost: sonda jen u přihlášené Gateway, restart s Telegramem až po uložení stavu kola
+    assert "Test-GatewayApi -HostName $address" in script
+    # 5 A: čas restartu kvůli živosti se ukládá, chyba služby ho drží, „restart nepomohl“ jednou
+    # a při zavřeném trhu jen do logu
+    assert "@('--liveness-at', (Format-Utc $Step.LivenessAt))" in script
+    assert "Alerted = [bool]$alerted; LivenessAt = $liveAt" in script
+    assert (
+        "if ($step.RestartFailed -and -not $step.Alerted) {\n        if ($marketClosed) {" in script
+    )
+    assert "-not (Test-GatewayInRound $saved)" in script
+    assert "\"$(if ($saved) { $saved.reason })\" -ne 'awaiting_login'" in script
+    # start = čas po `up`: log nové JVM a požadavek během zastavení nespustí druhé kolo
+    up_loop = script.index("foreach ($verb in $commands)")
+    assert up_loop < script.index("{ $step.PushAt = [DateTime]::UtcNow }")
+    assert pre_save < script.index("$step.Liveness -and $PSCmdlet.ShouldProcess('Telegram'")
 
 
 def test_compose_gateway_bez_vlastniho_reloginu_v_case_chicaga() -> None:
@@ -1127,6 +1613,8 @@ def test_jednotky_gateway_a_bootstrap() -> None:
     service = (systemd / "gexlens-gateway.service").read_text(encoding="utf-8")
     assert "PathChanged=/srv/gexlens/data/local/instance.json" in path_unit
     assert "PathChanged=/srv/gexlens/data/local/instance_settings.json" in path_unit
+    # požadavek přihlášení z UI spustí službu hned (#1992), časovač je záchrana
+    assert "PathChanged=/srv/gexlens/data/local/requests/ibkr_login.json" in path_unit
     assert "Also=gexlens-gateway.service" in path_unit
     assert "User=gex" in service
     assert "scripts/gateway-control.ps1" in service
