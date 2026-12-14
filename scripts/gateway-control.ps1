@@ -229,6 +229,9 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         $address = Get-GatewayAddress
         if ($address) { $probe = Test-GatewayApi -HostName $address }
         if ($probe -and $probe -ne 'ok') { $marketClosed = Test-MarketClosed -UtcNow $now }
+        # Čas kroku až po sondě (do 10 s): push_at je čas startu Gateway a požadavek, který přišel
+        # během sondy, splní kolo tohoto kroku (jinak by další kolo poslalo druhý push)
+        $now = [DateTime]::UtcNow
     }
     $step = Resolve-GatewayStep -Target $target.state -TargetReason $target.reason -Container $container `
         -Saved $saved -LoginSeen $loginSeen -TwoFactorClosed $twoFactorClosed -WeeklyDue $weekly `

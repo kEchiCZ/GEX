@@ -353,7 +353,7 @@ function Test-GatewayInRound($Saved) {
 # změny nepřepisuje, detail je proto stálý). Odpověď API ji vrátí na `active`. Restart = push 1/3
 # až po $UnresponsiveMinutes a jen při otevřeném trhu; při zavřeném trhu stav zůstává a restart
 # přijde v prvním kroku po otevření. Práh: 10 min = 3. krok časovače po sobě; `changed_at`
-# prvního selhání se zapisuje až po sondě (do 10 s), proto 9.
+# prvního selhání zapisuje Python o sekundy později než čas kroku, proto 9.
 # Přihlášená běžící Gateway se jinak restartuje jen nedělním loginem, ručně nebo požadavkem:
 # zápis role nebo nastavení (.path) push nepošle.
 function Resolve-GatewayStep {
