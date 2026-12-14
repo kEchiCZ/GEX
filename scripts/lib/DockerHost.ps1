@@ -352,7 +352,10 @@ function Test-GatewayInRound($Saved) {
 # neodpovídá, má stav `unresponsive`; od kdy, drží `changed_at` uloženého stavu (soubor se beze
 # změny nepřepisuje, detail je proto stálý). Odpověď API ji vrátí na `active`. Restart = push 1/3
 # až po $UnresponsiveMinutes a jen při otevřeném trhu; při zavřeném trhu stav zůstává a restart
-# přijde v prvním kroku po otevření. Práh: 10 min = 3. krok časovače po sobě; `changed_at`
+# přijde v prvním kroku po otevření. Jeden restart na výpadek (Rozhodnuto 14. 12., 5 A): LivenessAt
+# (`liveness_at`) drží čas restartu kvůli živosti napříč stavy, dokud API neodpoví; neodpoví-li
+# ani po něm, další restart nepřijde, jen RestartFailed (služba pošle jedno upozornění, `alerted`).
+# Práh: 10 min = 3. krok časovače po sobě; `changed_at`
 # prvního selhání zapisuje Python o sekundy později než čas kroku a sonda trvá do 10 s, proto
 # 9,5 (krok z .path mezi kroky časovače tak restartuje nejdřív v 9,5. minutě).
 # Přihlášená běžící Gateway se jinak restartuje jen nedělním loginem, ručně nebo požadavkem:
@@ -381,11 +384,14 @@ function Resolve-GatewayStep {
     $pushes = if ($Saved -and $Saved.pushes) { [int]$Saved.pushes } else { 0 }
     $pushAt = if ($Saved) { ConvertTo-UtcDateTime $Saved.push_at } else { $null }
     $alerted = [bool]($Saved -and $Saved.alerted)
+    # Restart kvůli živosti, po kterém API ještě neodpovědělo (5 A); drží se napříč stavy
+    $liveAt = if ($Saved) { ConvertTo-UtcDateTime $Saved.liveness_at } else { $null }
 
     $step = { param($Action, $State, $Reason, $Pushes, $PushAt, $Alerted, $Detail, [bool]$Cold = $false, [bool]$Liveness = $false)
         [pscustomobject]@{
             Action = $Action; Cold = $Cold; Liveness = $Liveness; State = $State; Reason = $Reason
             Pushes = $Pushes; PushAt = $PushAt; Alerted = $Alerted; Detail = $Detail
+            LivenessAt = $liveAt; RestartFailed = $false
         }
     }
     # Start Gateway = push $n z $MaxPushes (restart = stop + up: nová JVM, nový login)
@@ -426,14 +432,29 @@ function Resolve-GatewayStep {
             if (-not $up) { return & $push 1 }
             $failed = $Probe -and $Probe -ne 'ok'
             $stuck = 'API Gateway neodpovídá'
+            # `alerted` u unresponsive = upozornění „restart nepomohl“ odešlo
+            $stuckAlerted = $savedReason -eq 'unresponsive' -and $alerted
             if ($savedReason -eq 'unresponsive' -and -not $Probe) {
-                return & $step 'none' 'running' 'unresponsive' 0 $pushAt $false $stuck
+                return & $step 'none' 'running' 'unresponsive' 0 $pushAt $stuckAlerted $stuck
             }
-            if (-not $failed) { return & $step 'none' 'running' 'active' 0 $pushAt $false $null }
+            if (-not $failed) {
+                $liveAt = $null  # API odpovědělo: další výpadek smí zase restartovat
+                return & $step 'none' 'running' 'active' 0 $pushAt $false $null
+            }
             $since = if ($savedReason -eq 'unresponsive') { ConvertTo-UtcDateTime $Saved.changed_at } else { $now }
             $long = ($null -eq $since) -or (($now - $since).TotalMinutes -ge $UnresponsiveMinutes)
-            if ($long -and -not $MarketClosed) { return & $push 1 $false $true }
-            return & $step 'none' 'running' 'unresponsive' 0 $pushAt $false $stuck
+            if ($long -and $liveAt) {
+                # Jeden restart na výpadek (Rozhodnuto 14. 12., 5 A): po restartu kvůli živosti API
+                # neodpovědělo, další by nepomohl — jen stav a jedno upozornění (RestartFailed)
+                $result = & $step 'none' 'running' 'unresponsive' 0 $pushAt $stuckAlerted $stuck
+                $result.RestartFailed = $true
+                return $result
+            }
+            if ($long -and -not $MarketClosed) {
+                $liveAt = $now
+                return & $push 1 $false $true
+            }
+            return & $step 'none' 'running' 'unresponsive' 0 $pushAt $stuckAlerted $stuck
         }
     }
 }

@@ -156,6 +156,7 @@ function Save-GatewayState($Step) {
     if ($Step.Detail) { $arguments += @('--detail', $Step.Detail) }
     if ($Step.PushAt) { $arguments += @('--push-at', (Format-Utc $Step.PushAt)) }
     if ($Step.Alerted) { $arguments += '--alerted' }
+    if ($Step.LivenessAt) { $arguments += @('--liveness-at', (Format-Utc $Step.LivenessAt)) }
     $result = Invoke-Instance $arguments
     if ($result.ExitCode -ne 0) {
         Write-Step "CHYBA: gateway_state.json nejde zapsat (kód $($result.ExitCode)): $(Get-LastLine $result.Err)"
@@ -175,13 +176,19 @@ function Exit-GatewayError([string]$Why, $Round) {
     $container = Get-GatewayContainer
     if ($null -ne $container) {
         $state = if (Test-GatewayUp $container) { 'running' } else { 'stopped' }
-        if ($Round) { $was = $Round.Reason; $pushes = [int]$Round.Pushes; $pushAt = $Round.PushAt; $alerted = $Round.Alerted }
-        elseif ($saved) { $was = "$($saved.reason)"; $pushes = [int]$saved.pushes; $pushAt = $saved.push_at; $alerted = $saved.alerted }
-        else { $was = ''; $pushes = 0; $pushAt = $null; $alerted = $false }
+        if ($Round) {
+            $was = $Round.Reason; $pushes = [int]$Round.Pushes; $pushAt = $Round.PushAt; $alerted = $Round.Alerted
+            $liveAt = $Round.LivenessAt
+        } elseif ($saved) {
+            $was = "$($saved.reason)"; $pushes = [int]$saved.pushes; $pushAt = $saved.push_at; $alerted = $saved.alerted
+            $liveAt = $saved.liveness_at
+        } else { $was = ''; $pushes = 0; $pushAt = $null; $alerted = $false; $liveAt = $null }
         if ($was -notin 'login', 'awaiting_login', 'error') { $pushes = 0 }
-        # Odeslané upozornění „čeká na přihlášení“ zůstává: chyba ho nesmí poslat znovu
+        # Odeslané upozornění „čeká na přihlášení“ zůstává: chyba ho nesmí poslat znovu; čas
+        # restartu kvůli živosti taky (5 A: chyba nesmí povolit další restart)
         [void](Save-GatewayState ([pscustomobject]@{
-                    State = $state; Reason = 'error'; Detail = $Why; Pushes = $pushes; PushAt = $pushAt; Alerted = [bool]$alerted
+                    State = $state; Reason = 'error'; Detail = $Why; Pushes = $pushes; PushAt = $pushAt
+                    Alerted = [bool]$alerted; LivenessAt = $liveAt
                 }))
     }
     # Otevřený požadavek z UI končí chybou s důvodem; nový požadavek začne nové kolo (#1992)
@@ -244,7 +251,7 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         "$(if ($twoFactorClosed) { '; dialog 2FA zavřený' })$(if ($weekly) { '; nedělní login' })" +
         "$(if ($due) { "; požadavek ibkr_login $($request.id)" }); " +
         "akce: $($step.Action) → $($step.State)/$($step.Reason)$(if ($step.Detail) { " ($($step.Detail))" })")
-    if ($step.Reason -eq 'unresponsive' -and $marketClosed) {
+    if ($step.Reason -eq 'unresponsive' -and $marketClosed -and -not $step.RestartFailed) {
         Write-Step 'Trh zavřený: Gateway neodpovídá, restart až v prvním kroku po otevření trhu (Rozhodnuto 14. 12., 2 C).'
     }
 
@@ -310,6 +317,22 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         } else {
             Write-Step 'Trh zavřený: „čeká na přihlášení“ jen v logu; na Telegram půjde po otevření trhu.'
         }
+    }
+    # 5 A: API neodpovídá ani po restartu kvůli živosti — další restart nebude, jedno upozornění,
+    # při zavřeném trhu až po otevření (AGENTS.md); $marketClosed je spočtený, sonda selhala
+    if ($step.RestartFailed -and -not $step.Alerted) {
+        if ($marketClosed) {
+            Write-Step 'Trh zavřený: „restart nepomohl“ jen v logu; na Telegram půjde po otevření trhu.'
+        } elseif ($PSCmdlet.ShouldProcess('Telegram', 'upozornění „restart nepomohl“')) {
+            Send-OpsAlert ('IBKR na serveru: API IB Gateway neodpovídá ani po restartu kvůli živosti ' +
+                "(restart $(Format-Utc $step.LivenessAt)), další restart služba nezkusí a server jede přes tasty. " +
+                'Nový login: požadavek ibkr_login (POST /api/instance/requests), ručně ' +
+                "``sudo -u gex pwsh -NoProfile -File $repo/scripts/gateway-control.ps1 -Login`` na serveru.") `
+                -Topic 'ibkr_connection'
+            $step.Alerted = $true
+        }
+    } elseif ($step.RestartFailed) {
+        Write-Step 'API Gateway neodpovídá ani po restartu kvůli živosti; další restart nebude (Rozhodnuto 14. 12., 5 A).'
     }
     if ($false -eq (Save-GatewayState $step)) { exit 1 }
     $result = Resolve-LoginRequestResult $request $step $target.reason

@@ -862,6 +862,7 @@ def test_cli_gateway_nese_ulozeny_stav_i_poskozeny(
         "pushes": 2,
         "push_at": "2026-12-02T15:30:00Z",
         "alerted": False,
+        "liveness_at": None,
         "changed_at": "2026-12-02T15:30:00Z",
     }
     # poškozený stav služby cíl neblokuje: saved null a důvod, kód 0
@@ -912,6 +913,7 @@ def test_gateway_state_zapis_jen_pri_zmene(tmp_path: Path) -> None:
         "pushes": 0,
         "push_at": None,
         "alerted": False,
+        "liveness_at": None,
         "changed_at": "2026-12-02T15:30:00Z",
     }
     # týž stav: soubor ani changed_at se nemění (služba běží při každém zápisu role)
@@ -956,6 +958,17 @@ def test_gateway_neodpovida_drzi_cas_prvniho_selhani(
         == 0
     )
     assert capsys.readouterr().out.strip() == "changed"
+    # 5 A: čas restartu kvůli živosti, po kterém API neodpovědělo, a upozornění „restart nepomohl“
+    args = ["gateway-state", "running", "unresponsive", "--data-dir", str(tmp_path)]
+    assert instance.main([*args, "--liveness-at", "2026-12-14T08:00:00Z", "--alerted"]) == 0
+    assert capsys.readouterr().out.strip() == "changed"
+    stored = instance.read_gateway_state(tmp_path)
+    assert stored is not None
+    assert (stored["liveness_at"], stored["alerted"]) == ("2026-12-14T08:00:00Z", True)
+    # čas bez zóny je chyba (kód 2), soubor zůstane
+    assert instance.main([*args, "--liveness-at", "2026-12-14T08:00:00"]) == 2
+    assert "chyba" in capsys.readouterr().err
+    assert instance.read_gateway_state(tmp_path) == stored
 
 
 def test_gateway_state_pole_kola_loginu(tmp_path: Path) -> None:

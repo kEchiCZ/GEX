@@ -716,6 +716,7 @@ def _saved(
         "pushes": pushes,
         "push_at": push_at,
         "alerted": extra.get("alerted", False),
+        "liveness_at": extra.get("liveness_at"),
         "changed_at": changed_at,
     }
 
@@ -750,6 +751,7 @@ def _step(
         f"-Probe '{probe}' -MarketClosed {market_closed} "
         f"-UtcNow ([datetime]'{now}')\n"
         "if ($r.PushAt) { $r.PushAt = $r.PushAt.ToString('yyyy-MM-dd HH:mm') }\n"
+        "if ($r.LivenessAt) { $r.LivenessAt = $r.LivenessAt.ToString('yyyy-MM-dd HH:mm') }\n"
         "$r"
     )
     result: dict[str, Any] = _pwsh(body)
@@ -1234,6 +1236,37 @@ def test_gateway_zivost(
     assert result["Cold"] is bool(kwargs.get("weekly"))
 
 
+def test_jeden_restart_kvuli_zivosti_na_vypadek() -> None:
+    # Rozhodnuto 14. 12., 5 A: restart kvůli živosti si zapamatuje čas ...
+    stuck = _saved("unresponsive", minutes_ago=600, changed_seconds_ago=600)
+    restart = _step("running", stuck, probe="timeout")
+    assert (restart["Action"], restart["Liveness"]) == ("restart", True)
+    assert restart["LivenessAt"] == "2026-12-12 20:00"
+    # ... drží ho kolo loginu i přihlášená Gateway po něm ...
+    marked = {"liveness_at": "2026-12-12T19:30:00Z"}
+    in_round = _step("running", _saved("login", 1, 5, **marked))
+    assert in_round["LivenessAt"] == "2026-12-12 19:30"
+    logged = _step("running", _saved("login", 1, 5, **marked), login_seen=True)
+    assert (logged["Reason"], logged["LivenessAt"]) == ("active", "2026-12-12 19:30")
+    # ... a když API neodpoví ani po něm, další restart nepřijde: jen stav a jedno upozornění
+    again = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=600, **marked)
+    result = _step("running", again, probe="timeout")
+    assert _core(result) == _expect("none", "running", "unresponsive", 0, "2026-12-12 19:30")
+    assert (result["RestartFailed"], result["Alerted"], result["Liveness"]) == (True, False, False)
+    assert result["LivenessAt"] == "2026-12-12 19:30"
+    sent = _step("running", {**again, "alerted": True}, probe="timeout")
+    assert (sent["RestartFailed"], sent["Alerted"]) == (True, True)
+    # před prahem ještě není co hlásit
+    early = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=120, **marked)
+    assert _step("running", early, probe="timeout")["RestartFailed"] is False
+    # první odpověď API omezení zruší; další výpadek smí zase restartovat
+    ok = _step("running", again, probe="ok")
+    assert (ok["Reason"], ok["LivenessAt"]) == ("active", None)
+    # jiné starty (nedělní login, požadavek) čas nemažou
+    weekly = _step("running", again, probe="timeout", weekly=True)
+    assert (weekly["Action"], weekly["LivenessAt"]) == ("restart", "2026-12-12 19:30")
+
+
 @pytest.mark.parametrize(
     ("utc", "restart"),
     [
@@ -1536,6 +1569,13 @@ def test_sluzba_gateway_cte_parser_enginu_a_kolo_loginu() -> None:
     assert "Send-LoginRequestResult $request 'failed'" in script
     # živost: sonda jen u přihlášené Gateway, restart s Telegramem až po uložení stavu kola
     assert "Test-GatewayApi -HostName $address" in script
+    # 5 A: čas restartu kvůli živosti se ukládá, chyba služby ho drží, „restart nepomohl“ jednou
+    # a při zavřeném trhu jen do logu
+    assert "@('--liveness-at', (Format-Utc $Step.LivenessAt))" in script
+    assert "Alerted = [bool]$alerted; LivenessAt = $liveAt" in script
+    assert (
+        "if ($step.RestartFailed -and -not $step.Alerted) {\n        if ($marketClosed) {" in script
+    )
     assert "-not (Test-GatewayInRound $saved)" in script
     assert "\"$(if ($saved) { $saved.reason })\" -ne 'awaiting_login'" in script
     # start = čas po `up`: log nové JVM a požadavek během zastavení nespustí druhé kolo

@@ -295,7 +295,8 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
   `unresponsive` a restart po otevření. (3 A) Další push i zastavení po 3. pushi až po zavření
   dialogu 2FA a nejdřív 15 min po předchozím, pojistka 25 min: dialog visel až 17,1 min (#1995),
   takže samotných 15 min z dodatku 12. 12. předchozí push nezaručeně nechá vypršet. (4 A) Požadavek
-  přihlášení z UI začne vždy nové kolo s pushem 1/3. Heslo a účet IBKR dostává jen image
+  přihlášení z UI začne vždy nové kolo s pushem 1/3. (5 A) Restart kvůli živosti jen jeden na
+  výpadek: když API neodpoví ani po něm, jen stav a jedno upozornění. Heslo a účet IBKR dostává jen image
   `gnzsnz/ib-gateway`; forky image se nepoužívají.
 
   | Varianta | + | − |
