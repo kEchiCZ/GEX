@@ -65,12 +65,8 @@ function Get-ShortId([string]$Value, [int]$Length) {
 
 # Image se staví v CI (#1139) — doma se jen stahují. `latest` v GHCR může
 # být ještě z předchozího mergu (workflow běží ~5 min), proto se po pullu
-# porovná label revize image s očekávanou revizí a čeká se, dokud nesedí.
-function Get-ImageRevision([string]$Image) {
-    $rev = docker image inspect $Image --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>$null
-    if ($LASTEXITCODE -ne 0) { return $null }
-    return ($rev | Out-String).Trim()
-}
+# porovná label revize image (Get-ImageRevision, lib/Deploy.ps1) s očekávanou
+# revizí a čeká se, dokud nesedí.
 function Update-ServiceImage([string]$Service, [string]$Revision) {
     <# Stáhne image služby z GHCR a ověří jeho revizi. `latest` čeká, než CI dodá image
        pro HEAD main; `sha-…` je neměnný, jiná revize je chyba hned. Vrací $true při shodě. #>
@@ -119,23 +115,6 @@ function Save-EngineLog([string]$Suffix = '') {
     Get-ChildItem $dir -Filter 'engine-*.log' |
         Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } |
         Remove-Item -Force
-}
-
-function Get-DeployedRows {
-    # Stav služeb z kontejnerů (#1939: co běží, z `docker inspect`, ne z lokálního tagu)
-    foreach ($svc in Get-DeployServices) {
-        $fields = docker inspect -f '{{.State.Status}}|{{.Image}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{.State.StartedAt}}' "gex-$svc-1" 2>$null
-        $parts = if ($LASTEXITCODE -eq 0) { "$fields".Trim() -split '\|' } else { @('chybí', '', '', '') }
-        $targetId = docker image inspect (Get-ServiceImage $svc $target.Tag) --format '{{.Id}}' 2>$null
-        [pscustomobject]@{
-            Service         = $svc
-            State           = $parts[0]
-            RunningImage    = $parts[1]
-            TargetImage     = if ($LASTEXITCODE -eq 0) { "$targetId".Trim() } else { '' }
-            RunningRevision = $parts[2]
-            StartedAt       = $parts[3]
-        }
-    }
 }
 
 function Show-InstanceVersions {
@@ -243,7 +222,7 @@ if ($healthy) {
 
     # ── 5c) Ověření všech služeb z docker inspect (#1807) ─────────────
     # Image kontejneru = image cílového tagu a revize = nasazovaná revize; HTTP 200 nestačí.
-    $rows = @(Get-DeployedRows)
+    $rows = @(Get-DeployedRows -Tag $target.Tag)
     $checks = @(Compare-DeployedService -Rows $rows -Revision $(if ($Build) { '' } else { $revision }))
     foreach ($row in $rows) {
         $check = $checks | Where-Object Service -EQ $row.Service

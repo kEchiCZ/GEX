@@ -18,7 +18,7 @@ REGISTRATIONS = sorted(SCRIPTS.glob("register-*-task.ps1"))
 
 
 def test_registrace_uloh_se_nasly() -> None:
-    assert len(REGISTRATIONS) >= 6
+    assert len(REGISTRATIONS) >= 8
 
 
 @pytest.mark.parametrize("path", REGISTRATIONS, ids=lambda path: path.name)
@@ -49,4 +49,26 @@ def test_nocni_zaloha_ma_jediny_spoustec_2315_bez_dohaneni() -> None:
     # Přeskočené noci se nedohánějí a nic se neopakuje (Rozhodnuto 19. 11. v #1094)
     assert "StartWhenAvailable" not in text
     assert "Repetition" not in text
+    assert "-Trigger $trigger " in text
+
+
+# ── Aktualizace PC na verzi serveru (#2006): každou minutu, bez souběžného běhu ──
+
+UPDATE_PC = SCRIPTS / "register-update-pc-task.ps1"
+
+
+def test_aktualizace_pc_kazdou_minutu_bez_soubehu() -> None:
+    # Jen kód, ne komentáře; registrace se nespouští (viz test noční zálohy)
+    lines = UPDATE_PC.read_text(encoding="utf-8").splitlines()
+    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    assert re.search(r"^\s*\[int\]\$EveryMinutes = 1$", text, re.MULTILINE)
+    assert len(re.findall(r"New-LocalWeeklyTrigger|New-ScheduledTaskTrigger", text)) == 1
+    assert "-RepetitionInterval (New-TimeSpan -Minutes $EveryMinutes)" in text
+    # stažení image trvá minuty: další běh nezačne, dokud předchozí běží; strop 30 min
+    assert "-MultipleInstances IgnoreNew" in text
+    assert "-ExecutionTimeLimit (New-TimeSpan -Minutes 30)" in text
+    # úloha spouští skript aktualizace bez okna konzole, pwsh plnou cestou (#1638)
+    assert "'scripts\\update-pc-to-peer.ps1'" in text
+    assert (SCRIPTS / "update-pc-to-peer.ps1").is_file()
+    assert "--headless" in text and "'Microsoft\\WindowsApps\\pwsh.exe'" in text
     assert "-Trigger $trigger " in text

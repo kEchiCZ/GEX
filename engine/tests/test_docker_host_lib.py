@@ -1558,10 +1558,14 @@ def test_sluzba_gateway_cte_parser_enginu_a_kolo_loginu() -> None:
     # jen ke čtení, #1850), token jménem z .env a nikdy do logu
     assert "Test-LoginRequestDue $request $saved" in script
     assert "-Login:($manual -or $due)" in script
-    assert '-Method Put -Uri "$apiBase/instance/requests/ibkr_login"' in script
-    assert "Get-OpsAlertSetting 'GEXLENS_API_TOKEN'" in script
-    assert "'X-GEXLens-Token' = $token" in script
-    assert not re.search(r"Write-(Step|Host|Warning)[^\n]*\$token", script)
+    # PUT je společný s aktualizací PC (Send-HostRequestResult v knihovně, #2006)
+    assert "Send-HostRequestResult -ApiBase $apiBase -Kind 'ibkr_login'" in script
+    lib = (LIB / "DockerHost.ps1").read_text(encoding="utf-8-sig")
+    assert '-Method Put -Uri "$ApiBase/instance/requests/$Kind"' in lib
+    assert "Get-OpsAlertSetting 'GEXLENS_API_TOKEN'" in lib
+    assert "'X-GEXLens-Token' = $token" in lib
+    for text in (script, lib):
+        assert not re.search(r"Write-(Step|Host|Warning)[^\n]*\$token", text)
     assert "Set-Content" not in script and "Out-File" not in script
     # výsledek požadavku až po uložení stavu; chyba služby požadavek uzavře
     final_save = script.rindex("if ($false -eq (Save-GatewayState $step)) { exit 1 }")

@@ -149,6 +149,10 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
 
   `start-prod.ps1 -Build` (nouzový lokální build) při pinu postaví HEAD pod pinovaný tag — před ním
   pin zruš.
+- **PC v prohlížení na verzi serveru** (#2006): úloha GEXLens update-pc (kap. 13.6) na požadavek
+  `update_pc` srovná revizi všech služeb PC s revizí, kterou hlásí server. Používá tytéž funkce
+  `scripts/lib/Deploy.ps1`: tag jen pro volání compose, pojistku pinu a ověření z `docker inspect`.
+  Kontrolu zdraví, návrat enginu ani bránu pauzy Globexu nemá, protože v prohlížení engine nesbírá.
 - **Zastavení enginu** při `up -d` (nasazení, návrat, změna compose) trvá od #1849 déle: na SIGTERM
   engine dopíše rozběhnutou minutu a recordery a teprve pak skončí, compose na něj čeká nejvýš
   `stop_grace_period` 120 s (kap. 5, Řádné zastavení). V pauze Globexu je cyklus krátký;
@@ -337,10 +341,10 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | Soubor | Obsah | Zapisuje | Čte |
 |---|---|---|---|
 | `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API `PUT /instance/role` | engine, news-engine, API, CLI |
-| `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa druhého stroje `http(s)://…`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API |
+| `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa UI druhého stroje `http(s)://…`, jeho API je pod `/api/`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API, úloha aktualizace PC (`{peer_url}/api/instance`, #2006, kap. 13.6) |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
 | `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí do #1851 | `GET /instance` |
-| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele (#1807; `ibkr_login` služba Gateway serveru #1992, kap. 14), `GET /instance` |
+| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele: `update_pc` úloha GEXLens update-pc na PC (#2006, kap. 13.6), `ibkr_login` služba Gateway serveru (#1992, kap. 14); `GET /instance` |
 | `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“, u `unresponsive` „restart nepomohl“ odešlo), `liveness_at` (UTC, restart kvůli živosti, po kterém API ještě neodpovědělo; první odpověď ho vymaže, #1992), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
 | `idle.json` | stav nečinnosti (#1806); tvar určí ta fáze | služba hostitele | `GET /instance` (přeposílá beze změny) |
 
@@ -2410,7 +2414,7 @@ data/logs/engine-<YYYYMMDD-HHMM>.log 2>&1`; jinak důkazy o předchozím běhu z
 mají absolutní cesty ke složce repa, k `pwsh.exe` a k logům. Skripty navíc obsahují napevno některé cesty
 tohoto PC (krok 2 postupu). Proto se úlohy musí **znovu zaregistrovat**, když se aplikace přenese na jiný PC,
 když se přesune složka repa nebo po reinstalaci Windows. Na Linux serveru (#1094) se nahrazují jinak
-(poslední sloupec tabulky). Stav k 15. 10. 2026 (`Get-ScheduledTask -TaskName 'GEXLens*'`), backup-postgres od #1566 (23. 10.),
+(poslední sloupec tabulky). Stav k 15. 10. 2026 (`Get-ScheduledTask -TaskName 'GEXLens*'`), backup-postgres od #1566 (23. 10.), update-pc od #2006 (registrace až s prohlížením),
 logy compact-vhdx, docker úklid a walk-forward mimo repo od jejich přeregistrace po #1638 (starší historie zůstává
 v `data\logs\` a `data\reports\walkforward-nightly.log`):
 
@@ -2423,6 +2427,7 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 | GEXLens walk-forward | noční walk-forward parametrů setupů, jen report (ADR-0034, kap. 12) | po–pá 23:30 | jen aktivní; v prohlížení tichý konec (report v `data/reports/` by přepsala synchronizace) | `pwsh -File scripts/register-walkforward-task.ps1` (účet s `docker` a `uv`) | `%LOCALAPPDATA%\GEXLens\logs\walkforward-nightly.log` | `scripts/systemd/gexlens-walkforward.{service,timer}` (`OnCalendar` v Europe/Prague bez ohledu na pásmo serveru, `PATH` s `/usr/local/bin` pro `uv`; uživatele `gex` ve skupinách `docker` a `gexlens` zakládá `bootstrap.sh`, report do `data/reports` 2775 `10001:10001` píše přes skupinu `gexlens`, kap. 14 „Služba Gateway“); jednotku instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (Rozhodnuto 9. 12. v #1094, 2 A); role a rozvrh trhu z `.venv`, který zakládá `bootstrap.sh` (`uv sync --all-packages --no-dev --frozen`, #1850) |
 | GEXLens backup-postgres (na PC odregistrovaná 9. 12. 2026, nahradila ji backup-nightly, Rozhodnuto 9. 12. v #1094) | noční záloha PostgreSQL: `backup-postgres.ps1` (dump, hlavička PGDMP, celé čtení `pg_restore`, rotace 14 dumpů v `D:\Programy\GEX\zalohy-pg`) s limitem 20 min; čeká na zámek údržby (kompaktace, aktualizace), deploy a ruční zálohu; selhání dumpu = upozornění Noční údržba, přeskočení (aplikace vypnutá, Docker neodpovídá) jen při dumpu starším 36 h (#1566) | denně 23:50 | jen aktivní; v prohlížení tichý konec ještě před hlídkou stáří dumpu (PG je kopie ze synchronizace) | `pwsh -File scripts/register-backup-postgres-task.ps1` (cíl dumpů `-Target`) | `%LOCALAPPDATA%\GEXLens\logs\backup-postgres.log` | potřeba: timer systemd s `pg_dump` a kopie mimo server (#1094) |
 | GEXLens backup-nightly | noční záloha restic do repa na T7 (#1804, kap. 14 „Noční záloha restic“): čeká na zámek údržby a deploy, repo připojí jen s hotovým repem, tj. se souborem `config` (`Get-BackupRepoState`; repo je bez hesla, Rozhodnuto 6. 12. B), spustí kontejner `ops` v revizi image běžícího API; řádky `ALERT:` a selhání = upozornění Noční údržba. Jediný spouštěč bez dohánění zmeškaných nocí (Rozhodnuto 19. 11. v #1094) | denně 23:15 | rozhoduje `ops`: jen aktivní, v prohlížení stav „přeskočeno — prohlížení“ | `pwsh -File scripts/register-backup-nightly-task.ps1` | `%LOCALAPPDATA%\GEXLens\logs\backup-nightly.log` | časovač systemd se stejným `docker compose run` (F7b #1805) |
+| GEXLens update-pc (od #2006; **registruje se až při prvním přechodu PC do prohlížení**, nácvik F11 #1808 nebo migrace F12 #1809, Rozhodnuto 14. 12. 2 A v #1094) | aktualizace PC na verzi serveru z požadavku `update_pc` (tlačítko v bloku Stroj F20 #1852, do té doby `POST /instance/requests`), `scripts/update-pc-to-peer.ps1`: `git pull --ff-only` hlavního checkoutu (jen `main` bez změn sledovaných souborů; změní-li pull skript nebo `scripts/lib/`, spustí se znovu); cíl = revize, kterou hlásí všechny čtyři služby v `{peer_url}/api/instance`; nejdřív stáhne image `sha-<7>` všech služeb, pak `up -d --no-deps` (postgres nikdy, tag jen po dobu volání compose, bez pinu v `.env`) a ověří image a revizi z `docker inspect`; průběh a výsledek `PUT /instance/requests/update_pc`. Neúplné nebo nejednotné revize serveru, nedostupný server, chybějící `peer_url`, pin v `.env`, checkout mimo `main` nebo se změnami a selhané stažení = `failed` s důvodem a kontejnery beze změny. Nanečisto i na aktivním PC: `pwsh -File scripts/update-pc-to-peer.ps1 -WhatIf` | každou 1 min, další běh až po doběhnutí předchozího, limit 30 min; bez otevřeného požadavku hned konec (~0,9 s CPU, měřeno 14. 12. 2026) | jen prohlížení; v roli aktivní nebo s nečitelnou rolí požadavek `failed` s důvodem, nic se nemění | `pwsh -File scripts/register-update-pc-task.ps1` (předtím `Get-ScheduledTask -TaskName 'GEXLens*'` a nastavený `peer_url`) | `%LOCALAPPDATA%\GEXLens\logs\update-pc.log` (jen s požadavkem) | ne: server je zdroj verze, nasazuje se z PC `deploy-server.ps1` (kap. 14) |
 
 Jen na serveru běží navíc **služba Gateway** (`scripts/systemd/gexlens-gateway.{path,service,timer}`, #1850, #1976):
 IB Gateway podle role stroje a přepínače „IBKR na serveru“ s nejvýš 3 pushi IB Key za kolo loginu, nedělní login
@@ -2457,13 +2462,15 @@ Dumpy leží na D:, stejně jako VHDX — selhání disku D: přežije jen kopie
 4. `uv sync --all-packages` (na serveru ho dělá `bootstrap.sh` bez dev závislostí, #1850): hlídač Dockeru bere rozvrh trhu se svátky z Pythonu v `.venv` repa
    (bez něj náhradou `Get-GlobexClock` bez svátků, s varováním v logu). Hlídač, walk-forward a backup-postgres
    z něj čtou i roli stroje (kap. 5, #1857); bez `.venv` upozorní a běží jako na aktivním stroji.
+   Update-pc roli čte také, ale bez `.venv` požadavek uzavře `failed` a nic nezmění.
    Walk-forward potřebuje `uv`.
 5. Proměnné v `.env`:
    - hlídač, update-offhours, compact-vhdx a backup-postgres posílají upozornění na Telegram mimo Docker
      (`scripts/lib/OpsAlert.ps1`), když jsou `GEXLENS_PUSH_TELEGRAM_TOKEN`
      a `GEXLENS_PUSH_TELEGRAM_CHAT_ID` a v Nastavení → Notifikace je zapnutý přepínač **Noční údržba
      selhala**; když API neodpoví, pošle se i tak. Bez proměnných se jen zapíše do logu;
-   - docker úklid posílá `disk_low` do zvonku přes API (`GEXLENS_API_TOKEN`);
+   - docker úklid posílá `disk_low` do zvonku přes API (`GEXLENS_API_TOKEN`), update-pc s ním
+     zapisuje výsledek požadavku;
    - walk-forward čte `GEXLENS_PG_PASSWORD`.
 6. Defender → **Řízený přístup ke složkám**: když je zapnutý a repo leží v chráněné složce (Dokumenty,
    Plocha), proces mimo povolené aplikace do repa nezapíše (`Could not find file`, událost 1123). Povolení
@@ -2479,8 +2486,10 @@ Dumpy leží na D:, stejně jako VHDX — selhání disku D: přežije jen kopie
    přidat i ji). Nový pwsh povolovat netřeba. Ruční skripty, které pwsh do repa píšou (např.
    `deploy-engine-offhours.ps1` do `data\logs\`, `build-manual.ps1` do `docs\manual\` (#1683),
    `init-secrets.ps1` do `.env`, `start-dev.ps1` do `data-dev\`), povolení dál potřebují, nebo je spusť
-   přes bash či Windows PowerShell 5.1. Kontrola registrací: `engine/tests/test_ops_task_registration.py`.
-7. Bez správce zaregistruj docker-watchdog, docker úklid, walk-forward a backup-postgres. V terminálu **jako správce**
+   přes bash či Windows PowerShell 5.1. Update-pc píše do repa jen přes `git pull`, proto musí být
+   mezi povolenými aplikacemi `git.exe`. Kontrola registrací: `engine/tests/test_ops_task_registration.py`.
+7. Bez správce zaregistruj docker-watchdog, docker úklid, walk-forward a backup-postgres (update-pc až při
+   přechodu PC do prohlížení). V terminálu **jako správce**
    (Win+X → Terminál (správce)) update-offhours a compact-vhdx.
 8. Úlohy běží pod účtem, který je zaregistroval, a jen když je ten účet přihlášený
    (`LogonType Interactive`). Po restartu se tedy PC musí přihlásit.
@@ -2954,8 +2963,9 @@ balíčky repa, takže jde přes `uv run`. Chyba spojení nebo dotazu skončí k
 na stderr.
 
 **Které skripty míří kam** (Rozhodnuto 8. 12. 3 A v #1094, inventura 46 skriptů v PR #1969):
-vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj (jen čtení) a `deploy-server.ps1`
-(#1807, nasazení na server přes týž `GEXLENS_SERVER_SSH`, jen v pauze po dotazu vlastníka). Ostatní skripty
+vzdálený cíl má jen `prod.py` a `compare_server_pc_1803.py` přes něj (jen čtení), `deploy-server.ps1`
+(#1807, nasazení na server přes týž `GEXLENS_SERVER_SSH`, jen v pauze po dotazu vlastníka) a úloha
+`update-pc-to-peer.ps1` (#2006, jen čte `/api/instance` serveru přes `peer_url`, kap. 13.6). Ostatní skripty
 v `scripts/` pracují se strojem, na kterém běží: úlohy hostitele, deploy (`-Server` vybírá
 compose serveru při běhu na serveru) a `scripts/server/`. Měření a přepočty nad PG `:55432`
 a `data/` běží jen na PC. Hlavička skriptu to neopakuje.

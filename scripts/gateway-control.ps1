@@ -118,35 +118,14 @@ function Get-GatewayAddress {
     $address
 }
 
-# Požadavek přihlášení z UI (#1992); $null = žádný. Poškozený soubor = žádný požadavek s varováním
-# (API ho dalším požadavkem přepíše).
-function Read-LoginRequest {
-    if (-not (Test-Path -LiteralPath $requestFile)) { return $null }
-    try { Get-Content -LiteralPath $requestFile -Raw -Encoding utf8 | ConvertFrom-Json }
-    catch { Write-Step "VAROVÁNÍ: požadavek $requestFile nejde přečíst: $($_.Exception.Message)"; $null }
-}
+# Požadavek přihlášení z UI (#1992); $null = žádný (Read-HostRequest, lib/DockerHost.ps1).
+function Read-LoginRequest { Read-HostRequest $requestFile }
 
-# Průběh nebo výsledek požadavku přes API (#1992), jen když se liší od zapsaného. Token z .env
-# jménem GEXLENS_API_TOKEN, hodnota se nikdy nevypisuje. Selhání jen varuje: další krok výsledek
-# spočítá znovu (stav kola je uložený před startem Gateway, druhé kolo nezačne).
+# Průběh nebo výsledek požadavku přes API (#1992; Send-HostRequestResult, lib/DockerHost.ps1).
+# Selhání jen varuje: další krok výsledek spočítá znovu (stav kola je uložený před startem
+# Gateway, druhé kolo nezačne).
 function Send-LoginRequestResult($Request, [string]$State, [string]$Detail) {
-    $text = if ($Detail.Length -gt 500) { $Detail.Substring(0, 500) } else { $Detail }
-    if ("$($Request.state)" -eq $State -and "$($Request.detail)" -eq $text) { return }
-    if ($WhatIfPreference) { Write-Step "WhatIf: požadavek ibkr_login → $State ($text)"; return }
-    $token = Get-OpsAlertSetting 'GEXLENS_API_TOKEN'
-    if (-not $token) {
-        Write-Step 'VAROVÁNÍ: GEXLENS_API_TOKEN není v prostředí ani v .env — stav požadavku ibkr_login se nezapíše.'
-        return
-    }
-    $body = @{ id = "$($Request.id)"; state = $State; detail = $text } | ConvertTo-Json -Compress
-    try {
-        Invoke-RestMethod -Method Put -Uri "$apiBase/instance/requests/ibkr_login" -TimeoutSec 10 `
-            -Headers @{ 'X-GEXLens-Token' = $token } -ContentType 'application/json; charset=utf-8' `
-            -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
-        Write-Step "Požadavek ibkr_login $($Request.id): $State ($text)"
-    } catch {
-        Write-Step "VAROVÁNÍ: stav požadavku ibkr_login nejde zapsat přes API: $($_.Exception.Message)"
-    }
+    Send-HostRequestResult -ApiBase $apiBase -Kind 'ibkr_login' -Request $Request -State $State -Detail $Detail
 }
 
 # Zápis gateway_state.json ($Step z Resolve-GatewayStep nebo stejný tvar)
