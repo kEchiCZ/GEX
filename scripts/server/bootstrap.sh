@@ -30,7 +30,8 @@
 #   - PowerShell 7 a uv (tarball s ověřeným sha256, stejné verze jako PC);
 #   - /srv/gexlens: git clone, data/ pro uid 10001 (#542), .env 600 a secrets/ 700 prázdné
 #     (hodnoty vkládá vlastník), data/local/instance.json s rolí prohlížení (epocha 0);
-#     data/local a data/reports 2775 10001:10001 jako po startu kontejnerů (stav Gateway, #1850);
+#     data/local, data/reports a data/logs 2775 10001:10001 jako po startu kontejnerů (stav Gateway,
+#     #1850; log enginu při nasazení, #1968), data/local/versions 755 (revize služeb, #1807);
 #   - .venv repa pro úlohy hostitele (`uv sync`, bez dev závislostí, #1850);
 #   - jednotky systemd ze scripts/systemd/ do /etc/systemd/system (#1567): zapne úklid Dockeru
 #     (sobota 08:00) a službu Gateway podle role a přepínače IBKR (#1850); walk-forward zapíná
@@ -542,6 +543,11 @@ stage_repo() {
   # setgid dá novým souborům skupinu 10001 (Rozhodnuto 11. 12. v #1094, A; nahrazuje F18 3 A).
   ensure_dir "$ROOT/data/local" 2775 "$APP_UID:$APP_UID"
   ensure_dir "$ROOT/data/reports" 2775 "$APP_UID:$APP_UID"
+  # Log enginu před každým nasazením (deploy-engine-offhours.ps1, #1056) ukládá gex: týž vzor (#1968).
+  ensure_dir "$ROOT/data/logs" 2775 "$APP_UID:$APP_UID"
+  # Revize služeb pro /instance (#1848, #1807). Založit předem: chybějící zdroj mountu frontendu
+  # by Docker založil jako root a engine ani API by do něj revizi nezapsaly.
+  ensure_dir "$ROOT/data/local/versions" 755 "$APP_UID:$APP_UID"
   ensure_dir "$ROOT/secrets" 700 gex:gex
   if [[ ! -f $ROOT/.env ]]; then
     put_file "$ROOT/.env" 600 gex:gex </dev/null || true

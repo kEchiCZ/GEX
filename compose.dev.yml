@@ -143,6 +143,9 @@ services:
         # Viditelný DEV badge v sidebaru (#568) — ať se okno dev a prod nesplete
         VITE_GEXLENS_ENV: dev
     logging: *default-logging
+    volumes:
+      # Revize frontendu do /instance (#1807) jako v compose.yml
+      - ./data-dev/local/versions:/gexlens/versions
     ports:
       - "${GEXLENS_BIND_ADDR:-127.0.0.1}:8081:80"
     depends_on:
