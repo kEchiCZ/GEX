@@ -1243,13 +1243,13 @@ def test_jeden_restart_kvuli_zivosti_na_vypadek() -> None:
     assert (restart["Action"], restart["Liveness"]) == ("restart", True)
     assert restart["LivenessAt"] == "2026-12-12 20:00"
     # ... drží ho kolo loginu i přihlášená Gateway po něm ...
-    marked = {"liveness_at": "2026-12-12T19:30:00Z"}
-    in_round = _step("running", _saved("login", 1, 5, **marked))
+    marked = "2026-12-12T19:30:00Z"
+    in_round = _step("running", _saved("login", 1, 5, liveness_at=marked))
     assert in_round["LivenessAt"] == "2026-12-12 19:30"
-    logged = _step("running", _saved("login", 1, 5, **marked), login_seen=True)
+    logged = _step("running", _saved("login", 1, 5, liveness_at=marked), login_seen=True)
     assert (logged["Reason"], logged["LivenessAt"]) == ("active", "2026-12-12 19:30")
     # ... a když API neodpoví ani po něm, další restart nepřijde: jen stav a jedno upozornění
-    again = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=600, **marked)
+    again = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=600, liveness_at=marked)
     result = _step("running", again, probe="timeout")
     assert _core(result) == _expect("none", "running", "unresponsive", 0, "2026-12-12 19:30")
     assert (result["RestartFailed"], result["Alerted"], result["Liveness"]) == (True, False, False)
@@ -1257,7 +1257,7 @@ def test_jeden_restart_kvuli_zivosti_na_vypadek() -> None:
     sent = _step("running", {**again, "alerted": True}, probe="timeout")
     assert (sent["RestartFailed"], sent["Alerted"]) == (True, True)
     # před prahem ještě není co hlásit
-    early = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=120, **marked)
+    early = _saved("unresponsive", minutes_ago=30, changed_seconds_ago=120, liveness_at=marked)
     assert _step("running", early, probe="timeout")["RestartFailed"] is False
     # první odpověď API omezení zruší; další výpadek smí zase restartovat
     ok = _step("running", again, probe="ok")
