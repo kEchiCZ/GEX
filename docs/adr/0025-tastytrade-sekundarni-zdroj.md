@@ -364,3 +364,43 @@ jinde — proto pravidlo úplnosti.
 
 **Meze.** Bar z tasty nenese tok IBKR: CumΔ a opční vrstva za výpadku IBKR chybí dál (mezera,
 ne vymyšlená hodnota). Rozdělaná minuta (provizorní bar, ADR-0005) z tasty není.
+
+## Dodatek 14. 12. 2026 — definice pro degradovaný start z tastytrade (#1986)
+
+Rozhodl vlastník 14. 12. 2026 (varianta B v #1986, issuecomment-7698738026).
+
+**Problém.** Bez IBKR se pipeline zakládala jen z cache posledního IBKR discovery. Cache nese
+jeden front kontrakt a řetěz jeho opcí (`reqSecDefOptParams` vrací řetěz jen pro `conId`
+podkladu, změřeno 14. 12.: řetěz H7 začíná EW3 18. 12., týdenní opce 14.–17. 12. a kvartální
+ES 18. 12. mají podklad Z6). Od roll date front kontraktu (ADR-0039 bod 1) proto cache nejde
+použít, po 14 dnech bez IBKR propadne i mimo roll. Server bez IBKR 10. 12. po rollu v settle
+nezaložil pipeline ES ani NQ a do restartu nezapsal žádnou minutu.
+
+**Rozhodnutí.** Mez „roll front kontraktu během výpadku: pipeline čeká na IBKR" z dodatku
+14. 9. se ruší. Definice pro degradovaný start se berou v pořadí **IBKR discovery → cache →
+tastytrade** (`__main__._fallback_discovery`, `discovery_cache.tasty_discovery`):
+
+1. **Zdroj:** data, která tasty větev stahuje už dnes (`/instruments/futures?product-code=…`
+   při výběru front future, `/futures-option-chains/{produkt}/nested` při denní obnově řetězu).
+   Žádné nové volání ani spojení.
+2. **Podklad** podle téhož roll pravidla jako IBKR (`front_contract_eligible`, den UTC), pinovaný
+   kontrakt (#1191) do expirace, a když IBKR podklad našlo a selhal jen řetěz, kontrakt s jeho
+   `localSymbol`. Žádný návrat k dobíhajícímu kontraktu. Mapování: `exchange-symbol` =
+   IBKR `localSymbol`, `notional-multiplier` = `multiplier`, `future-product.exchange` = burza
+   futures i opcí, `future-product.code` = `tradingClass` futures.
+3. **Řetěz:** expirace s `underlying-symbol` = podklad (stejná množina jako IBKR discovery nad
+   `conId` podkladu), třída = `option-root-symbol`, striky dané expirace. Shoda s IBKR cache
+   14. 12.: 31/31 dvojic třída × expirace u ES, 18/18 u NQ, multiplikátor a burza shodné.
+4. **`conId` podkladu tasty nemá** (`con_id` 0). IBKR discovery řetězu se pro takový podklad
+   nevolá a cache se z něj nezapisuje. Po návratu IBKR `resubscribe` podklad nejdřív
+   kvalifikuje (ib_async bez `conId` ticker nezaloží); dokud se to nepovede, spot a bary jdou
+   dál z tasty a obnova barů se přeskakuje.
+5. **Pojistka třídy:** po kvalifikaci proběhne na pozadí IBKR discovery a porovná aktivní
+   expiraci a třídu. Neshoda = varování v logu (`… třídu X IBKR nezná … (#1986)`), řetěz jede
+   dál z tasty do další pipeline. Úspěšné discovery zároveň obnoví cache.
+6. **Viditelnost beze změny (pravidlo 5):** alert `degraded_start` a log uvádějí zdroj
+   („z definic tastytrade" místo „z cache").
+
+**Důsledky.** Server bez IBKR (do F24 #1856) projde rollem i dlouhým výpadkem IBKR, pokud běží
+tasty. Bez IBKR i bez tasty pipeline dál čeká. Cache zůstává první zálohou (nese IBKR `conId`
+a pokrývá výpadek tasty při běžícím IBKR). Zda ji odstranit, se rozhodne až po ověření B naživo.

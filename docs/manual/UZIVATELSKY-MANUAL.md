@@ -1495,7 +1495,8 @@ a (v bloku Tastytrade) **Přepojit tastytrade**:
   subskripcemi.
 - Graf IBKR naskočí hned po navázání spojení, s celým řetězem a doplněnou
   historií (#1884). Když se IBKR do 60 s nevrátí, pipeline vzniknou
-  z posledního známého řetězu a dat z tastytrade (degradovaný start, #1153).
+  z posledního známého řetězu a dat z tastytrade (degradovaný start, #1153),
+  po rollu front kontraktu nebo po dlouhém výpadku IBKR z definic tastytrade (#1986).
 - Rozhoduj se podle řádku **Zdroj dat** nad tlačítkem: když ukazuje `tasty`,
   IBKR data nedodává a přepojení IBKR je na místě; když je vše `ibkr` a graf
   přesto stojí, zkus nejdřív tastytrade.

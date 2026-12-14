@@ -33,6 +33,80 @@ class ChainSymbols:
         return self.by_contract.get((spec.expiry, spec.strike, spec.right))
 
 
+@dataclass(frozen=True)
+class TastyFuture:
+    """Futures kontrakt z `/instruments/futures` — definice pro degradovaný start (#1986)."""
+
+    #: tasty symbol (`/ESH7`); na něj odkazuje `underlying-symbol` opčních expirací
+    symbol: str
+    #: burzovní kód (`ESH7`) = IBKR `localSymbol`
+    exchange_symbol: str
+    last_trade_date: dt.date
+    #: `notional-multiplier` (50.0 u ES, 20.0 u NQ) = IBKR `multiplier`
+    multiplier: float
+    #: burza produktu (`CME`) = IBKR `exchange` futures i opcí
+    exchange: str
+    #: kód produktu (`ES`) = IBKR `tradingClass` futures
+    product_code: str
+
+
+@dataclass(frozen=True)
+class TastyExpiration:
+    """Expirace opčního řetězu z nested endpointu — definice pro degradovaný start (#1986)."""
+
+    #: `option-root-symbol` (`EW3`) = IBKR `tradingClass` opcí (ověřeno 14. 12. 2026, 49/49)
+    trading_class: str
+    #: tasty symbol podkladu (`/ESH7`)
+    underlying: str
+    expiry: str  # YYYYMMDD
+    strikes: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class TastyDefinitions:
+    """Poslední načtené definice produktu z tasty: futures kontrakty a opční expirace."""
+
+    futures: tuple[TastyFuture, ...]
+    expirations: tuple[TastyExpiration, ...]
+    #: Kdy se načetl opční řetěz (denní obnova `SymbolMap.chain`)
+    fetched_at: dt.datetime
+
+
+def _parse_future(item: dict[str, object]) -> TastyFuture | None:
+    """Futures kontrakt z položky `/instruments/futures`; neúplná položka → None."""
+    product = item.get("future-product")
+    product_info = product if isinstance(product, dict) else {}
+    try:
+        last = dt.date.fromisoformat(
+            str(item.get("last-trade-date") or item["expiration-date"])[:10]
+        )
+        multiplier = float(str(item["notional-multiplier"]))
+    except (KeyError, ValueError):
+        return None
+    symbol = str(item.get("symbol") or "")
+    exchange_symbol = str(item.get("exchange-symbol") or "")
+    exchange = str(product_info.get("exchange") or item.get("exchange") or "")
+    code = str(product_info.get("code") or item.get("product-code") or "")
+    if not (symbol and exchange_symbol and exchange and code):
+        return None
+    return TastyFuture(symbol, exchange_symbol, last, multiplier, exchange, code)
+
+
+def _parse_expiration(expiration: dict[str, object]) -> TastyExpiration | None:
+    """Expirace nested řetězu bez streamer symbolů; neúplná → None."""
+    root = str(expiration.get("option-root-symbol") or "")
+    underlying = str(expiration.get("underlying-symbol") or "")
+    expiry = str(expiration.get("expiration-date") or "").replace("-", "")
+    raw_strikes = expiration.get("strikes")
+    if not (root and underlying and len(expiry) == 8 and isinstance(raw_strikes, list)):
+        return None
+    try:
+        strikes = tuple(sorted(float(strike["strike-price"]) for strike in raw_strikes))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return TastyExpiration(root, underlying, expiry, strikes)
+
+
 def front_epoch(pipeline_generation: int | None, today: dt.date) -> tuple[str, int | dt.date]:
     """Kdy tasty znovu vyhodnotí roll pravidlo front future (#1991, směr c).
 
@@ -84,6 +158,18 @@ class SymbolMap:
         self._front_roll_days = front_roll_days
         # Den roll pravidla v UTC, stejně jako `_resolve_front_future` IBKR
         self._clock = clock
+        # Definice pro degradovaný start bez IBKR (#1986) per kořen futures produktu
+        self._futures: dict[str, tuple[TastyFuture, ...]] = {}
+        self._expirations: dict[str, tuple[tuple[TastyExpiration, ...], dt.datetime]] = {}
+
+    def definitions(self, product: str) -> TastyDefinitions | None:
+        """Poslední načtené futures a opční expirace produktu (#1986); dokud nejsou obojí, None."""
+        root = symbol_root(product)
+        futures = self._futures.get(root)
+        expirations = self._expirations.get(root)
+        if not futures or expirations is None:
+            return None
+        return TastyDefinitions(futures, expirations[0], expirations[1])
 
     def front_expiry(self, product: str) -> dt.date | None:
         """Expirace naposledy vybraného front kontraktu; pojistka shody s IBKR (#1991)."""
@@ -124,6 +210,9 @@ class SymbolMap:
         if not items:
             logger.warning("tasty: pro %s nevrátilo API žádný futures kontrakt", product)
             return None
+        parsed = tuple(future for future in map(_parse_future, items) if future is not None)
+        if parsed:
+            self._futures[ticker.root] = parsed
         if ticker.pinned:
             # tasty `symbol` je "/ESU6" — přesně pinovaný kontrakt, bez roll pravidla
             pinned = [item for item in items if str(item.get("symbol")) == f"/{ticker.symbol}"]
@@ -174,8 +263,12 @@ class SymbolMap:
             payload = await self._session.get_json(f"/option-chains/{product}/nested")
             groups = payload["data"].get("items", [])
         by_contract: dict[tuple[str, float, str], str] = {}
+        definitions: list[TastyExpiration] = []
         for group in groups:
             for expiration in group.get("expirations", []):
+                parsed = _parse_expiration(expiration) if is_futures(product) else None
+                if parsed is not None:
+                    definitions.append(parsed)
                 expiry = str(expiration.get("expiration-date", "")).replace("-", "")
                 for strike in expiration.get("strikes", []):
                     price = float(strike["strike-price"])
@@ -187,6 +280,8 @@ class SymbolMap:
                         by_contract[(expiry, price, "P")] = str(put)
         chain = ChainSymbols(product=product, day=today, by_contract=by_contract)
         self._cache[product] = chain
+        if definitions:
+            self._expirations[product] = (tuple(definitions), self._clock())
         logger.info(
             "tasty chain %s: %d kontraktů, %d expirací",
             product,
