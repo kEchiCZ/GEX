@@ -20,7 +20,9 @@ param(
     # uživatel@stroj v tailnetu; jen v negitovaném nastavení (.claude/settings.local.json,
     # #1858), adresy do repa nepatří
     [string]$SshTarget = $env:GEXLENS_SERVER_SSH,
-    [string]$ServerRepo = '/srv/gexlens'
+    [string]$ServerRepo = '/srv/gexlens',
+    # Jen pro testy brány pauzy (jako Get-GlobexClock -UtcNow)
+    [DateTime]$UtcNow = [DateTime]::UtcNow
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
@@ -31,7 +33,7 @@ if (-not $SshTarget) { throw 'Chybí cíl SSH: nastav GEXLENS_SERVER_SSH (uživa
 # Cíl začínající pomlčkou by ssh přečetl jako volbu (-oProxyCommand=…)
 if ($SshTarget -match '^-' -or $SshTarget -match '\s') { throw "Neplatný cíl SSH '$SshTarget'." }
 
-$clock = Get-GlobexClock
+$clock = Get-GlobexClock -UtcNow $UtcNow
 switch (Get-DeployWindowDecision -Closed $clock.Closed -Force $Force.IsPresent) {
     'refused' { throw "Trh je otevřený (CT $($clock.Label)) — server se nemění. Mimo pauzu jen s -Force a výslovným svolením vlastníka." }
     'closed' { Write-Host "Trh zavřený (CT $($clock.Label)) — nasazuji $($target.Tag) na server." }
