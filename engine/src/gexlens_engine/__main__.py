@@ -223,6 +223,7 @@ from gexlens_engine.tasty.plan_chain import (
     missing_data_level,
     next_snapshot,
     snapshot_boundary,
+    wait_until,
 )
 from gexlens_engine.tasty.plan_quotes import PURPOSE as PLAN_QUOTES_PURPOSE
 from gexlens_engine.tasty.plan_quotes import PlanQuoteRecorder
@@ -3672,10 +3673,8 @@ async def main() -> None:
                     session,
                     start.isoformat(),
                 )
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        shadow_stop.wait(), timeout=max(0.0, (start - now).total_seconds())
-                    )
+                # Po krocích podle hodin na zdi, ne jedním časovačem přes víkend (#2015)
+                await wait_until(shadow_stop, start)
                 if shadow_stop.is_set():
                     return
                 try:
@@ -3695,10 +3694,9 @@ async def main() -> None:
                         slot.label,
                     )
                 # Hranice musí být za námi, ať výběr příštího snímku vezme další snímek
-                rest = (snapshot_boundary(session, slot) - dt.datetime.now(dt.UTC)).total_seconds()
-                if rest > 0:
-                    with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(shadow_stop.wait(), timeout=rest + 1.0)
+                await wait_until(
+                    shadow_stop, snapshot_boundary(session, slot) + dt.timedelta(seconds=1)
+                )
 
         shadow_tasks = [
             asyncio.create_task(tasty_stream.run(shadow_stop)),
