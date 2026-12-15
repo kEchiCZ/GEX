@@ -1,5 +1,6 @@
 """Snímky řetězu QQQ 0DTE + 1DTE pro plán opce (#1740, #1768, ADR-0062 K4 C) nad mockem tasty."""
 
+import asyncio
 import datetime as dt
 import logging
 import threading
@@ -23,6 +24,7 @@ from gexlens_engine.tasty.plan_chain import (
     QUOTE_TIMEOUT_S,
     REPRICE_SLOT,
     ROW_REJECTED,
+    WAIT_STEP_S,
     PlanChainSnapshotter,
     SnapshotSlot,
     _AfterOpen,
@@ -33,6 +35,7 @@ from gexlens_engine.tasty.plan_chain import (
     next_snapshot,
     pick_expiries,
     snapshot_boundary,
+    wait_until,
 )
 from gexlens_engine.tasty.provider import TastyChainCache
 from gexlens_engine.tasty.symbols import ChainSymbols, SymbolMap
@@ -883,3 +886,37 @@ def test_soubezny_zapis_adhoc_a_snimku_do_tele_partice(tmp_path: Path) -> None:
     assert errors == []
     path = tmp_path / "snapshots" / "QQQ" / "20261103" / f"{SESSION.isoformat()}.parquet"
     assert pq.read_table(path).num_rows == 80
+
+
+async def test_wait_until_reads_wall_clock_after_host_sleep() -> None:
+    """Spánek hostitele (#2015): hodiny na zdi přeskočí náběh, čekání skončí po jednom kroku.
+
+    Jeden časovač asyncio na 20 h by se o spánek zpozdil a snímek 9:15 ET by propadl.
+    """
+    asleep = dt.datetime(2026, 12, 13, 17, 4, 6, tzinfo=dt.UTC)
+    start = asleep + dt.timedelta(hours=20)
+    readings = iter([asleep, start + dt.timedelta(seconds=5)])
+    calls: list[dt.datetime] = []
+
+    def clock() -> dt.datetime:
+        calls.append(next(readings))
+        return calls[-1]
+
+    await asyncio.wait_for(
+        wait_until(asyncio.Event(), start, clock=clock, step_s=0.01), timeout=1.0
+    )
+    assert calls == [asleep, start + dt.timedelta(seconds=5)]
+
+
+async def test_wait_until_past_deadline_and_stop_return_at_once() -> None:
+    now = dt.datetime(2026, 12, 14, 14, 13, 30, tzinfo=dt.UTC)
+    await asyncio.wait_for(wait_until(asyncio.Event(), now, clock=lambda: now), timeout=1.0)
+    stop = asyncio.Event()
+    stop.set()
+    far = now + dt.timedelta(days=3)
+    await asyncio.wait_for(wait_until(stop, far, clock=lambda: now), timeout=1.0)
+
+
+def test_wait_step_shorter_than_plan_lead() -> None:
+    """Krok čekání je kratší než náběh 9:15 ET, takže probuzení před náběhem snímek stihne."""
+    assert PLAN_SLOT.lead_s > WAIT_STEP_S

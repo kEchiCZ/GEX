@@ -50,6 +50,7 @@ odběru, nebo kotace zestárla nad `MAX_AGE_S`.
 """
 
 import asyncio
+import contextlib
 import datetime as dt
 import logging
 import math
@@ -293,6 +294,32 @@ def _fmt(value: float | None, digits: int) -> str:
 
 def _utcnow() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
+
+
+#: Nejdelší jedno čekání na náběh nebo hranici snímku v sekundách (#2015). Kratší než náběh
+#: 9:15 ET (`PLAN_SLOT.lead_s`), takže probuzení hostitele před náběhem snímek nezmešká.
+WAIT_STEP_S = 30.0
+
+
+async def wait_until(
+    stop: asyncio.Event,
+    deadline: dt.datetime,
+    *,
+    clock: Callable[[], dt.datetime] = _utcnow,
+    step_s: float = WAIT_STEP_S,
+) -> None:
+    """Čeká do `deadline` podle hodin na zdi po krocích nejvýš `step_s`, nebo do `stop` (#2015).
+
+    Časovač asyncio běží na monotónních hodinách a ty během spánku hostitele stojí. Jedno
+    čekání přes víkend se tak o spánek zpozdí: 14. 12. propadly snímky 9:15 i 9:31 ET po
+    22 minutách spánku PC v neděli. Po každém kroku se proto znovu čtou hodiny na zdi.
+    """
+    while not stop.is_set():
+        remaining = (deadline - clock()).total_seconds()
+        if remaining <= 0:
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=min(step_s, remaining))
 
 
 def _fresh_quote(
