@@ -913,6 +913,15 @@ class LoopLagProbe:
         """Nejdelší přesah včetně spánku, který právě běží (smyčka mohla stát na konci dávky)."""
         return max(self._worst, self._loop.time() - self._since - LOOP_LAG_PROBE_S)
 
+    def take_worst(self) -> float:
+        """Nejdelší přesah dokončených spánků od minulého volání; počítá se znovu (#1786).
+
+        Spánek, který právě běží, se nezapočte: dopočítá ho sonda sama a ukáže
+        ho příští volání, takže jedna zástava nepadne do dvou minut.
+        """
+        worst, self._worst = self._worst, 0.0
+        return worst
+
 
 def _as_utc(value: dt.datetime | None) -> dt.datetime | None:
     """sqlite vrací naivní datetime — archiv je vždy v UTC."""

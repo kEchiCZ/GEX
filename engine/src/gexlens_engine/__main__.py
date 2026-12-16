@@ -171,7 +171,7 @@ from gexlens_engine.storage.ivrank_store import IvRankRepository
 from gexlens_engine.storage.mapstate_store import MapStateRepository
 from gexlens_engine.storage.meta import ADHOC_CHANNEL
 from gexlens_engine.storage.notify import WatchlistListener
-from gexlens_engine.storage.oi_archive import OIArchiver, OIEodRepository
+from gexlens_engine.storage.oi_archive import LoopLagProbe, OIArchiver, OIEodRepository
 from gexlens_engine.storage.option_plans_store import OptionPlansRepository
 from gexlens_engine.storage.paper_store import PaperRepository
 from gexlens_engine.storage.parquet_store import (
@@ -270,6 +270,10 @@ CHAIN_DISCOVERY_TIMEOUT_S = 30.0
 #: v paměti (řetěz je cachovaný per den), takže se dá probudit i dřív — viz
 #: `wait_for_plan_tick` a `AdhocViewer.on_change` (#206).
 SHADOW_REFRESH_S = 60.0
+#: Od kolika sekund jde nejhorší lag smyčky asyncio za minutu do logu (#1786).
+#: Zastavená smyčka nezpracuje ticky, takže kontrakty sweepu nestihnou limit
+#: `batch_timeout_s` a jdou do repairu (#1782).
+LOOP_LAG_LOG_S = 1.0
 
 
 async def wait_for_plan_tick(stop: asyncio.Event, wake: asyncio.Event, timeout: float) -> None:
@@ -3827,8 +3831,14 @@ async def main() -> None:
     # log ví (#1315) — WARNING jednou na pokus, ne každou minutu RTH
     bs_wait_logged: dict[str, int] = {}
 
+    # Lag smyčky po celý běh (#1786): do logu jde nejhorší přesah od minulé plné
+    # iterace, když dosáhne LOOP_LAG_LOG_S
+    loop_lag = LoopLagProbe()
+    loop_lag_task = asyncio.create_task(loop_lag.run(), name="loop-lag")
+
     async def flush_recorders() -> None:
         """Poslední drain recorderů s vlastní periodou (tisky tasty, stín CumΔ) při stopu."""
+        loop_lag_task.cancel()
         shadow_stop.set()
         if shadow_tasks:
             await asyncio.gather(*shadow_tasks, return_exceptions=True)
@@ -4086,6 +4096,11 @@ async def main() -> None:
             full_run_symbols = set(pipelines)
             log_cycle_gap(now, last_full_minute)
             last_full_minute = now
+            worst_lag = loop_lag.take_worst()
+            if worst_lag >= LOOP_LAG_LOG_S:
+                logger.info(
+                    "Lag smyčky asyncio až %.1f s od minulé plné iterace (#1786)", worst_lag
+                )
         else:
             run_list = [
                 pipelines[symbol]

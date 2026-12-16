@@ -18,6 +18,7 @@ from gexlens_engine.ibkr.mock import MockOIFetcher
 from gexlens_engine.storage.oi_archive import (
     ContractSnapshot,
     IbkrArchiveChange,
+    LoopLagProbe,
     OIArchiver,
     OIEodRepository,
     OIMiss,
@@ -695,3 +696,17 @@ def test_ibkr_vs_previous_day_pasmo_u_podkladu(repository: OIEodRepository) -> N
     assert repository.ibkr_vs_previous_day("ES", expiry, DAY_2) == IbkrArchiveChange(
         DAY_1, common=4, changed=2, near_common=3, near_changed=1
     )
+
+
+async def test_loop_lag_probe_take_worst_vrati_a_vynuluje() -> None:
+    """#1786: minutový řádek lagu bere nejhorší přesah od minulého volání a počítá znovu."""
+    probe = LoopLagProbe()
+    task = asyncio.create_task(probe.run())
+    try:
+        await asyncio.sleep(0.01)  # sonda spí
+        time.sleep(0.4)  # smyčka stojí: blokující práce v témže vlákně
+        await asyncio.sleep(0.3)  # sonda dospí a přesah zapíše
+        assert probe.take_worst() >= 0.1
+        assert probe.take_worst() == 0.0  # žádný dokončený spánek od minulého volání
+    finally:
+        task.cancel()

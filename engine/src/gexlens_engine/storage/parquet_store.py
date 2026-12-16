@@ -912,6 +912,16 @@ BUFFER_MAX_BYTES = 400 * 1024 * 1024
 #: mezitím driftovala 416 → 536 MB (RSS +240 MB), než ji srovnal první ranní
 #: vznik partice. Kontrola je levná (součet `nbytes` přes desítky bufferů).
 BUFFER_EVICT_EVERY_S = 60.0
+#: Od kolika sekund jde načtení partice do paměti do logu (#1782): po evikci
+#: nad stropem se partice načítá znovu a dřív to log neukazoval vůbec.
+RELOAD_LOG_S = 1.0
+
+
+def _key_part(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Sloupec klíče partice jako string; čas přes int64 (#1782, viz `_key_column`)."""
+    if pa.types.is_timestamp(column.type):
+        column = pc.cast(column, pa.int64())
+    return pc.cast(column, pa.string())
 
 
 def partition_day(path: Path) -> dt.date | None:
@@ -968,9 +978,16 @@ class _PartitionBuffer:
 
     def _key_column(self, table: pa.Table, key: PartitionKey) -> pa.Array:
         """Řádkový klíč jako string — přesná shoda n-tice, ne kartézský součin
-        per-sloupcových `is_in`."""
+        per-sloupcových `is_in`.
+
+        Časový sloupec jde do klíče jako int64 (#1782): převod času s časovou
+        zónou na text stál u partice s 590 tis. řádky ~2 s CPU, int64 0,2 s.
+        Klíč je interní, porovnává se jen s klíčem téže partice z téže funkce.
+        Pořadí klíčů drží i jako text: čísla časů jednoho sloupce mají stejný
+        počet číslic (`needs_sort` v `_append_and_write`).
+        """
         names = [key] if isinstance(key, str) else list(key)
-        parts = [pc.cast(table.column(name), pa.string()) for name in names]
+        parts = [_key_part(table.column(name)) for name in names]
         if len(parts) == 1:
             return parts[0].combine_chunks() if isinstance(parts[0], pa.ChunkedArray) else parts[0]
         joined = pc.binary_join_element_wise(*parts, self._KEY_SEP)
@@ -1125,20 +1142,29 @@ class _PartitionBuffer:
         return self._path
 
     def _ensure_loaded(self, key: PartitionKey | None = None) -> None:
-        """Po restartu enginu uprostřed dne naváže na existující partici.
+        """Naváže na existující partici: po restartu enginu i po evikci bufferu (#1247).
 
         S klíčem partici zároveň zbaví duplicit z doby před upsertem (#1047):
         partice napsaná starším enginem se tak opraví prvním zápisem po
         nasazení, bez ručního zásahu do dnešního souboru. Duplicita se hlásí —
-        po opravě zápisu by se už objevit neměla. Dedup jde přes Python dicty
-        jen jednou při načtení a seznam se hned zahodí.
+        po opravě zápisu by se už objevit neměla. Jestli duplicity jsou, zjistí
+        `count_distinct` nad klíčem v Arrow; přes Python dicty jde jen partice,
+        která je opravdu nese (#1782). Načtení ≥ `RELOAD_LOG_S` jde do logu.
         """
         if self._loaded:
             return
         self._loaded = True
-        if self._path.exists():
-            table = pq.read_table(self._path, schema=self._schema)
-            if key is not None:
+        if not self._path.exists():
+            return
+        started = time.perf_counter()
+        table = pq.read_table(self._path, schema=self._schema)
+        keys: pa.Array | None = None
+        if key is not None and table.num_rows:
+            # Duplicity se hledají v Arrow (#1782): `to_pylist` celé partice držel
+            # GIL 2–9 s a po evikci (#1247) stála smyčka i sweep. Klíč z načtení
+            # zůstane v `_keys`, první zápis ho nepočítá podruhé
+            keys = self._key_column(table, key)
+            if pc.count_distinct(keys, mode="all").as_py() != table.num_rows:
                 existing, dropped = dedupe_last(table.to_pylist(), key)
                 if dropped:
                     logger.warning(
@@ -1148,9 +1174,18 @@ class _PartitionBuffer:
                         key,
                     )
                     table = self._to_table(existing)
+                    keys = self._key_column(table, key)
                 del existing
-            self._table = table
-            self._keys = None
+        self._table = table
+        self._keys = (key, keys) if key is not None and keys is not None else None
+        elapsed = time.perf_counter() - started
+        if elapsed >= RELOAD_LOG_S:
+            logger.info(
+                "Partice %s načtena do paměti za %.1f s (%d řádků) (#1782)",
+                self._path,
+                elapsed,
+                table.num_rows,
+            )
 
     def _cleanup_stale_tmp(self) -> None:
         """Uklidí osiřelé .tmp soubory po případném kill -9 předchozího procesu."""

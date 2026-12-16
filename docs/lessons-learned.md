@@ -16,6 +16,22 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-16 — cykly NQ ≥ 45 s jen večer: buffer partic pod denní velikostí a znovunačtení přes `to_pylist` (#1782, #1786).**
+  Šestý výskyt vzorce „minutový cyklus“ a třetí s GIL (po #1701 a #1695). Od ~18:45 UTC měly dnešní
+  partice v Arrow víc než strop bufferu 400 MB (14. 12. celkem 510 MB). Minutové zápisy jdou
+  po particích dokola, takže LRU vyhazovalo právě tu, do které se za chvíli psalo: ve 20 h
+  1 476 partic a 5,9 GB za hodinu. Každé znovunačtení šlo přes `to_pylist()` kvůli dedupu
+  (2,8 s u 180 tis. řádků, lag smyčky 2,2 s) a první zápis pak přepočítal klíč převodem času
+  s časovou zónou na text (2 s u 590 tis. řádků, s int64 0,19 s). Stojící smyčka nezpracuje ticky,
+  `fetch_quote` měří svůj limit 4 s hodinami smyčky, a kontrakty sweepu ES proto šly do repairu
+  (sweep 11,6 s místo 5,5 s). NQ čeká na celý cyklus ES. Ráno, s malými particemi, nic z toho nebylo
+  vidět. Odhalil to rozklad iterace na fáze z řádků „Cyklus“ po hodinách
+  (`scripts/measure_cycle_phases_1786.py`) a měření znovunačtení na kopii partice v kontejneru
+  (`scripts/measure_partition_reload_1782.py`). → Cesta, která běží po každé evikci, musí být
+  vektorová. Kontrola, která je skoro vždy prázdná (dedup), se nejdřív zeptá v Arrow
+  (`count_distinct`) a do Pythonu jde jen nález. Čas s časovou zónou se do klíče nebo textu
+  nepřevádí přímo, ale přes int64. Strop paměti se porovnává s velikostí dne na jeho konci,
+  ne s ránem, a smyčka hlásí svůj lag sama (řádek „Lag smyčky asyncio“).
 - **2026-12-08 — deploy skript na serveru: stará verze po vlastním `git pull` a bez práv k `data/logs` (#1968, opraveno v #1807).**
   `deploy-engine-offhours.ps1 -Server` dělal `git pull` až uvnitř sebe. Pull změnil i samotný skript,
   ale v paměti dál běžela stará verze: záloha image proběhla podle logiky před #1939 a rollback tag
