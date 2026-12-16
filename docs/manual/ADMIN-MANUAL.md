@@ -2753,18 +2753,23 @@ Protějšek hlídače Dockeru z PC (kap. 13.4 a 13.6). `gexlens-watchdog.timer` 
   Jinak hlídač po 10 min Docker restartuje. Nasazení (`deploy-server.ps1`) hlídač nevypíná, protože
   krátký restart kontejnerů dvě kola po sobě nepřetrvá.
 - **Server celý dole** (Oracle instanci zastavil, výpadek VM nebo sítě): hlídač na serveru nic nepošle.
-  Zvenku proto hlídá **alarm Oracle bez cizí služby** (Rozhodnuto 14. 12. 3 B; vlastník v konzoli Oracle,
-  jednou, v kódu nic):
-  1. Notifications → Topics → Create topic (např. `gexlens-server`) → Create subscription: protokol Email,
-     adresa vlastníka; potvrzovací e-mail odkliknout.
-  2. Monitoring → Alarm Definitions → Create alarm: metrika `CpuUtilization` (agent Oracle Cloud Agent na
-     serveru běží), dimenze `resourceId` = OCID instance, operátor **absent**. V Advanced Mode dotaz
-     `CpuUtilization[1m]{resourceId = "<OCID>"}.groupBy(resourceId).absent(5m)`, Trigger delay 10 min,
-     cíl = téma z kroku 1. Výchozí doba nepřítomnosti je 2 h, proto `absent(5m)`.
-  3. Events → Rules → Create rule: služba Compute, typy událostí akce instance (Instance – Action Begin
-     a End: zastavení, start, reset), akce Notifications → totéž téma.
-  4. Doručení e-mailu ověří Notifications → téma → Publish Message (zkušební zpráva); stav alarmu ukazuje
-     Alarm Definitions. Vypnutí VM kvůli zkoušce jen s výslovným svolením vlastníka.
+  Zvenku proto hlídá **alarm Oracle bez cizí služby** (Rozhodnuto 14. 12. 3 B). Nastavený je od 16. 12. 2026
+  (#2013), v kódu nic. Při novém účtu nebo instanci ho vlastník založí znovu v konzoli, nebo session
+  přes OCI CLI s dočasným API klíčem (bod 1 v „Oracle Cloud — založení serveru“, klíč pak smazat):
+  1. Notifications → Topics → téma `gexlens-server` → Create subscription: protokol Email, adresa
+     vlastníka; potvrzovací e-mail odkliknout (CLI `oci ons topic create`, `oci ons subscription create`).
+  2. Monitoring → Alarm Definitions → alarm `gexlens-server bez metriky CPU`: metrika `CpuUtilization`
+     z `oci_computeagent` (agent Oracle Cloud Agent na serveru běží), závažnost Critical, cíl = téma
+     z kroku 1. Dotaz v Advanced Mode `CpuUtilization[1m]{resourceId = "<OCID>"}.groupBy(resourceId).absent(5m)`
+     a Trigger delay 10 min (CLI `oci monitoring alarm create … --pending-duration PT10M`). Výchozí doba
+     nepřítomnosti je 2 h, proto `absent(5m)`. E-mail přijde asi 15 min po výpadku, i když instanci zastaví Oracle.
+  3. Pravidlo Events na akce instance (zastavení, start, reset) **na účtu Always Free založit nejde**: limit
+     `rule-count` je 0 (`oci limits value list --compartment-id <tenancy> --service-name events`, ověřeno
+     16. 12. 2026). Zastavení instance zachytí alarm z kroku 2. O navýšení limitu se nežádá, účet zůstává
+     Always Free.
+  4. Doručení e-mailu ověří zkušební zpráva (Notifications → téma → Publish Message, CLI
+     `oci ons message publish`). Stav alarmu ukazuje Alarm Definitions (CLI
+     `oci monitoring alarm-status list-alarms-status`). Vypnutí VM kvůli zkoušce jen s výslovným svolením vlastníka.
   Na nečinnost Always Free (prohlížení ≥ 5 dní a paměť < 20 %) upozorní hlídač až s F9b #2011.
 
 #### PC v tailnetu (#1850)
