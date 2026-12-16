@@ -13,9 +13,7 @@ import { readFileSync } from 'node:fs'
 
 /** Advisory → poslední den výjimky (UTC). Každá s issue, které ji odstraní. */
 export const EXCEPTIONS = {
-  // picomatch * (high, ReDoS) přes fdir/tinyglobby → vite a vitest, jen dev; opravená verze
-  // není, `npm audit fix --force` = downgrade vitest 5 → 3.1.4 (vlastník 18. 11.: B, #1837)
-  'GHSA-fc5q-39xc-vjpf': '2026-12-31',
+  // Dnes žádná. picomatch GHSA-fc5q-39xc-vjpf (#1837) smazána 16. 12., audit ho už nehlásí (#2024).
 }
 
 const SEVERE = new Set(['high', 'critical'])
