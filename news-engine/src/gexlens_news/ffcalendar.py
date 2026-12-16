@@ -9,9 +9,15 @@ Posun se proto pozná ve skupině „řada + den UTC“ proti **celé** stránce
 položka se s řádkem páruje podle FF `id`, pak podle minuty. Zbude-li ve skupině právě
 jeden řádek, který ve feedu není, a právě jedna položka bez řádku, je to tentýž release
 s posunutým časem (posun 1:1). Nový řádek se nezakládá a actual dostane původní řádek,
-stejně jako před #1298 přes denní klíč. Čas řádku se nemění (správný čas posunutých
-releasů je samostatné issue). Jiný nepoměr ve skupině (2:1, 1:2) je nejasný: živý zápis
-položky zapíše, ať se release neztratí.
+stejně jako před #1298 přes denní klíč. Jiný nepoměr ve skupině (2:1, 1:2) je nejasný:
+živý zápis položky zapíše, ať se release neztratí.
+
+Živý zápis řádek na čas FF přesune (`move_rescheduled`, #1830, dodatek ADR-0018 16. 12.):
+změní se čas a identita řádku a smažou se odvozená data události (reakce a outcomes jejích
+predikcí), která pak přeměří stávající joby. Refresh actual z historické stránky čas
+nemění. Kdyby se stránka a widget feed na čase chvíli neshodly, oba zdroje by řádek
+přetahovaly a pokaždé mazaly reakci. Starší historii srovná
+`scripts/move_rescheduled_ff_1830.py`.
 
 Vstup musí být celá stránka nebo feed týdne: řádek „chybí ve feedu“ jen tehdy, když
 feed pokrývá jeho den. Den UTC, který leží na dvou týdnech FF (sobota večer ET), by
@@ -19,17 +25,26 @@ se mohl spárovat falešně; řada se dvěma releasy v tu dobu v datech není.
 """
 
 import datetime as dt
+import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Connection, Engine
 
-from gexlens_engine.compute.newstext import normalize_title, scheduled_key
-from gexlens_engine.storage.sentiment import news_events
+from gexlens_engine.compute.newstext import normalize_source_uid, normalize_title, scheduled_key
+from gexlens_engine.storage.sentiment import (
+    news_events,
+    news_prediction_outcomes,
+    news_predictions,
+    news_reactions,
+    release_moves,
+)
 from gexlens_news.model import NewsEvent
 from gexlens_news.store import FF_SOURCE, SCHEDULED_KIND
+
+logger = logging.getLogger(__name__)
 
 Group = tuple[str, dt.date]
 
@@ -181,3 +196,89 @@ def drop_rescheduled(
         if not (is_calendar_event(event) and scheduled_key(event.title, event.ts_event) in moved)
     ]
     return kept, pairs
+
+
+@dataclass(frozen=True)
+class MoveResult:
+    """Výsledek přesunu jednoho řádku na čas FF (#1830)."""
+
+    moved: bool
+    #: Smazané odvozené řádky: reakce (symboly) a outcomes predikcí
+    reactions: int = 0
+    outcomes: int = 0
+    #: Proč se řádek nepřesunul (None = přesunut)
+    reason: str | None = None
+
+
+def move_row(conn: Connection, row: CalendarRow, event: NewsEvent) -> MoveResult:
+    """Přesune řádek posunu 1:1 na čas FF a smaže odvozená data události (#1830).
+
+    Čas, `dedup_hash` a `source_uid` dostane řádek od položky FF, takže příští průchod
+    feedu ji spáruje podle minuty a zápis ji zahodí na `dedup_hash`. Reakce a outcomes
+    predikcí byly změřené od staré minuty: smažou se a přeměří je `ReactionJob`
+    (událost bez reakce) a vyhodnocení predikcí. Predikce zůstávají, čas do nich
+    nevstupuje (S11). K1 sousedních reakcí přepočítá hodinový `ContaminationJob`.
+    `daily_uncomputable` patří k času události, proto se vrací na nerozhodnuto.
+
+    Řádek se nepřesune, když mezitím čas změnil někdo jiný (UPDATE jen při původním
+    čase) nebo když novou identitu už nese jiný řádek. Zápis kalendáře tím nespadne.
+    Měření od staré minuty, které `ReactionJob` nebo vyhodnocení predikcí zapíše
+    v pod sekundu dlouhém okně mezi svým čtením a přesunem, zůstane (dodatek ADR-0018
+    16. 12., Důsledky).
+    """
+    new_ts = event.ts_event.astimezone(dt.UTC)
+    taken = conn.execute(
+        select(news_events.c.id).where(
+            news_events.c.dedup_hash == event.dedup_hash, news_events.c.id != row.id
+        )
+    ).first()
+    if taken is not None:
+        return MoveResult(False, reason=f"identitu {new_ts:%Y-%m-%d %H:%M} nese řádek {taken.id}")
+    updated = conn.execute(
+        update(news_events)
+        .where(news_events.c.id == row.id, news_events.c.ts_event == row.ts_event)
+        .values(
+            ts_event=new_ts,
+            dedup_hash=event.dedup_hash,
+            source_uid=normalize_source_uid(event.source_uid),
+            daily_uncomputable=None,
+        )
+    )
+    if updated.rowcount != 1:
+        return MoveResult(False, reason="řádek už nemá původní čas")
+    predictions = select(news_predictions.c.id).where(news_predictions.c.event_id == row.id)
+    outcomes = conn.execute(
+        delete(news_prediction_outcomes).where(
+            news_prediction_outcomes.c.prediction_id.in_(predictions)
+        )
+    ).rowcount
+    reactions = conn.execute(
+        delete(news_reactions).where(news_reactions.c.event_id == row.id)
+    ).rowcount
+    clusters = conn.execute(
+        select(func.count())
+        .select_from(release_moves)
+        .where(release_moves.c.headline_event_id == row.id)
+    ).scalar_one()
+    if clusters:
+        # Rodiny shluků (CPI, NFP, FOMC, PPI, PCE…) se dosud neposunuly. Shluk na staré
+        # minutě nese i stav hypotéz (ADR-0044), proto se nemaže potichu
+        logger.warning(
+            "Kalendář FF: přesunutý řádek %d je headline %d shluků release_moves na staré "
+            "minutě %s — shluk zůstává, přeměř ho ručně (#1830)",
+            row.id,
+            clusters,
+            f"{row.ts_event:%Y-%m-%d %H:%M}",
+        )
+    return MoveResult(True, reactions=reactions or 0, outcomes=outcomes or 0)
+
+
+def move_rescheduled(
+    engine: Engine, pairs: Sequence[tuple[CalendarRow, NewsEvent]]
+) -> list[MoveResult]:
+    """Posuny 1:1 z živého feedu přesune na čas FF, každý ve vlastní transakci."""
+    results = []
+    for row, event in pairs:
+        with engine.begin() as conn:
+            results.append(move_row(conn, row, event))
+    return results
