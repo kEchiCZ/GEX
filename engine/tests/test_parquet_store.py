@@ -130,6 +130,46 @@ def test_existing_partition_with_duplicates_is_repaired_on_next_write(tmp_path: 
     assert set(minute_zero["volume"]) == {7.0}
 
 
+def test_reload_bez_duplicit_nejde_pres_python_a_upsert_sedi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1782: partice načtená zpět (po evikci nebo restartu) hledá duplicity v Arrow.
+
+    `dedupe_last` přes `to_pylist` celé partice držel GIL 2–9 s a smyčka po evikci
+    stála; u partice bez duplicit nesmí běžet. Klíč z načtení (čas přes int64)
+    musí sedět s klíčem příchozí minuty: upsert nesmí zdvojit, starší minuta se zařadí.
+    """
+    import logging
+
+    from gexlens_engine.storage import parquet_store
+
+    strikes = [7590.0, 7595.0]
+    first = SnapshotWriter(Settings(data_dir=tmp_path))
+    for minute in (0, 1, 3):
+        path = first.write_minute("ES", "20260716", DAY, snapshot_rows(minute, strikes))
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("dedupe_last u partice bez duplicit (#1782)")
+
+    monkeypatch.setattr(parquet_store, "dedupe_last", forbidden)
+    monkeypatch.setattr(parquet_store, "RELOAD_LOG_S", 0.0)
+    reloaded = SnapshotWriter(Settings(data_dir=tmp_path))  # prázdný buffer jako po evikci
+    replaced = [SnapshotRow(**{**asdict(row), "volume": 7.0}) for row in snapshot_rows(1, strikes)]
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.parquet_store"):
+        reloaded.write_minute("ES", "20260716", DAY, replaced)
+    reloaded.write_minute("ES", "20260716", DAY, snapshot_rows(2, strikes))
+
+    frame = pd.read_parquet(path)
+    assert len(frame) == 4 * len(strikes) * 2
+    assert not frame.duplicated(["ts_min", "strike", "right"]).any()
+    assert frame["ts_min"].is_monotonic_increasing
+    assert set(frame[frame["ts_min"] == replaced[0].ts_min]["volume"]) == {7.0}
+    assert any(
+        "načtena do paměti" in record.getMessage() and str(path) in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_derived_dir_reserved_for_compute(tmp_path: Path) -> None:
     """Sanity: cesty partic odpovídají SPEC 5.1 rozvržení data adresáře."""
     settings = Settings(data_dir=tmp_path)
