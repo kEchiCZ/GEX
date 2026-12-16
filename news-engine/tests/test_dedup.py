@@ -195,13 +195,14 @@ def test_two_releases_of_same_series_in_one_day_stay_apart(tmp_path: Path) -> No
     assert inner.count() == 2
 
 
-def test_rescheduled_calendar_item_keeps_the_stored_row(
+def test_rescheduled_calendar_item_moves_the_stored_row(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """#1298 A2: FF posunul Cleveland Fed 16. 11. ze 14:48 na 14:45 i ve widget feedu.
+    """#1298 A2 + #1830: FF posunul Cleveland Fed 16. 11. ze 14:48 na 14:45 i ve widget feedu.
 
     S klíčem s minutou by vznikl druhý řádek a původní by zůstal bez actual.
-    Posun 1:1 ve skupině řada + den proto nic nezapíše a zaloguje se jednou.
+    Posun 1:1 ve skupině řada + den proto nový řádek nezaloží: uložený řádek
+    se přesune na čas FF (#1830) a další průchod feedu už ho spáruje podle minuty.
     """
     writer, inner = make_writer(tmp_path)
     title = "USD Cleveland Fed Inflation Expectations"
@@ -215,12 +216,14 @@ def test_rescheduled_calendar_item_keeps_the_stored_row(
         assert writer.write([moved, adp]) == 0
     with inner.engine.connect() as conn:
         rows = conn.execute(
-            select(news_events.c.id, news_events.c.ts_event).where(news_events.c.title == title)
+            select(news_events.c.id, news_events.c.ts_event, news_events.c.dedup_hash).where(
+                news_events.c.title == title
+            )
         ).fetchall()
-    assert [r.ts_event.minute for r in rows] == [48]
+    assert [(r.ts_event.minute, r.dedup_hash) for r in rows] == [(45, moved.dedup_hash)]
     assert [r.message for r in caplog.records if "posunut" in r.message] == [
-        f"Kalendář FF: {title} posunut z 2026-11-16 14:48 na 14:45, řádek {rows[0].id} zůstává"
-        " (#1298)"
+        f"Kalendář FF: {title} posunut z 2026-11-16 14:48 na 14:45, řádek {rows[0].id} přesunut"
+        " (smazáno reakcí 0, outcomes 0; #1830)"
     ]
 
 

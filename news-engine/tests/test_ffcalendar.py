@@ -1,4 +1,4 @@
-"""Párování položek kalendáře FF s uloženými řádky a posun 1:1 (#1298, varianta A2).
+"""Párování položek kalendáře FF s uloženými řádky a posun 1:1 (#1298 A2, přesun #1830).
 
 Tvary jsou z produkce 16.–17. 11. 2026: Cleveland Fed 16. 11. uložený živě ve 14:48,
 FF ho po zveřejnění posunul na 14:45 i ve widget feedu; ADP Weekly 10. 11. má
@@ -8,11 +8,23 @@ na stránce FF dvě položky (13:14 a 13:15), dřívější FF přidává až do
 import datetime as dt
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, insert, select, update
 from sqlalchemy.engine import Engine
 
-from gexlens_engine.storage.sentiment import ensure_sentiment_schema
-from gexlens_news.ffcalendar import CalendarRow, drop_rescheduled, match_feed, match_group
+from gexlens_engine.storage.sentiment import (
+    ensure_sentiment_schema,
+    news_events,
+    news_prediction_outcomes,
+    news_predictions,
+    news_reactions,
+)
+from gexlens_news.ffcalendar import (
+    CalendarRow,
+    drop_rescheduled,
+    match_feed,
+    match_group,
+    move_row,
+)
 from gexlens_news.model import NewsEvent
 from gexlens_news.store import NewsWriter
 
@@ -120,3 +132,105 @@ def test_drop_rescheduled_without_calendar_does_not_query(tmp_path: Path) -> Non
     (tmp_path / "news.sqlite").unlink()
     # Bez řádku kalendáře se do DB nesahá — smazaná DB nevadí
     assert drop_rescheduled(engine, [headline]) == ([headline], [])
+
+
+# ── Přesun řádku na čas FF (#1830) ────────────────────────────────
+
+
+def add_derived(engine: Engine, event_id: int) -> None:
+    """Reakce ES a NQ, predikce a její outcomes změřené od uložené minuty."""
+    with engine.begin() as conn:
+        for symbol in ("ES", "NQ"):
+            conn.execute(
+                insert(news_reactions).values(
+                    event_id=event_id, symbol=symbol, ret_5=3.0, cont_5=False, computed_at_min=NOW
+                )
+            )
+        prediction = conn.execute(
+            insert(news_predictions).values(
+                event_id=event_id, predicted_dir=1, predictor="rule", created_at=NOW
+            )
+        ).inserted_primary_key
+        assert prediction is not None
+        conn.execute(
+            insert(news_prediction_outcomes),
+            [
+                {
+                    "prediction_id": int(prediction[0]),
+                    "symbol": symbol,
+                    "window_min": 5,
+                    "realized_dir": 1,
+                    "correct": True,
+                    "computed_at": NOW,
+                }
+                for symbol in ("ES", "NQ")
+            ],
+        )
+
+
+def counts(engine: Engine) -> tuple[int, int, int]:
+    with engine.connect() as conn:
+        return (
+            conn.execute(select(func.count()).select_from(news_reactions)).scalar_one(),
+            conn.execute(select(func.count()).select_from(news_predictions)).scalar_one(),
+            conn.execute(select(func.count()).select_from(news_prediction_outcomes)).scalar_one(),
+        )
+
+
+def stored_rows(engine: Engine) -> list[tuple[int, dt.datetime, str, str | None, bool | None]]:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(
+                news_events.c.id,
+                news_events.c.ts_event,
+                news_events.c.dedup_hash,
+                news_events.c.source_uid,
+                news_events.c.daily_uncomputable,
+            ).order_by(news_events.c.id)
+        ).fetchall()
+    return [
+        (r.id, r.ts_event.replace(tzinfo=dt.UTC), r.dedup_hash, r.source_uid, r.daily_uncomputable)
+        for r in rows
+    ]
+
+
+NOW = MOVED + dt.timedelta(hours=3)
+
+
+def test_move_row_takes_ff_time_and_drops_derived_data(tmp_path: Path) -> None:
+    engine = make_engine(tmp_path)
+    NewsWriter(engine).write([ff(CLEVELAND, STORED)])
+    [(row_id, *_)] = stored_rows(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            update(news_events).where(news_events.c.id == row_id).values(daily_uncomputable=True)
+        )
+    add_derived(engine, row_id)
+    event = ff(CLEVELAND, MOVED)
+
+    with engine.begin() as conn:
+        result = move_row(conn, row(row_id, CLEVELAND, STORED), event)
+
+    assert (result.moved, result.reactions, result.outcomes) == (True, 2, 2)
+    # Identita položky FF: další průchod feedu ji spáruje podle minuty
+    assert stored_rows(engine) == [(row_id, MOVED, event.dedup_hash, event.source_uid, None)]
+    # Reakce a outcomes od staré minuty pryč, predikce zůstává (S11)
+    assert counts(engine) == (0, 1, 0)
+
+
+def test_move_row_keeps_row_when_identity_is_taken_or_time_changed(tmp_path: Path) -> None:
+    engine = make_engine(tmp_path)
+    NewsWriter(engine).write([ff(CLEVELAND, STORED), ff(CLEVELAND, MOVED)])
+    before = stored_rows(engine)
+    first = before[0][0]
+
+    with engine.begin() as conn:
+        taken = move_row(conn, row(first, CLEVELAND, STORED), ff(CLEVELAND, MOVED))
+        # Řádek mezitím přesunul někdo jiný: UPDATE jen při původním čase
+        changed = move_row(
+            conn, row(first, CLEVELAND, STORED - dt.timedelta(minutes=1)), ff(ADP, ADP_EARLY)
+        )
+
+    assert not taken.moved and taken.reason is not None and "nese řádek" in taken.reason
+    assert (changed.moved, changed.reason) == (False, "řádek už nemá původní čas")
+    assert stored_rows(engine) == before

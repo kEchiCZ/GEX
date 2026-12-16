@@ -102,3 +102,49 @@ eventu. Tedy plná varianta 1 bez aproximací.
     falešně; řada se dvěma releasy v tu dobu v datech není.
   - Nasazení vyžaduje pořadí: zastavit news-engine, přepočet klíče, spustit nový. Návrat na
     starší image vrací denní klíč přes `--revert` (ADMIN-MANUAL kap. 12).
+
+## Dodatek 2026-12-16: posun 1:1 přesune řádek na čas FF (#1830)
+
+- **Kontext:** Podle dodatku 17. 11. (bod 3 a „Důsledky“) zůstával posunutý release s původním
+  časem z widget feedu před releasem. Rozbor 16. 12. (#1830 issuecomment-7767985743, historie
+  FF od 26. 7. proti produkční PG, jen čtení) našel 124 posunů 1:1, všechny ze živého sběru
+  (~5 týdně): 12 High (BOJ ×11, BOE Bailey), 12 s importance 2 (BOJ ×11, Bessent 24. 8.).
+  Reakce posunutých releasů přeměřená od času FF má u 97 z 246 oken `ret_15` opačné znaménko.
+  Posun mění K1 ve 178 řádcích sousedních reakcí. Na váhy prediktorů je vliv pod 0,1 %
+  (váha je per kategorie × prediktor napříč všemi zprávami). `release_moves` a
+  `release_previews` posun nezasáhl, rodiny shluků se neposouvají.
+- **Rozhodnutí (vlastník 16. 12., varianta A):**
+  1. **Živý zápis přesune řádek posunu 1:1 na čas FF** (`ffcalendar.move_row`, volá
+     `DedupingWriter`). V jedné transakci dostane řádek čas, `dedup_hash` a `source_uid`
+     položky FF a `daily_uncomputable` se vrátí na NULL. Smažou se odvozená data události:
+     reakce (`news_reactions`) a outcomes jejích predikcí. Přeměří je stávající joby:
+     `ReactionJob` bere událost bez reakce, vyhodnocení predikcí dopíše outcomes a hodinový
+     `ContaminationJob` přepočítá K1 sousedů za 7 dní. Predikce zůstávají, čas releasu do
+     nich nevstupuje (S11). Řádek se nepřesune, když novou identitu nese jiný řádek nebo
+     když řádek mezitím změnil čas. Pak se zapíše WARNING s důvodem a zápis feedu běží dál.
+  2. **Refresh actual z historické stránky čas nemění**, jen doplní actual spárovanému
+     řádku jako dosud. Posouvá jen widget feed. Kdyby se oba zdroje na čase chvíli neshodly,
+     přetahovaly by řádek a pokaždé smazaly reakci.
+  3. **Shluk `release_moves` se nemaže.** Shluk na staré minutě nese i stav hypotéz
+     (ADR-0044), proto se při přesunu jeho headline jen zapíše WARNING k ručnímu přeměření.
+     V rozboru navrhované smazání se nedělá, za 4,5 měsíce nastalo 0×.
+  4. **Historii srovná jednorázově** `scripts/move_rescheduled_ff_1830.py`. Bere posuny
+     starší 8 dní, protože aktuální týden drží widget feed. K1 sousedů zapíše jen v oknech,
+     která přesun mění, a pak řádky přesune touž funkcí. Oprava historie v PG produkce
+     proběhne při víkendovém nasazení news-engine (svolení vlastníka 16. 12.).
+- **Zamítnuté varianty:**
+  - B (jen dopředu): 124 releasů by si natrvalo nechalo reakci, značku v grafu a K1
+    od špatné minuty.
+  - C (řádek nechat, reakce vyřadit): ztratí měření, graf dál ukazuje špatný čas
+    a přibude příznak.
+  - D (nic).
+- **Důsledky:**
+  - Značka zprávy v grafu, detail zprávy a reakce posunutého releasu se měří od minuty FF
+    (reakce do ~1 h po releasu, outcomes v témže cyklu nebo v nočním průchodu).
+  - Zbytkový souběh: měření od staré minuty, které `ReactionJob` nebo vyhodnocení predikcí
+    zapíše v pod sekundu dlouhém okně mezi svým čtením a přesunem, zůstane jako dnes.
+    Neřeší se, protože by to znamenalo zámky v zápisu reakcí i outcomes (KISS).
+  - Přesun na jiný den UTC (tentative release rolovaný den po dni, posun přes půlnoc)
+    skupina „řada + den“ dál nepozná a vznikne fantom (#2022).
+  - Návrat na starší image nic nevrací: přesunuté řádky mají čas FF a starší news-engine
+    je páruje podle minuty.

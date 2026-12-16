@@ -12,7 +12,7 @@ import threading
 from collections.abc import Sequence
 
 from gexlens_news.dedup import DEFAULT_WINDOW_MINUTES, RollingDeduplicator
-from gexlens_news.ffcalendar import drop_rescheduled
+from gexlens_news.ffcalendar import drop_rescheduled, move_rescheduled
 from gexlens_news.model import NewsEvent
 from gexlens_news.store import NewsWriter
 
@@ -32,7 +32,8 @@ class DedupingWriter:
         self._dedup = RollingDeduplicator(window_minutes=window_minutes)
         self._window_minutes = window_minutes
         self._lock = threading.Lock()
-        # Posuny kalendáře FF už zalogované (řádek, nový čas): feed je nese do konce týdne
+        # Nepřesunuté posuny kalendáře FF už zalogované (řádek, nový čas): feed je nese
+        # do konce týdne
         self._reported_moves: set[tuple[int, dt.datetime]] = set()
 
     def prime_from_db(self, now: dt.datetime) -> int:
@@ -65,19 +66,35 @@ class DedupingWriter:
         """Posunutý čas položky kalendáře FF není nový release (#1298, posun 1:1).
 
         Feed je celý týden, takže posun se pozná proti uloženým řádkům
-        (`ffcalendar`). Uložený řádek zůstává s původním časem a actual mu doplní
-        refresh z historické stránky stejným párováním.
+        (`ffcalendar`). Uložený řádek se přesune na čas FF a jeho reakce
+        se přeměří (#1830); položka se nezapisuje, její identitu nese řádek.
         """
         kept, moves = drop_rescheduled(self._writer.engine, events)
-        for row, event in moves:
-            if (row.id, event.ts_event) in self._reported_moves:
-                continue
-            self._reported_moves.add((row.id, event.ts_event))
-            logger.info(
-                "Kalendář FF: %s posunut z %s na %s, řádek %d zůstává (#1298)",
-                row.title,
-                f"{row.ts_event:%Y-%m-%d %H:%M}",
-                f"{event.ts_event.astimezone(dt.UTC):%H:%M}",
-                row.id,
-            )
+        if not moves:
+            return kept
+        results = move_rescheduled(self._writer.engine, moves)
+        for (row, event), result in zip(moves, results, strict=True):
+            new_ts = f"{event.ts_event.astimezone(dt.UTC):%H:%M}"
+            if result.moved:
+                logger.info(
+                    "Kalendář FF: %s posunut z %s na %s, řádek %d přesunut "
+                    "(smazáno reakcí %d, outcomes %d; #1830)",
+                    row.title,
+                    f"{row.ts_event:%Y-%m-%d %H:%M}",
+                    new_ts,
+                    row.id,
+                    result.reactions,
+                    result.outcomes,
+                )
+            elif (row.id, event.ts_event) not in self._reported_moves:
+                # Nepřesunutý posun přijde s každým průchodem feedu: hlásí se jednou
+                self._reported_moves.add((row.id, event.ts_event))
+                logger.warning(
+                    "Kalendář FF: %s posunut z %s na %s, řádek %d nepřesunut: %s (#1830)",
+                    row.title,
+                    f"{row.ts_event:%Y-%m-%d %H:%M}",
+                    new_ts,
+                    row.id,
+                    result.reason,
+                )
         return kept

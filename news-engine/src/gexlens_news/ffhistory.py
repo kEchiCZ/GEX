@@ -180,7 +180,8 @@ def update_actuals(
     nemá měnit, na čem už mohly stavět reakce a klasifikace.
 
     Řádek se hledá párováním skupiny „řada + den“ (`ffcalendar`, #1298): podle
-    FF `id`, minuty releasu, a u posunu 1:1 je to řádek s původním časem.
+    FF `id`, minuty releasu, a u posunu 1:1 je to řádek s původním časem. Čas
+    řádku se tu nemění, na čas FF ho přesouvá jen živý feed (#1830).
     `events` proto musí být celá stránka týdne; `until` omezí update na
     proběhlé releasy, párování ale vidí i budoucí položky.
     """

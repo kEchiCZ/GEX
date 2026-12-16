@@ -938,6 +938,14 @@ je teď zásadních 8 z 10 zpráv s důležitostí 3 (dřív necelá 1 z 10). Ka
 také bere z předmětu — pohyb ropy kvůli válce je **Energie**, ne geopolitika.
 Historie zpráv se překlasifikuje jednorázově (verze klasifikace zůstávají).
 
+**Čas releasu z kalendáře.** ForexFactory po zveřejnění posouvá čas některých položek
+(tentative releasy, aukce dluhopisů, BoJ, čínská data): BOJ Policy Rate 30. 10. 2026 stál
+v kalendáři na 2:30 UTC a vyšel ve 3:02. Aplikace řádek přesune na skutečný čas, jakmile
+ho kalendář ukáže (#1830). Marker v grafu se posune a reakce na ES a NQ se přeměří od
+skutečné minuty (do zhruba hodiny po releasu). Dřív zůstával původní čas a reakce posunutých
+releasů byla skoro šum: výnos za 15 min měl u 39 % měření opačné znaménko než od skutečného
+releasu. Přesun na jiný den aplikace zatím nepozná (#2022).
+
 **Klasifikace jede na pravidlech, ne na AI modelu.** LLM větev (Gemini) je od
 srpna 2026 zakonzervovaná: měřením se ukázalo, že hodnotu nepřidávala — proti
 pravidlům měla horší úspěšnost (0,484 vs. 0,516) a statistickou branou neprošla
@@ -1829,10 +1837,10 @@ Směr jinak bez prokazatelného efektu.
 - **Neví, jaké číslo vyjde** — odhad v řádku „Vyjde“ je z kalendáře tak, jak ho ukazuje
   ForexFactory; vyhodnocení H1 bere číslo z databáze a to se může lišit (u NFP třeba „58K“
   v textu a 55 000 v datech).
-- **Nepozná přesunutý release** — změnu času kalendář do aplikace nepropíše (#1298): při
-  přesunu v rámci dne přijde upozornění podle původního času, při přesunu na jiný den přijde
-  navíc falešné upozornění v původní čas (do statistik ani hypotéz se nezapočte). Release,
-  který v kalendáři chybí, také nepozná.
+- **Nepozná release přesunutý na jiný den** — přesun v rámci dne aplikace převezme, jakmile
+  ho kalendář ForexFactory ukáže (#1830), a upozornění pak jde podle nového času. Při přesunu
+  na jiný den přijde navíc falešné upozornění v původní čas (do statistik ani hypotéz se
+  nezapočte, #2022). Release, který v kalendáři chybí, také nepozná.
 - **Nic po releasu** — upozornění „co se stalo a co dál“ (aktivní scénář, vícedenní výhled)
   zatím není.
 
