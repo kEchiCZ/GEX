@@ -1783,8 +1783,8 @@ v historii větve), pip-audit, npm audit. Lokálně `pwsh scripts/security-scan.
 npm audit posuzuje `scripts/npm-audit-gate.mjs` (CI i lokální prověrka). High a critical
 blokují jako `--audit-level=high`. Výjimku do data smí mít jen advisory bez opravené verze
 upstream, každá s issue (`EXCEPTIONS` ve skriptu). Po datu advisory zase blokuje a výjimka,
-kterou už nic nepotřebuje, dá varování. Dnes: GHSA-fc5q-39xc-vjpf (picomatch, jen dev přes
-vite a vitest) do 31. 12. 2026, #1837.
+kterou už nic nepotřebuje, dá varování. Dnes žádná: výjimka GHSA-fc5q-39xc-vjpf (picomatch,
+#1837) je od 16. 12. smazaná, audit ji už nehlásí (#2024).
 
 ---
 
