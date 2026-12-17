@@ -6,6 +6,7 @@ přepne aktivní ticker celé aplikace (graf, expirace, dashboard).
 import { useCallback, useEffect, useState } from 'react'
 import { Legend } from './Legend'
 import { API_BASE, APP_ENV, APP_VERSION } from '../config'
+import { apiWrite } from '../api/write'
 import { frontContractCode } from '../instrument/expiry'
 import { parseTicker } from '../instrument/ticker'
 import { useAdhocPing } from '../hooks/useAdhocPing'
@@ -118,7 +119,7 @@ export function Sidebar() {
       return
     }
     try {
-      const response = await fetch(`${API_BASE}/watchlist`, {
+      const response = await apiWrite(`${API_BASE}/watchlist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ symbol }),
@@ -147,7 +148,7 @@ export function Sidebar() {
 
   const removeSymbol = async (item: WatchlistItem) => {
     try {
-      const response = await fetch(`${API_BASE}/watchlist/${item.id}`, { method: 'DELETE' })
+      const response = await apiWrite(`${API_BASE}/watchlist/${item.id}`, { method: 'DELETE' })
       if (response.ok || response.status === 404) {
         setWatchlist((previous) => previous.filter((entry) => entry.id !== item.id))
         setWatchlistError(null)

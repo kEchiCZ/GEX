@@ -16,6 +16,7 @@ import type { ForwardRange } from '../heatmap/dailyforward'
 import { clampedNumber, enumMap, mergedBooleans, oneOf, shortString, usePersistentState } from './persist' // prettier-ignore
 import type { Revive } from './persist'
 import { perfBegin } from '../perf/meter'
+import { applyStatusRole } from './role'
 
 export interface PipelineStatus {
   engine: string
@@ -106,6 +107,13 @@ export interface PipelineStatus {
   /** Instrumenty s pipeline enginu, čárkami („ES,NQ"; `aggregate_status`). Klíč CHYBÍ
       do prvního plného cyklu — „nevíme" není „žádná pipeline" (verdikt dne, #1595). */
   symbols?: string
+  /** Role stroje ze souboru stroje (#1848); `null` = soubor nejde přečíst. Strážce zápisu
+      a banner ji berou přes `state/role.ts` (#1853). */
+  role?: 'active' | 'viewer' | null
+  epoch?: number | null
+  /** Poslední minuta zapsaná enginem per symbol (ISO UTC, #1847); v prohlížení z potvrzení
+      zastavení. Banner prohlížení z ní ukazuje, do kdy data sahají. */
+  last_written_minute?: Record<string, string>
   updated_at?: number | null
 }
 
@@ -480,6 +488,9 @@ export function AppStateProvider({
   symbol?: string
 }) {
   const [status, setStatus] = useState<PipelineStatus>({ engine: 'offline' })
+  // Role stroje pro strážce zápisu a banner (#1853): každý stav z API ji obnoví, takže
+  // po odmítnutém zápisu (409) do minuty zase platí role ze souboru stroje
+  useEffect(() => applyStatusRole(status.role), [status])
   // Jediná stabilní instance WS klienta — sdílená přes context (useDayData ji odebírá)
   const [live] = useState(() => socket ?? new LiveSocket(WS_URL))
   // Poslední volby uživatele přežívají refresh (ADR-0007, #167); URL má přednost

@@ -1,6 +1,7 @@
 /** REST klient /settings (SPEC kap. 6): čtení všech hodnot, upsert per klíč. */
 import { useCallback, useEffect, useState } from 'react'
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 
 export type ServerSettings = Record<string, unknown>
 
@@ -21,7 +22,7 @@ Není to okamžité — engine si požadavek vyzvedne při nejbližším pollu n
 (stejnou cestou jako změnu hostu/portu, #446), takže se vrací čas požadavku
 a UI podle něj hlásí „vyžádáno", ne „hotovo". */
 export async function requestReconnect(target: ReconnectTarget): Promise<number> {
-  const response = await fetch(`${API_BASE}/engine/reconnect`, {
+  const response = await apiWrite(`${API_BASE}/engine/reconnect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target }),
@@ -34,7 +35,7 @@ export async function requestReconnect(target: ReconnectTarget): Promise<number>
 }
 
 export async function putSetting(key: string, value: unknown): Promise<void> {
-  const response = await fetch(`${API_BASE}/settings/${key}`, {
+  const response = await apiWrite(`${API_BASE}/settings/${key}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ value }),

@@ -1,5 +1,6 @@
 /** Setup detektor (ADR-0004): REST klient a české popisky šablon. */
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 import type { LibraryBrakes, LibraryCell, UserStage } from './setupLibrary'
 
 export interface SetupRow {
@@ -338,7 +339,7 @@ export async function reviewSetup(
   rating: 1 | -1 | null,
   note: string | null,
 ): Promise<boolean> {
-  const response = await fetch(`${API_BASE}/setups/${symbol}/${id}/review`, {
+  const response = await apiWrite(`${API_BASE}/setups/${symbol}/${id}/review`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rating, note }),
@@ -692,7 +693,7 @@ export async function saveSetupParams(
   note: string,
 ): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
   try {
-    const response = await fetch(`${API_BASE}/setups/params`, {
+    const response = await apiWrite(`${API_BASE}/setups/params`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ params, note, created_by: 'ui' }),

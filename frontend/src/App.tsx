@@ -30,6 +30,7 @@ import { dayLabel } from './replay/daily'
 import { useAnnotations } from './annotations/useAnnotations'
 import { NewsView } from './components/NewsView'
 import { ReconstructedBanner } from './components/ReconstructedBanner'
+import { ViewerBanner } from './components/ViewerBanner'
 import { useNews } from './hooks/useNews'
 import { TimeframeRow, TogglesRow } from './components/ControlRows'
 import { Dashboard } from './components/Dashboard'
@@ -2485,6 +2486,7 @@ function Shell() {
     <div className="app" data-theme={theme}>
       <Sidebar />
       <div className="main-column">
+        <ViewerBanner />
         <InstrumentHeader
           lastPrice={priceInfo.last ?? undefined}
           changePct={priceInfo.changePct ?? undefined}

@@ -3129,6 +3129,23 @@ tr.setup-after-settle td {
   opacity: 1;
 }
 
+/* Režim prohlížení (#1853): pruh nad hlavičkou, informace, ne výstraha */
+.viewer-banner {
+  padding: 4px 12px;
+  font-size: 12px;
+  background: rgba(56, 178, 172, 0.12);
+  border-bottom: 1px solid var(--accent);
+  color: var(--text);
+}
+.viewer-banner a {
+  color: var(--accent);
+}
+/* Skupina zápisových prvků (#1853): fieldset jen kvůli nativnímu `disabled`, bez vlastního
+   boxu, aby nezměnil rozložení rodiče */
+.write-guard {
+  display: contents;
+}
+
 /* Settle watch (#603) — decentní segment v hlavičce */
 .settle-watch {
   font-size: 12px;

@@ -6,6 +6,7 @@ týmiž funkcemi jako engine). UI jen vykresluje, řadí a filtruje hotové buň
 (`libraryRows`, nic nepřepočítává) a mění stádium jedné buňky přes
 `POST /setups/stage` — začátek zkoušky nastavuje server, ne klient. */
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 import { oneOf, shortString } from '../state/persist'
 import { TEMPLATE_LABELS, formatPnlUsd } from './setups'
 import type { GateVerdict, SetupParamsResponse, TradeBlock } from './setups'
@@ -674,7 +675,7 @@ export async function saveSetupStage(
     if (change.budgetR !== undefined) body.budget_r = change.budgetR
   }
   try {
-    const response = await fetch(`${API_BASE}/setups/stage`, {
+    const response = await apiWrite(`${API_BASE}/setups/stage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

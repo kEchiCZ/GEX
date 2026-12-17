@@ -56,6 +56,7 @@ import { fetchSettings } from '../api/settings'
 import { contractCode, nextContractCode, shortDate } from '../api/calendar'
 import type { ExpiryPhase } from '../api/calendar'
 import { API_BASE } from '../config'
+import { apiWrite } from '../api/write'
 import { useExpiryCalendar } from './ExpiryPhaseChip'
 import { symbolRoot } from '../instrument/ticker'
 import { magnetGlyph, magnetLevel, magnetSentence } from '../instrument/magnet'
@@ -225,7 +226,7 @@ function PinnedContractHint({ root, code, next }: { root: string; code: string; 
   const add = async () => {
     setState('busy')
     try {
-      const response = await fetch(`${API_BASE}/watchlist`, {
+      const response = await apiWrite(`${API_BASE}/watchlist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ symbol: ticker }),
