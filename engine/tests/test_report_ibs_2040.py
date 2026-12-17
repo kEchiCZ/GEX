@@ -186,8 +186,6 @@ def test_obdobi_za_sebou_a_grafy_jsou_platne_svg(rep: Any, frozen: Any) -> None:
         assert root.tag.endswith("svg") and "nan" not in svg.lower()
         assert all(w in svg for w in words)
         assert len(root.findall("{http://www.w3.org/2000/svg}polyline")) >= 2
-    data = rep.series_json(chains)
-    assert set(data) == {"MES", "MNQ"} and len(data["MES"]["days"]) == len(data["MES"]["usd"])
 
 
 def test_graf_po_letech(rep: Any) -> None:
@@ -201,3 +199,28 @@ def test_graf_po_letech(rep: Any) -> None:
     root = ET.fromstring(svg)
     bars = root.findall("{http://www.w3.org/2000/svg}path")
     assert len(bars) == 2 * 5 and "nan" not in svg.lower() and "2020" in svg
+
+
+def test_stop_a_tabulky_zpravy(rep: Any, frozen: Any) -> None:
+    crash = (98.5, 98.6, 90.0, 95.0)  # seance vstupu spadne pod stop → výstup na stopu; IBS 0,58
+    stopped = _cell(rep, frozen, _bars(frozen, [WEAK, crash, FLAT]))
+    (row,) = stopped.rows
+    atr = (19 * 2.0 + 2.5) / 20
+    assert row.reason == "stop" and row.sessions == 0
+    assert row.gross_usd == pytest.approx(-row.stop_usd) == pytest.approx(-(0.3 + 2.5 * atr) * 5.0)
+    stats = rep.summarize(stopped)
+    assert (stats["stopped"], stats["trades"], stats["in_market"]) == (1, 1, 0.0)
+    assert stats["stop_median"] == pytest.approx(row.stop_usd) == stats["stop_max"]
+    assert stats["worst"] == pytest.approx(row.net_usd) and stats["max_dd"] == pytest.approx(
+        row.net_usd
+    )
+    hold = (98.5, 99.0, 98.0, 98.4)
+    opened = _cell(rep, frozen, _bars(frozen, [WEAK, hold]))
+    two = _cell(rep, frozen, _bars(frozen, [WEAK, STRONG, FLAT, WEAK, STRONG, FLAT]))
+    assert rep.summarize(two)["in_market"] == pytest.approx(2 / 31)
+    cells = {("ES", 1): opened, ("NQ", 1): two, ("ES", 2): stopped, ("NQ", 2): two}
+    lines = rep.report(cells)
+    assert sum(line.startswith("### ") for line in lines) == 5
+    text = "\n".join(lines)
+    assert "0 + 1 otevřený" in text and "| 1 z 1 |" in text and "| 0 z 2 |" in text
+    assert "Vzdálenost stopu: medián / nejvíc" in text and "| 2021 |" in text

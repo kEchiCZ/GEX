@@ -10,15 +10,18 @@
 
 - **Která strategie.** „Gemini“ ze soutěže AI modelů: nákup po seanci, která zavřela ve spodní pětině
   svého rozpětí. Kladné v obou obdobích na ES i NQ byly dvě strategie, tato a Grok (tři klouzavé
-  průměry). Tato má vyšší t na 1 mikru ve třech ze čtyř buněk a jako jediná ve druhém období porazila
+  průměry). Tato má vyšší t denní řady 1 mikra ve třech ze čtyř buněk a jako jediná ve druhém období porazila
   držení futures výnosem i Calmarem.
 - **Po nákladech je zisková v obou obdobích na obou kontraktech.** 1 MES vydělal +3 349 $ (2000–2019)
   a +14 262 $ (2020–2026), 1 MNQ +7 241 $ a +25 316 $. Náklady jsou poplatky 1,22 $ a skluz 1 tick na
   stranu za každý obchod.
 - **Náklady ubraly málo ve druhém období a hodně v prvním.** Z hrubého zisku vzaly 6 % (MES) a 2 %
-  (MNQ) ve druhém období, 44 % a 18 % v prvním. Tehdy byly indexy 3–5× níž a stejný náklad vážil víc.
+  (MNQ) ve druhém období, 44 % a 18 % v prvním. Tehdy byl ES asi 3× a NQ asi 6× níž, takže stejný náklad
+  v bodech vážil víc. Na MES byl navíc hrubý zisk obchodu v procentech ceny méně než poloviční (0,13 %
+  proti 0,33 %).
 - **Zisk nerostl rovnoměrně.** V dolarech na 1 mikro byl součet prvních deset let pod nulou nebo
-  u nuly (MES do roku 2010, MNQ do roku 2011). Rok 2020 dal 42 % zisku MES ve druhém období.
+  u nuly (oba kontrakty do srpna 2011). Rok 2020 dal 42 % zisku MES ve druhém období, rok 2026 dal 42 %
+  zisku MNQ.
 - **Riziko je mimo účet 5 000 $.** Největší propad 1 MES byl −4 095 $ a 1 MNQ −7 731 $ (oba 2021–2022),
   nejhorší obchod −1 484 $ a −3 122 $. Stop je pojistka pro mimořádný den (zasáhl ve 2–3 % obchodů),
   ne řízení rizika v rozpočtu ADR-0038 (50 $ na obchod).
@@ -27,7 +30,8 @@
 
 ## Pravidlo
 
-- Denní bar = seance Globexu; závěr je settlement v 16:00 ET.
+- Denní bar = seance Globexu; závěr je vypořádací cena (v letech 2024–2025 kolem 16:00 ET, starší roky
+  ověřit nešlo).
 - IBS = (závěr − minimum) / (maximum − minimum). Bez pozice a IBS < 0,2 → nákup na open další seance.
 - Výstup na open po seanci s IBS > 0,5, nejpozději po dvou seancích.
 - Stop 2,5× ATR(20) pod závěrem signální seance. Otevře-li trh pod stopem, plní se na open; otevře-li
@@ -48,9 +52,10 @@
 | MNQ · období 2 | 6,9 | 265 | 61 % | +25 316 $ | +96 $ | +2,31 | 21 % |
 
 - t je z čistých výsledků obchodů. „V trhu“ je podíl seancí, které pozice přečkala.
+- Práh z #2029 se měří na denní řadě 1 mikra, ne na obchodech: MES 1,13 a 2,41, MNQ 2,15 a 2,16.
 - Na konci období 1 zůstal jeden obchod otevřený; v součtu je oceněný závěrem 31. 12. 2019.
 - Za obě období dohromady: 1 MES +17 611 $, 1 MNQ +32 557 $.
-- Dolary rostou s cenou kontraktu. NQ stál v roce 2003 kolem 1 000 bodů a v roce 2026 přes 25 000,
+- Dolary rostou s cenou kontraktu. NQ stál v letech 2002–2003 kolem 1 200 bodů a v roce 2026 kolem 28 000,
   takže stejný pohyb v procentech dává dnes mnohem víc dolarů. Proto je první období v grafu ploché.
 
 Druhý graf ten vliv odstraňuje. Každý den se počítá v procentech hodnoty kontraktu a procenta se
@@ -62,7 +67,10 @@ sčítají. Šedá čára je držení futures bez pravidla a bez nákladů.
   nasbíralo +194 % a +240 %.
 - Na MES pravidlo v letech 2000–2005 ztrácelo (pět ztrátových let ze šesti). MNQ po propadu z let
   2000–2002 kolísal kolem nuly do roku 2008. Souvislý růst začíná rokem 2006 (MES) a 2007 (MNQ).
-- Propady držení z let 2000–2002 a 2008 pravidlo z větší části minulo. Ztrátu roku 2022 na MNQ ne.
+- Propad držení z roku 2008 pravidlo minulo na obou kontraktech (MES +6 % proti −41 %, MNQ +9 % proti
+  −46 %). Propad z let 2000–2002 minulo z větší části jen na MNQ (−37 % proti −114 %); na MES z něj vzalo
+  dvě třetiny (−34 % proti −51 %). Ztrátu roku 2022 minulo na MES (−0,3 % proti −19 %), na MNQ ne (−21 %
+  proti −36 %).
 
 ## Je zisková i po odečtení poplatků?
 
@@ -84,6 +92,7 @@ do 1 000 kontraktů měsíčně). Obchod nesený přes roll platí náklad dvakr
 | MNQ · období 2 | +25 924 $ | −334 $ | −274 $ | +25 316 $ | 2 % | 42,6× |
 
 - „Bod zvratu“ říká, kolikrát by náklady musely vzrůst, aby zisk zmizel.
+- Řádky jsou zaokrouhlené na dolary, součet se proto může lišit o 1 $.
 - Průměrný obchod vydělal hrubě ve druhém období 60 $ (MES) a 98 $ (MNQ) proti nákladu 3,72 $ a 2,22 $.
   V prvním období to bylo 9 $ a 13 $ proti stejnému nákladu.
 
@@ -103,18 +112,19 @@ do 1 000 kontraktů měsíčně). Obchod nesený přes roll platí náklad dvakr
 
 ## Riziko na 1 mikro
 
-| Kontrakt · období | Největší propad | Od – do | Nejdéle bez nového maxima | Nejhorší den | Nejhorší obchod | Na stopu | Stop: medián / nejvíc |
+| Kontrakt · období | Největší propad | Od – do | Nejdéle bez nového maxima | Nejhorší den | Nejhorší obchod | Na stopu | Vzdálenost stopu: medián / nejvíc |
 |---|---|---|---|---|---|---|---|
-| MES · období 1 | −2 077 $ | 18. 9. 2000 – 8. 10. 2002 | 9,9 roku (od 17. 10. 2000) | −379 $ | −555 $ | 15 z 685 | 249 $ / 1 005 $ |
+| MES · období 1 | −2 077 $ | 17. 10. 2000 – 8. 10. 2002 | 9,9 roku (od 17. 10. 2000) | −379 $ | −555 $ | 15 z 685 | 249 $ / 1 005 $ |
 | MNQ · období 1 | −2 467 $ | 27. 11. 2000 – 21. 9. 2001 | 11,1 roku (od 27. 11. 2000) | −452 $ | −620 $ | 14 z 699 | 220 $ / 1 142 $ |
-| MES · období 2 | −4 095 $ | 16. 9. 2021 – 14. 7. 2022 | 1,6 roku (od 17. 9. 2021) | −1 484 $ | −1 484 $ | 8 z 255 | 861 $ / 2 810 $ |
+| MES · období 2 | −4 095 $ | 17. 9. 2021 – 14. 7. 2022 | 1,6 roku (od 17. 9. 2021) | −1 484 $ | −1 484 $ | 8 z 255 | 861 $ / 2 810 $ |
 | MNQ · období 2 | −7 731 $ | 16. 12. 2021 – 4. 11. 2022 | 2,1 roku (od 16. 12. 2021) | −2 949 $ | −3 122 $ | 6 z 265 | 1 536 $ / 4 562 $ |
 
-- Propad je z denních hodnot součtu zisku, vrchol se počítá od nuly.
+- Propad je z denních hodnot součtu zisku. Vrchol se počítá od nuly a je to poslední den na něm.
 - Účet 5 000 $ by propad 1 MES z let 2021–2022 (−4 095 $) téměř vymazal a propad 1 MNQ (−7 731 $) by
   ho přesáhl. S jedním mikrem na takovém účtu se pravidlo obchodovat nedá.
-- Stop zasáhl 8 z 255 obchodů (MES) a 6 z 265 (MNQ) ve druhém období. Jeho medián je 861 $ a 1 536 $,
-  ADR-0038 dovoluje 50 $ na obchod. Těsnější stop je jiná strategie a měřený není.
+- Stop zasáhl 8 z 255 obchodů (MES) a 6 z 265 (MNQ) ve druhém období; skončily s mediánem −821 $
+  a −1 423 $. Vzdálenost stopu při vstupu má u všech obchodů medián 861 $ a 1 536 $, ADR-0038 dovoluje
+  50 $ na obchod. Těsnější stop je jiná strategie a měřený není.
 - Soutěžní účet (riziko 8 % účtu na obchod) měl ve druhém období propad 32 % na ES a 31 % na NQ.
 
 ## Po letech
@@ -161,9 +171,10 @@ do 1 000 kontraktů měsíčně). Obchod nesený přes roll platí náklad dvakr
   MES +3 349 $ a +14 262 $, MNQ +7 241 $ a +25 316 $; 685, 699, 255 a 265 obchodů.
 - Platí všechny limity z #2029: denní řady Yahoo (`ES=F`, `NQ=F`), mezery rollů jsou odhad s chybou
   kolem 0,1 % ceny, plnění je na open denního baru.
-- Výsledek stojí na dvou obdobích jednoho pravidla, bez ladění. Druhé období je ale jen jedno a rok
-  2020 v něm váží hodně: bez něj je součet 1 MES +8 231 $ a 1 MNQ +19 947 $.
-- Od 26. 11. 2026 se pravidlo nikde neměří. Noha `a1_ES` v #1901 je jiné pravidlo: hlasování dvou ze
+- Výsledek stojí na dvou obdobích jednoho pravidla, bez ladění. Druhé období je ale jen jedno a jeden
+  rok v něm váží hodně: bez roku 2020 je součet 1 MES +8 231 $, bez roku 2026 je 1 MNQ +14 631 $. Bez
+  obou let vychází MES +7 213 $ a MNQ +9 262 $.
+- Po 25. 11. 2026 se pravidlo nikde neměří (další řádná seance je 27. 11.). Noha `a1_ES` v #1901 je jiné pravidlo: hlasování dvou ze
   čtyř stavů na svíčce RTH, bez stopu, stav IBS se vypíná až při IBS > 0,8.
 
 ## Reprodukce

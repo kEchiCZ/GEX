@@ -4,10 +4,10 @@ Pravidla ani simulátor tu nejsou. Skript volá zmrazený `measure_ai_contest_20
 druhém období se nemění) se stejnými daty a obdobími a nad jeho obchody a denními hodnotami jen
 sčítá a kreslí:
 
-    uv run python scripts/report_ibs_2040.py --daily-dir <dl_ext> --out docs/img [--json <soubor>]
+    uv run python scripts/report_ibs_2040.py --daily-dir <dl_ext> --out docs/img
 
 Vstup: denní řady Yahoo z archivu laboratoře #1901 (`ESF.csv`, `NQF.csv`, `GSPC.csv`, `NDX.csv`).
-Výstup: tabulky v Markdownu na standardní výstup, grafy SVG do `--out`, volitelně řady v JSON.
+Výstup: tabulky v Markdownu na standardní výstup a grafy SVG do `--out`.
 
 Náklad round-tripu se dělí podle enginu (`compute/setup_summary.py`, #1402): poplatky mikra 1,22 $
 (2 × 0,61 $: komise 0,25 + CME 0,35 + NFA 0,01) a zbytek je skluz 1 tick na stranu.
@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import importlib.util
-import json
 import math
 import sys
 from dataclasses import dataclass
@@ -157,11 +156,15 @@ def collect(mod: Any, daily_dir: Path) -> dict[tuple[str, int], Cell]:
 
 # ── výpočty ──────────────────────────────────────────────────────────────────
 def drawdown(equity: np.ndarray) -> tuple[float, int, int]:
-    """Největší propad součtu zisku (USD ≤ 0) a indexy vrcholu a dna; vrchol se počítá od nuly."""
+    """Největší propad součtu zisku (USD ≤ 0) a indexy vrcholu a dna.
+
+    Vrchol se počítá od nuly a je to poslední den na něm, stejně jako u `longest_underwater`.
+    """
     peak = np.maximum.accumulate(np.maximum(equity, 0.0))
     under = equity - peak
     low = int(under.argmin())
-    high = int(np.nonzero(peak[: low + 1] == peak[low])[0][0])
+    at_peak = np.nonzero(equity[: low + 1] >= peak[low])[0]
+    high = int(at_peak[-1]) if len(at_peak) else 0
     return float(under[low]), high, low
 
 
@@ -361,7 +364,7 @@ def report(cells: dict[tuple[str, int], Cell]) -> list[str]:
             "Nejhorší den",
             "Nejhorší obchod",
             "Na stopu",
-            "Stop: medián / nejvíc",
+            "Vzdálenost stopu: medián / nejvíc",
         ],
         [
             [
@@ -701,26 +704,12 @@ def chart_years(chains: dict[str, Chain]) -> str:
     )
 
 
-def series_json(chains: dict[str, Chain]) -> dict[str, Any]:
-    return {
-        MICRO[sym]: {
-            "days": [str(d) for d in c.days],
-            "usd": [round(float(v)) for v in c.usd],
-            "pct": [round(float(v), 2) for v in c.pct],
-            "hold_pct": [round(float(v), 2) for v in c.hold_pct],
-            "split": str(c.split),
-        }
-        for sym, c in chains.items()
-    }
-
-
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="Zpráva o nákupu slabého závěru na ES a NQ (#2040)")
     ap.add_argument("--daily-dir", type=Path, required=True, help="složka s denními řadami Yahoo")
     ap.add_argument("--out", type=Path, required=True, help="složka pro grafy SVG")
-    ap.add_argument("--json", type=Path, help="soubor pro denní řady (volitelné)")
     a = ap.parse_args()
     cells = collect(load_frozen(), a.daily_dir)
     chains = {sym: chain(cells[(sym, 1)], cells[(sym, 2)]) for sym in ("ES", "NQ")}
@@ -729,8 +718,6 @@ def main() -> None:
     charts = {"zisk-usd": chart_usd, "zisk-procenta": chart_pct, "po-letech": chart_years}
     for name, draw in charts.items():
         (a.out / f"2040-ibs-{name}.svg").write_text(draw(chains), encoding="utf-8")
-    if a.json:
-        a.json.write_text(json.dumps(series_json(chains)), encoding="utf-8")
 
 
 if __name__ == "__main__":
