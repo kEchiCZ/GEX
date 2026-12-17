@@ -732,6 +732,9 @@ test('prohlížení (#1853): role z WS status, banner s odkazem, kreslení a hod
   expect(link.getAttribute('href')).toBe('https://aktivni.example/')
   expect(isWriteDisabled(screen.getByText('Linie'))).toBe(true)
   expect(isWriteDisabled(screen.getByText('Kurzor'))).toBe(false)
+  // Stavová lišta: prohlížení, ne „Stale“ ani výpadek IBKR
+  expect(screen.getByTestId('status-live').textContent).toBe('Prohlížení')
+  expect(screen.getByTestId('status-ibkr').textContent).toBe('IBKR: —')
 
   // Zpět na aktivní: banner zmizí, kreslení jde
   act(() => ws.push('status', { engine: 'online', role: 'active', epoch: 2 }))
