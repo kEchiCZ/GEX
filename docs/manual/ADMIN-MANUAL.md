@@ -2992,7 +2992,7 @@ Větev UFW zatím na serveru neběžela (ověřená jen `shellcheck` v CI).
 Session na PC pracuje se serverem **jen ke čtení** a jen přes tailnet; zápisy, restarty
 a nasazení platí stejně jako na PC (AGENTS.md „Prostředí a porty“). Který stroj je produkce,
 říká AGENTS.md: do migrace #1809 PC, i když `GET /instance` serveru vrací `role: "active"`
-(test s epochou 1, Rozhodnuto 2. 12. v #1094).
+(test s epochou 2 od ověření F21a #1853 17. 12., Rozhodnuto 2. 12. v #1094).
 
 Adresy patří do negitovaného `CLAUDE.local.md` v kořeni repa (Claude Code ho načte sám, jiný
 nástroj potřebuje svůj lokální soubor). Repo je veřejné: adresy, jméno tailnetu ani IP do gitu
