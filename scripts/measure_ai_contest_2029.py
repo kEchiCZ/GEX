@@ -90,6 +90,7 @@ class Bars:
     g: np.ndarray
     step_min: int
     notes: list[str] = field(default_factory=list)
+    jumps: list[tuple[int, float]] = field(default_factory=list)  # (UTC ns, skok) mezi minutami
 
     def __len__(self) -> int:
         return len(self.t)
@@ -114,7 +115,11 @@ def read_yahoo(path: Path, last: dt.date) -> pd.DataFrame:
     if not path.exists():
         raise SystemExit(f"Chybí {path} (denní řady Yahoo, --daily-dir)")
     df = pd.read_csv(path, usecols=["date", "open", "high", "low", "close"], parse_dates=["date"])
-    df = df[df["date"].dt.date <= last].reset_index(drop=True)
+    df = df[df["date"].dt.date <= last]
+    values = df[["open", "high", "low", "close"]]
+    ok = np.isfinite(values).all(axis=1) & (values > 0).all(axis=1)
+    df = df[ok].reset_index(drop=True)
+    df.attrs["dropped"] = int((~ok).sum())  # řádky bez ceny (NaN, nula) se vyřazují a hlásí
     if df.empty:
         raise SystemExit(f"{path.name}: žádný řádek do {last}")
     return df
@@ -168,8 +173,8 @@ def _on_tick(x: float) -> bool:
 class Splice:
     expiry: dt.date
     first_new: dt.date
-    gap: float  # body, nový − starý kontrakt v okamžiku rollu
-    rel: float
+    gap: float  # body, o které se posouvá „cena − g" od prvního baru nového kontraktu
+    rel: float  # odhad nový / starý kontrakt − 1 v den expirace (carry na kvartál)
     n_old: int
     n_new: int
     rebuilt: bool  # bar dne expirace dopočtený z indexu
@@ -179,6 +184,7 @@ def prepare_daily(sym: str, daily_dir: Path, last: dt.date) -> tuple[Bars, list[
     """Denní bary futures z Yahoo s opraveným datem, dopočteným barem expirace a mezerami rollů."""
     fut_name, idx_name = YAHOO[sym]
     f = read_yahoo(daily_dir / f"{fut_name}.csv", last)
+    dropped = int(f.attrs["dropped"])
     x = read_yahoo(daily_dir / f"{idx_name}.csv", last).set_index("date")
     stamps = [t.date() for t in f["date"]]
     sess = yahoo_sessions(stamps)
@@ -202,6 +208,7 @@ def prepare_daily(sym: str, daily_dir: Path, last: dt.date) -> tuple[Bars, list[
     g = np.zeros(n)
     splices: list[Splice] = []
     expiry_rows: set[int] = set()
+    carry_prev = 0.0  # carry minulého rollu: jediné, co o rozpadu báze víme před rollem
     for e in expiry_sessions(days[0], days[-1]):
         p = pos.get(e)
         first_new = p + 1 if p is not None else int(np.searchsorted(np.array(days), e))
@@ -212,27 +219,41 @@ def prepare_daily(sym: str, daily_dir: Path, last: dt.date) -> tuple[Bars, list[
         new = [i for i in range(first_new, min(n, first_new + BASIS_BARS))]
         old = [i for i in old if np.isfinite(ratio[i]) and i not in expiry_rows]
         new = [i for i in new if np.isfinite(ratio[i])]
-        if old and new:
-            # medián báze kolem rollu; báze se rozpadá lineárně k expiraci (viz dokument, kap. Data)
-            k_old = float(np.median([last_old + 1 - i for i in old]))
-            k_new = float(np.median([i - first_new + 1 for i in new]))
-            diff = float(np.median(ratio[new]) - np.median(ratio[old]))
-            carry = diff / (1.0 - (k_old + k_new) / QUARTER_SESSIONS)
-            r0 = float(np.median(ratio[old])) - carry * k_old / QUARTER_SESSIONS
-            rebuilt = False
-            if p is not None and np.isfinite(ix_c[p]):
-                # bar dne expirace je useknutý v 9:30 ET a close je finální vypořádání:
-                # zbytek dne se dopočte z indexu v cenách starého kontraktu
-                c[p] = ix_c[p] * r0
-                hi_ok = h[p] if _on_tick(h[p]) else o[p]
-                lo_ok = lo[p] if _on_tick(lo[p]) else o[p]
-                h[p] = max(o[p], c[p], hi_ok, ix_h[p] * r0)
-                lo[p] = min(o[p], c[p], lo_ok, ix_l[p] * r0)
-                rebuilt = True
-            ref = c[p] if p is not None else c[last_old]
-            gap = carry * ref
-            g[first_new:] += gap
-            splices.append(Splice(e, days[first_new], gap, carry, len(old), len(new), rebuilt))
+        if not old:
+            if first_new < n:
+                raise SystemExit(
+                    f"{sym}: roll {e} nemá před expirací bar s indexem, mezeru nejde určit"
+                )
+            continue
+        # báze starého kontraktu v den expirace: medián tří barů před ní, zmenšený o rozpad báze
+        # odhadnutý z minulého rollu → bar expirace nezávisí na žádném pozdějším baru
+        r_old = float(np.median(ratio[old]))
+        k_old = float(np.median([last_old + 1 - i for i in old]))
+        r0 = r_old - carry_prev * k_old / QUARTER_SESSIONS
+        rebuilt = False
+        if p is not None and np.isfinite(ix_c[p]):
+            # bar dne expirace je useknutý v 9:30 ET a close je finální vypořádání:
+            # zbytek dne se dopočte z indexu v cenách starého kontraktu
+            c[p] = ix_c[p] * r0
+            hi_ok = h[p] if _on_tick(h[p]) else o[p]
+            lo_ok = lo[p] if _on_tick(lo[p]) else o[p]
+            h[p] = max(o[p], c[p], hi_ok, ix_h[p] * r0)
+            lo[p] = min(o[p], c[p], lo_ok, ix_l[p] * r0)
+            rebuilt = True
+        if first_new >= n:
+            continue  # data končí na starém kontraktu
+        if not new:
+            raise SystemExit(f"{sym}: roll {e} nemá po expiraci bar s indexem, mezeru nejde určit")
+        # mezera = nový − starý kontrakt v den expirace; báze nového z mediánu tří barů po rollu
+        # (jediné místo, kde příprava dat čte pozdější bary; viz dokument, kap. Data)
+        k_new = float(np.median([i - first_new + 1 for i in new]))
+        r_new = float(np.median(ratio[new]))
+        carry = (r_new - r_old) / (1.0 - (k_old + k_new) / QUARTER_SESSIONS)
+        ref = c[p] / r0 if rebuilt else c[last_old] / r_old  # hodnota indexu v cenách futures
+        gap = ref * (r_new + carry * k_new / QUARTER_SESSIONS - r0)
+        g[first_new:] += gap
+        splices.append(Splice(e, days[first_new], gap, carry, len(old), len(new), rebuilt))
+        carry_prev = carry
     # zbylé nekonzistentní bary (close mimo high/low) srovnat
     fixed = int(((h < np.maximum(o, c)) | (lo > np.minimum(o, c))).sum())
     h = np.maximum(h, np.maximum(o, c))
@@ -241,8 +262,9 @@ def prepare_daily(sym: str, daily_dir: Path, last: dt.date) -> tuple[Bars, list[
     bars = Bars(sym, day.astype("datetime64[ns]"), day, o, h, lo, c, g, 1440)
     bars.notes = [
         f"denní Yahoo {fut_name}: {n} seancí {days[0]} … {days[-1]}, vyřazeno {holiday_rows} řádků"
-        f" mimo seance, rollů {len(splices)} (z toho {sum(s.rebuilt for s in splices)} s dopočteným"
-        f" barem expirace), srovnáno {fixed} nekonzistentních barů"
+        f" mimo seance a {dropped} řádků bez ceny, rollů {len(splices)} (z toho"
+        f" {sum(s.rebuilt for s in splices)} s dopočteným barem expirace), srovnáno {fixed}"
+        " nekonzistentních barů"
     ]
     return bars, splices
 
@@ -280,14 +302,22 @@ def load_minutes(sym: str, bars_dir: Path, last: dt.date) -> pd.DataFrame:
     return df[(df["k"] < 1380) & (df["d"] <= last)].reset_index(drop=True)
 
 
-def minute_jumps(df: pd.DataFrame) -> list[str]:
-    """Skoky ≥ JUMP_REPORT mezi sousedními minutovými bary (roll kontraktu nebo vadná data)."""
+def minute_jumps(df: pd.DataFrame) -> list[tuple[int, float]]:
+    """Skoky ≥ JUMP_REPORT mezi sousedními minutovými bary: (UTC ns první minuty po skoku, skok).
+
+    Roll kontraktu, vadná data nebo skutečný pohyb trhu; skript je jen hlásí.
+    """
     r = df["open"].to_numpy(float)[1:] / df["close"].to_numpy(float)[:-1] - 1
-    out = []
-    for j in np.nonzero(np.abs(r) >= JUMP_REPORT)[0]:
-        t = df["ts_min"].iloc[j + 1]
-        out.append(f"{t:%Y-%m-%d %H:%M} UTC {r[j]:+.2%}")
-    return out
+    ts = df["ts_min"].dt.tz_convert("UTC").dt.tz_localize(None).to_numpy().astype("datetime64[ns]")
+    return [
+        (int(ts[j + 1].astype("int64")), float(r[j]))
+        for j in np.nonzero(np.abs(r) >= JUMP_REPORT)[0]
+    ]
+
+
+def fmt_jump(ns: int, r: float) -> str:
+    t = pd.Timestamp(ns, tz="UTC")
+    return f"{t:%Y-%m-%d %H:%M} UTC ({t.tz_convert(ET):%H:%M} ET) {r:+.2%}"
 
 
 def to_m5(sym: str, df: pd.DataFrame) -> Bars:
@@ -309,10 +339,11 @@ def to_m5(sym: str, df: pd.DataFrame) -> Bars:
         np.zeros(len(agg)),
         5,
     )
-    jumps = minute_jumps(df)
+    bars.jumps = minute_jumps(df)
+    listed = "; ".join(fmt_jump(ns, r) for ns, r in bars.jumps) or "žádný"
     bars.notes = [
         f"5min bary z minut: {len(bars)} barů, seance {df['d'].iloc[0]} … {df['d'].iloc[-1]}",
-        "skoky ≥ 0,4 % mezi minutami (rolly, vadná data): " + ("; ".join(jumps) or "žádný"),
+        f"skoky ≥ 0,4 % mezi minutami (roll, vadná data nebo pohyb trhu): {listed}",
     ]
     return bars
 
@@ -404,7 +435,9 @@ class Sim:
             self.start_i = int(np.searchsorted(bars.day, np.datetime64(start_day, "D")))
         if self.start_i >= len(bars):
             raise SystemExit(f"{bars.sym}: žádný bar od {start_day}")
-        self.start_day = bars.day[self.start_i] if start_day is None else np.datetime64(start_day)
+        # start před prvním barem nebo v něm = účet od prvního baru (jako rozhodčí soutěže)
+        late = start_day is not None and self.start_i > 0
+        self.start_day = np.datetime64(start_day) if late else bars.day[self.start_i]
 
     # ---- rozhraní pro strategie
     @property
@@ -420,6 +453,9 @@ class Sim:
             raise ValueError("právě jedno z size_pct a risk_pct")
         if risk_pct is not None and stop is None:
             raise ValueError("risk_pct potřebuje stop")
+        for label, v in (("velikost", size_pct if risk_pct is None else risk_pct), ("stop", stop)):
+            if v is not None and not (math.isfinite(v) and v > 0):
+                raise ValueError(f"{label} musí být kladné číslo, je {v!r} (bar {i})")
         bars = kw.get("expire_bars")
         expire = None if bars is None else int(self.tn[i]) + (1 + int(bars)) * self.step_ns
         od = Order(
@@ -445,6 +481,9 @@ class Sim:
         actual = float(b.o[i]) * (1.0 + self.spread_pct)
         px = actual - float(b.g[i])
         cut = False
+        if od.risk_pct is not None and od.stop is not None and (px - od.stop) * od.side <= 0:
+            self.rejected += 1  # stop na špatné straně ceny plnění
+            return
         if self.fixed:
             units = od.qty * self.usd
         else:
@@ -520,7 +559,7 @@ class Sim:
             if t.stop is not None and (lo <= t.stop if t.side > 0 else h >= t.stop):
                 self._close(t, min(t.stop, o) if t.side > 0 else max(t.stop, o), i, "stop")
         self.last = c
-        if not self.fixed and self.trades:
+        if not self.fixed:
             lean = sum(t.units * t.side for t in self.trades)
             if self.equity() + min((lo - c) * lean, (h - c) * lean) <= 0:
                 self._die(i)
@@ -593,7 +632,7 @@ class Gemini:
                 if ibs > self.IBS_MID or i - t.entry_i + 1 >= self.MAX_HOLD_BARS:
                     sim.close(t)
             return
-        if ibs >= self.IBS_EDGE:
+        if not ibs < self.IBS_EDGE:
             return
         n = self.ATR_BARS
         gi = float(b.g[i])
@@ -1001,7 +1040,6 @@ def fmt_contest(sim: Sim) -> list[str]:
 
 
 def fmt_micro(sim: Sim, sym: str) -> list[str]:
-    days = np.array([m[0] for m in sim.marks])
     eq = np.array([m[1] for m in sim.marks], float)
     x = np.diff(np.concatenate([[0.0], eq]))
     n = len(x)
@@ -1024,10 +1062,11 @@ def fmt_micro(sim: Sim, sym: str) -> list[str]:
         sel = [t for t in done if t.tag.split(" ")[0] == tag]
         gross = np.array([t.gross_points for t in sel])
         net = np.array([t.gross_points - t.cost / t.units for t in sel])
+        usd_net = float(np.mean([n * t.qty for n, t in zip(net, sel, strict=True)])) * usd
         line = (
             f"    {tag}: obchodů {len(sel)} · ziskových {float((net > 0).mean()):.1%}"
             f" · průměr hrubý {gross.mean():+.2f} b, čistý {net.mean():+.2f} b"
-            f" ({net.mean() * usd:+.2f} $)"
+            f" ({usd_net:+.2f} $ při velikosti obchodu)"
         )
         if len(sel) > 2 and net.std(ddof=1) > 0:
             line += f" · t {net.mean() / net.std(ddof=1) * math.sqrt(len(sel)):+.2f}"
@@ -1037,7 +1076,6 @@ def fmt_micro(sim: Sim, sym: str) -> list[str]:
             t_r = r.mean() / r.std(ddof=1) * math.sqrt(len(r))
             line += f" · průměr {r.mean():+.3f} R (t {t_r:+.2f})"
         lines.append(line)
-    _ = days
     return lines
 
 
@@ -1100,6 +1138,8 @@ def cmd_run(a: argparse.Namespace) -> None:
         for line in fmt_contest(acct) + fmt_micro(micro, sym):
             print(line)
         print(fmt_hold(bars, acct.start_i, acct.start_day))
+        for line in trades_over_jumps(micro):
+            print(line)
         if a.trades:
             usd = POINT_USD[sym]
             for t in micro.all_trades():
@@ -1112,6 +1152,20 @@ def cmd_run(a: argparse.Namespace) -> None:
                     f"    {bars.t[t.entry_i]} → {bars.t[t.exit_i]} {t.tag} {side}"
                     f" {t.entry_actual:.2f} → {out:.2f} {t.reason} {net:+.0f} $"
                 )
+
+
+def trades_over_jumps(sim: Sim) -> list[str]:
+    """Obchody, v jejichž trvání leží skok mezi minutami (roll, vadná data nebo pohyb trhu)."""
+    b = sim.b
+    out = []
+    for t in sim.all_trades():
+        t0 = int(sim.tn[t.entry_i])
+        t1 = int(sim.tn[t.exit_i if t.exit_i is not None else len(b) - 1]) + sim.step_ns
+        inside = [(ns, r) for ns, r in b.jumps if t0 < ns <= t1]
+        if inside:
+            listed = "; ".join(fmt_jump(ns, r) for ns, r in inside)
+            out.append(f"  POZOR obchod {t.tag} od {b.t[t.entry_i]} má uvnitř skok: {listed}")
+    return out or (["  obchod se skokem ≥ 0,4 % uvnitř: žádný"] if b.jumps else [])
 
 
 def truncation_report(name: str, bars: Bars, start: dt.date | None) -> list[tuple[int, int, bool]]:
@@ -1145,6 +1199,20 @@ def cmd_check(a: argparse.Namespace) -> None:
             )
             if not ok:
                 raise SystemExit("Test uříznutí selhal")
+            if kind == "D1":
+                # i příprava dat nesmí záviset na budoucnosti: bary připravené z dat uříznutých
+                # v témže dni se smějí lišit jen v posledních BASIS_BARS barech (odhad mezery rollu)
+                cut_day = bars.day[n - 1].astype(object)
+                part = load_bars(kind, sym, cut_day, a.daily_dir, a.bars_dir, not a.no_roll_adjust)
+                m = n - BASIS_BARS
+                same = len(part) == n and all(
+                    np.allclose(x[:m], y[:m], rtol=0, atol=1e-9)
+                    for x, y in zip(_arrays(part)[2:], _arrays(bars)[2:], strict=True)
+                )
+                verdict = "shoda" if same else "NESHODA"
+                print(f"{a.strategy} {sym}: příprava dat do {cut_day}: {verdict}")
+                if not same:
+                    raise SystemExit("Příprava denních dat závisí na pozdějších barech")
 
 
 def cmd_replicate(a: argparse.Namespace) -> None:
@@ -1192,6 +1260,18 @@ def cmd_audit_daily(a: argparse.Namespace) -> None:
             by_year.setdefault(s.expiry.year, []).append(s.rel)
         print(
             "  roční součet mezer: " + " · ".join(f"{y} {sum(v):+.2%}" for y, v in by_year.items())
+        )
+        idx = read_yahoo(a.daily_dir / f"{YAHOO[sym][1]}.csv", a.to).set_index("date")["close"]
+        u = pd.Series(bars.c - bars.g, index=pd.DatetimeIndex(bars.day.astype("datetime64[ns]")))
+        both = pd.concat(
+            [u.diff() / pd.Series(bars.c, index=u.index).shift(1), idx.pct_change()], axis=1
+        )
+        both = both.dropna()
+        diff = both.iloc[:, 0] - both.iloc[:, 1]
+        big = int((diff.abs() > 0.01).sum())
+        print(
+            f"  denní výnos futures (cena − g) proti indexu: korelace {both.corr().iloc[0, 1]:.4f}"
+            f" · σ rozdílu {diff.std() * 1e4:.1f} bp · |rozdíl| > 1 % u {big} dnů z {len(diff)}"
         )
         weak = [s for s in splices if s.n_old < BASIS_BARS or s.n_new < BASIS_BARS or not s.rebuilt]
         print(
