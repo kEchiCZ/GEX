@@ -15,6 +15,7 @@ import {
   updateAnnotation,
 } from '../api/annotations'
 import type { AnnotationPayload, StoredAnnotation } from './model'
+import { ViewerWriteError } from '../api/write'
 
 /** Jedna vratná operace nad plochou. */
 type HistoryEntry =
@@ -95,24 +96,35 @@ export function useAnnotations(symbol: string, date: string): AnnotationsState {
         const stored = await createAnnotation(symbol, date, payload)
         setAnnotations((previous) => [...previous, stored])
         return stored.id
-      } catch {
-        // Bez API aspoň lokálně (záporné id = neuložená)
+      } catch (error) {
+        // Bez API aspoň lokálně (záporné id = neuložená). Odmítnutí v prohlížení (#1853) ne:
+        // anotace by vypadala jako uložená, ale stroj nezapisuje
         const id = -Date.now()
-        setAnnotations((previous) => [...previous, { id, payload }])
+        if (!(error instanceof ViewerWriteError)) {
+          setAnnotations((previous) => [...previous, { id, payload }])
+        }
         return id
       }
     },
     [symbol, date],
   )
 
-  const applyErase = useCallback(async (id: number) => {
-    setAnnotations((previous) => previous.filter((annotation) => annotation.id !== id))
-    if (id > 0) {
-      await deleteAnnotation(id).catch(() => {
-        // Server o anotaci přijde při příštím načtení; lokálně už je pryč
-      })
-    }
-  }, [])
+  const applyErase = useCallback(
+    async (id: number) => {
+      const payload = payloadOf(id)
+      setAnnotations((previous) => previous.filter((annotation) => annotation.id !== id))
+      if (id > 0) {
+        await deleteAnnotation(id).catch((error: unknown) => {
+          // Prohlížení (#1853): server ji nesmazal a po reloadu by se vrátila — vrátit hned
+          if (error instanceof ViewerWriteError && payload) {
+            setAnnotations((previous) => [...previous, { id, payload }])
+          }
+          // Jinak server o anotaci přijde při příštím načtení; lokálně už je pryč
+        })
+      }
+    },
+    [payloadOf],
+  )
 
   /** `false` = uložení selhalo a pozice se vrátila (do historie takový krok nepatří). */
   const applyMove = useCallback(

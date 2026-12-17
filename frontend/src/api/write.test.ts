@@ -2,7 +2,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { ViewerWriteError, apiWrite, writeErrorText } from './write'
 import { requestAdhoc } from '../components/SymbolSearch'
-import { VIEWER_WRITE_TITLE, applyStatusRole, roleSnapshot } from '../state/role'
+import { VIEWER_WRITE_TITLE, applyStatusRole, roleSnapshot, writeFailureText } from '../state/role'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -24,6 +24,8 @@ test('409 z role prohlížení: hláška místo chyby HTTP, klient hned přejde 
   expect(error).toBeInstanceOf(ViewerWriteError)
   expect((error as Error).message).toBe(VIEWER_WRITE_TITLE)
   expect(writeErrorText(error, 'API nedostupné')).toBe(VIEWER_WRITE_TITLE)
+  // Klienti, kteří chybu polykají (deník, PlayBook), vezmou text z role
+  expect(writeFailureText('Uložení se nepovedlo.')).toBe(VIEWER_WRITE_TITLE)
   expect(roleSnapshot()).toEqual({ role: 'viewer', activeUrl: 'https://aktivni.example' })
   // Další stav z API platí znovu: roli určuje soubor stroje, ne poslední odmítnutí
   applyStatusRole('active')
@@ -40,6 +42,7 @@ test('jiná 409 (duplicita, běžící záloha) jde volajícímu beze změny i s
   expect(await response.json()).toEqual({ detail: 'duplicitní' })
   expect(roleSnapshot().role).toBeNull()
   expect(writeErrorText(new Error('jiná'), 'API nedostupné')).toBe('API nedostupné')
+  expect(writeFailureText('Uložení se nepovedlo.')).toBe('Uložení se nepovedlo.')
 })
 
 test('úspěšný zápis projde a roli nemění; neznámá role zápis nevypíná', async () => {
@@ -82,7 +85,8 @@ const WRITE_METHOD = /method: ?'(POST|PUT|PATCH|DELETE)'/
 Nový zápis bez zařazení test shodí: patří do obalu `apiWrite` a jeho prvek pod `useCanWrite`
 nebo `WriteGuard` s testem `expectWriteGuarded` (#1853). */
 const WRITE_FILES: Record<string, string> = {
-  'api/annotations.ts': 'nástroje kreslení a ↶ ↷ v grafu — setups.test.tsx (kreslení)',
+  'api/annotations.ts':
+    'kreslení a ⚡ Order v grafu — setups.test.tsx; odmítnutý zápis — annotations.test.tsx; ↶ ↷ a ✎ Scénář jen kódem (v testu bez historie a živého dne vypnuté i v roli aktivní)',
   'api/backup.ts': 'záloha (lístek), API ji v prohlížení pouští — bez strážce',
   'api/journal.ts': 'deník a PlayBook — journal.test.tsx',
   'api/news.ts': 'Vysvětlit, oprava klasifikace, zdroje zpráv — newsExplain, newsSources',

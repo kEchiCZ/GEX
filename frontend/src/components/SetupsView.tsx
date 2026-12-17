@@ -42,9 +42,14 @@ function ReviewCell({
 
   const save = async (rating: 1 | -1 | null) => {
     setSaving(true)
-    const ok = await reviewSetup(symbol, row.id, rating, note.trim() === '' ? null : note.trim())
-    setSaving(false)
-    if (ok) onSaved()
+    try {
+      const ok = await reviewSetup(symbol, row.id, rating, note.trim() === '' ? null : note.trim())
+      if (ok) onSaved()
+    } catch {
+      // API nedostupné nebo stroj prohlíží (#1853: banner a vypnuté prvky to řeknou)
+    } finally {
+      setSaving(false)
+    }
   }
 
   if (row.status === 'active') return <span className="muted">běží</span>

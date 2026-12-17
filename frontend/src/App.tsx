@@ -699,8 +699,10 @@ function MainContent() {
   const [paperTicket, setPaperTicket] = useState(false)
   const { account: paperAccount, refresh: refreshPaper } = usePaperAccount()
   const { priceInfo: paperSpot } = useAppState()
-  // Strážce zápisu (#1853): kreslení, scénář a paper order v prohlížení vypnuté
+  // Strážce zápisu (#1853): kreslení, scénář a paper order v prohlížení vypnuté; zvolený
+  // nástroj kreslení v prohlížení neplatí (graf dostane kurzor)
   const write = useCanWrite()
+  const activeTool = write.canWrite ? annotationTool : null
   const [scenarioError, setScenarioError] = useState<string | null>(null)
   const [scenarioToast, setScenarioToast] = useState<string | null>(null)
   // Otevřené scénáře dne (auto i ruční) — kreslí se živě do heatmapy; obnova
@@ -742,6 +744,8 @@ function MainContent() {
   // tab: jednou per id, až když je scénář vykreslený (ghost) a data živá
   const uploadedImagesRef = useRef<Set<number>>(new Set())
   useEffect(() => {
+    // Stroj v prohlížení nezapisuje (#1853): snímek dodá tab na aktivním stroji
+    if (!write.canWrite) return
     if (isHistoricalExpiry || day.source !== 'replay' || scenarioGhosts.length === 0) return
     const pending = openScenarios.find(
       (row) => row.source === 'auto' && !row.has_image && !uploadedImagesRef.current.has(row.id),
@@ -767,10 +771,13 @@ function MainContent() {
       })()
     }, 1500) // po vykreslení ghostu (rAF) — snímek má cestu v sobě
     return () => window.clearTimeout(timer)
-  }, [openScenarios, scenarioGhosts, isHistoricalExpiry, day.source, symbol])
+  }, [openScenarios, scenarioGhosts, isHistoricalExpiry, day.source, symbol, write.canWrite])
   // Ctrl+Z / Ctrl+Shift+Z nad kreslením (#590) — tlačítka ↶ ↷ dělají totéž
   const { undo: undoAnnotation, redo: redoAnnotation } = annotationsState
+  const canWrite = write.canWrite
   useEffect(() => {
+    // V prohlížení undo/redo nezapisuje (#1853): klávesa zůstane prohlížeči
+    if (!canWrite) return
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return
       const tag = (event.target as HTMLElement | null)?.tagName
@@ -782,7 +789,7 @@ function MainContent() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undoAnnotation, redoAnnotation])
+  }, [undoAnnotation, redoAnnotation, canWrite])
 
   // Přetáčení = synchronní krájení všech panelů v paměti
   const grid = useMemo(
@@ -1864,7 +1871,7 @@ function MainContent() {
         {ANNOTATION_TOOLS.map(({ tool, label }) => (
           <button
             key={label}
-            className={annotationTool === tool && !rangeTool ? 'chip active' : 'chip'}
+            className={activeTool === tool && !rangeTool ? 'chip active' : 'chip'}
             disabled={tool !== null && !write.canWrite}
             title={tool !== null ? write.title : undefined}
             onClick={() => {
@@ -2169,11 +2176,20 @@ function MainContent() {
               ghostAnnotations={scenarioGhosts}
               bucketMinutes={bucketMinutes}
               minutesIso={day.minutesIso}
-              annotationTool={annotationTool}
+              annotationTool={activeTool}
               annotationColor={annotationColor}
-              onAnnotationCreate={(payload) => void annotationsState.create(payload)}
-              onAnnotationErase={(id) => void annotationsState.erase(id)}
-              onAnnotationMove={(id, payload) => void annotationsState.move(id, payload)}
+              // Prohlížení (#1853): bez handlerů Heatmap anotace nekreslí, nemaže ani nepřesouvá
+              onAnnotationCreate={
+                write.canWrite ? (payload) => void annotationsState.create(payload) : undefined
+              }
+              onAnnotationErase={
+                write.canWrite ? (id) => void annotationsState.erase(id) : undefined
+              }
+              onAnnotationMove={
+                write.canWrite
+                  ? (id, payload) => void annotationsState.move(id, payload)
+                  : undefined
+              }
               onSnapshotReady={onSnapshotReady}
               view={chartView}
               onViewChange={setChartView}

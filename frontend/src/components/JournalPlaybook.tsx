@@ -9,7 +9,7 @@ odkazují a musí zůstat čitelné.
 import { useState } from 'react'
 import { createPlaybookItem, updatePlaybookItem } from '../api/journal'
 import type { PlaybookItem } from '../api/journal'
-import { useCanWrite } from '../state/role'
+import { useCanWrite, writeFailureText } from '../state/role'
 
 function PlaybookCard({ item, onChanged }: { item: PlaybookItem; onChanged: () => void }) {
   const [open, setOpen] = useState(false)
@@ -18,7 +18,7 @@ function PlaybookCard({ item, onChanged }: { item: PlaybookItem; onChanged: () =
 
   const toggleActive = async () => {
     if (await updatePlaybookItem(item.id, { active: !item.active })) onChanged()
-    else setError('Změna se nepovedla.')
+    else setError(writeFailureText('Změna se nepovedla.'))
   }
 
   return (
@@ -101,7 +101,11 @@ export function JournalPlaybook({
       setError('')
       onChanged()
     } else {
-      setError('Nepovedlo se založit — klíč musí být unikátní, malá písmena a podtržítka.')
+      setError(
+        writeFailureText(
+          'Nepovedlo se založit — klíč musí být unikátní, malá písmena a podtržítka.',
+        ),
+      )
     }
   }
 

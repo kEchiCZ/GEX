@@ -53,7 +53,7 @@ import { JournalPlanFields, JournalReviewFields } from './JournalDaily'
 import { JournalPlaybook } from './JournalPlaybook'
 import { JournalTradeFields } from './JournalTradeFields'
 import { WriteGuard } from './ViewerBanner'
-import { useCanWrite } from '../state/role'
+import { useCanWrite, writeFailureText } from '../state/role'
 
 const PROFILES: JournalProfile[] = ['smb', 'futures']
 
@@ -167,13 +167,13 @@ function EntryCard({
       onChanged()
     } else {
       // Tiché selhání by znamenalo ztracený zápis bez vysvětlení
-      setError('Uložení se nepovedlo — zkontroluj hodnoty a spojení.')
+      setError(writeFailureText('Uložení se nepovedlo — zkontroluj hodnoty a spojení.'))
     }
   }
   const remove = async () => {
     if (!window.confirm('Smazat záznam deníku?')) return
     if (await deleteJournalEntry(entry.id)) onChanged()
-    else setError('Smazání se nepovedlo.')
+    else setError(writeFailureText('Smazání se nepovedlo.'))
   }
 
   return (
@@ -412,7 +412,9 @@ export function JournalView() {
       setFormError('')
       reload()
     } else {
-      setFormError('Záznam se nepodařilo uložit — zkontroluj hodnoty a spojení se serverem.')
+      setFormError(
+        writeFailureText('Záznam se nepodařilo uložit — zkontroluj hodnoty a spojení se serverem.'),
+      )
     }
   }
 

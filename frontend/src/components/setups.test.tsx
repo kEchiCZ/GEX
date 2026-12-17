@@ -700,20 +700,63 @@ test('konec zkoušky ve zvonečku prokliká do Setupy → Knihovna (#1323)', asy
   expect(screen.getByRole('tab', { name: 'Knihovna' }).getAttribute('aria-selected')).toBe('true')
 })
 
-test('prohlížení (#1853): role z WS status, banner s odkazem, kreslení a hodnocení setupu vypnuté', async () => {
+const PAPER_ACCOUNT = {
+  id: 1,
+  name: 'paper',
+  equity_start: 50000,
+  equity: 50000,
+  halted: false,
+  halted_reason: null,
+  risk_pct: 1,
+  risk_max_pct: 2,
+  risk_budget_usd: 500,
+  day_r: 0,
+  week_r: 0,
+  brake: null,
+  daily_brake_r: 3,
+  weekly_brake_r: 6,
+  open: [],
+  working: [],
+}
+
+/** Čas banneru stejně jako komponenta (testy běží v různých časových pásmech). */
+function bannerTime(iso: string): string {
+  return new Date(iso).toLocaleString('cs-CZ', {
+    day: 'numeric',
+    month: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+test('prohlížení (#1853): role z WS status, banner s odkazem, kreslení, order a hodnocení setupu vypnuté', async () => {
   const api = mockApi([SETUP_ROW], summary({ all: CLOSED_ONE, unruled: CLOSED_ONE }))
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: unknown, init?: RequestInit) =>
-      String(url).endsWith('/instance')
-        ? { ok: true, json: async () => ({ role: 'viewer', peer_url: 'https://aktivni.example' }) }
-        : api(url, init),
-    ),
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith('/instance')) {
+        return {
+          ok: true,
+          json: async () => ({ role: 'viewer', peer_url: 'https://aktivni.example' }),
+        }
+      }
+      if (target.endsWith('/paper/account')) return { ok: true, json: async () => PAPER_ACCOUNT }
+      return api(url, init)
+    }),
   )
   renderApp()
   expect(screen.queryByTestId('viewer-banner')).toBeNull()
-  // Graf: nástroje kreslení zapisují anotace, kurzor ne
-  expectWriteGuarded(() => ['Šipka', 'Linie', 'Freehand', 'Guma'].map((n) => screen.getByText(n)))
+  await waitFor(() =>
+    expect(isWriteDisabled(screen.getByTestId('paper-ticket-button'))).toBe(false),
+  )
+  // Graf: nástroje kreslení zapisují anotace a ⚡ Order paper order, kurzor ne
+  expectWriteGuarded(() => [
+    ...['Šipka', 'Linie', 'Freehand', 'Guma'].map((name) => screen.getByText(name)),
+    screen.getByTestId('paper-ticket-button'),
+  ])
+  fireEvent.click(screen.getByText('Linie'))
+  expect(screen.getByText('Linie').className).toContain('active')
 
   const ws = FakeWebSocket.latest()
   act(() => ws.open())
@@ -726,20 +769,25 @@ test('prohlížení (#1853): role z WS status, banner s odkazem, kreslení a hod
     }),
   )
   const banner = await screen.findByTestId('viewer-banner')
-  expect(banner.textContent).toContain('Prohlížíš data do 17. 12.')
+  // Nejstarší z posledních minut: NQ zaostává, banner nesmí tvrdit minutu ES
+  expect(banner.textContent).toContain(`Prohlížíš data do ${bannerTime('2026-12-17T08:53:00Z')}.`)
   expect(banner.textContent).toContain('Zápis je vypnutý')
   const link = await screen.findByRole('link', { name: 'aktivni.example' })
   expect(link.getAttribute('href')).toBe('https://aktivni.example/')
   expect(isWriteDisabled(screen.getByText('Linie'))).toBe(true)
   expect(isWriteDisabled(screen.getByText('Kurzor'))).toBe(false)
+  // Zvolený nástroj v prohlížení neplatí: graf dostane kurzor
+  expect(screen.getByText('Kurzor').className).toContain('active')
+  expect(screen.getByText('Linie').className).not.toContain('active')
   // Stavová lišta: prohlížení, ne „Stale“ ani výpadek IBKR
   expect(screen.getByTestId('status-live').textContent).toBe('Prohlížení')
   expect(screen.getByTestId('status-ibkr').textContent).toBe('IBKR: —')
 
-  // Zpět na aktivní: banner zmizí, kreslení jde
+  // Zpět na aktivní: banner zmizí, kreslení jde a zvolený nástroj platí znovu
   act(() => ws.push('status', { engine: 'online', role: 'active', epoch: 2 }))
   await waitFor(() => expect(screen.queryByTestId('viewer-banner')).toBeNull())
   expect(isWriteDisabled(screen.getByText('Linie'))).toBe(false)
+  expect(screen.getByText('Linie').className).toContain('active')
 
   fireEvent.click(screen.getByRole('button', { name: 'Setupy' }))
   expect(await screen.findByRole('button', { name: 'Setup 7 vyšel' })).toBeDefined()
@@ -748,4 +796,25 @@ test('prohlížení (#1853): role z WS status, banner s odkazem, kreslení a hod
     screen.getByRole('button', { name: 'Setup 7 nevyšel' }),
     screen.getByLabelText('Poznámka k setupu 7'),
   ])
+})
+
+test('prohlížení (#1853): banner bez peer_url a bez zapsané minuty — text bez odkazu', async () => {
+  // `/instance` v mocku odpoví 404: adresa aktivního stroje není známá
+  mockApi([])
+  renderApp()
+  const ws = FakeWebSocket.latest()
+  act(() => ws.open())
+  act(() =>
+    ws.push('status', { engine: 'viewer', role: 'viewer', epoch: 1, last_written_minute: {} }),
+  )
+  const banner = await screen.findByTestId('viewer-banner')
+  await waitFor(() =>
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/instance'))).toBe(
+      true,
+    ),
+  )
+  expect(banner.textContent).toBe(
+    'Prohlížíš data tohoto stroje. Zápis je vypnutý — aktivní je druhý stroj.',
+  )
+  expect(screen.queryByRole('link', { name: /example/ })).toBeNull()
 })

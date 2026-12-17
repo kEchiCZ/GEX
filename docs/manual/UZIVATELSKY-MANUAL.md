@@ -102,7 +102,8 @@ druhý je v roli **prohlížení**: ukazuje data z poslední synchronizace a nic
 v prohlížení PC.
 
 - **Banner** nad hlavičkou: „Prohlížíš data do 17. 12. 9:54. Zápis je vypnutý — aktivní je druhý
-  stroj → adresa“. Čas je poslední minuta, kterou engine tohoto stroje zapsal; odkaz otevře
+  stroj → adresa“. Čas je poslední minuta, kterou engine tohoto stroje zapsal (u více symbolů ta nejstarší, ať
+  čas nepřestřelí); odkaz otevře
   aktivní stroj v nové záložce (adresa z nastavení stroje `peer_url`, bez ní jen text).
 - **Vypnuté prvky** s tooltipem „Tento stroj jen prohlíží — zapisuj na aktivním stroji“:
   - Graf: nástroje kreslení (Šipka, Linie, Freehand, Guma), ↶ ↷, ✎ Scénář, ⚡ Order;
@@ -117,7 +118,9 @@ v prohlížení PC.
   symbolu (vyhledaný symbol se jen ukáže z dat, ad-hoc sběr se nežádá), téma v sidebaru, Settings
   → IBKR (adresa patří stroji), Záloha a Trading (jen v prohlížeči).
 - Když se role změní za běhu, přijde do minuty a prvky se vypnou samy. Zápis odeslaný ještě před
-  tím server odmítne a místo chyby se ukáže stejná hláška; banner se objeví hned.
+  tím server odmítne: aplikace hned přejde do prohlížení (banner, vypnuté prvky) a tam, kde ukazuje
+  výsledek uložení, je místo chyby stejná hláška. Kreslení do grafu i Ctrl+Z jsou v prohlížení
+  vypnuté.
 
 ---
 

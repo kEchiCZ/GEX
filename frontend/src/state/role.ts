@@ -65,6 +65,12 @@ export function resetRole(): void {
   for (const listener of listeners) listener()
 }
 
+/** Text po neúspěšném zápisu u klientů, které chybu nevracejí (deník, PlayBook): odmítnutí
+v prohlížení přepne roli dřív, než klient vrátí `false`, takže tady platí už nová role. */
+export function writeFailureText(fallback: string): string {
+  return current.role === 'viewer' ? VIEWER_WRITE_TITLE : fallback
+}
+
 export function useMachineRole(): RoleSnapshot {
   return useSyncExternalStore(subscribeRole, roleSnapshot)
 }

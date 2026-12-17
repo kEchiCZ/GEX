@@ -4,7 +4,7 @@ V roli prohlížení API zápis odmítne s 409 `{detail, role: "viewer", active_
 Obal tu odpověď nepředá volajícímu jako chybu HTTP: přepne roli v klientu (`state/role.ts`,
 zápisové prvky se hned vypnou a ukáže se banner) a vyhodí `ViewerWriteError` s hláškou
 „Tento stroj jen prohlíží…“. Jiná 409 (duplicitní položka, běžící záloha) jde volajícímu beze
-změny. Test `writeGuard.test.ts` hlídá, že žádný zápis nejde mimo tento obal.
+změny. Test `write.test.ts` hlídá, že žádný zápis nejde mimo tento obal.
 */
 import { VIEWER_WRITE_TITLE, applyViewerRejection } from '../state/role'
 

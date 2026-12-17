@@ -168,6 +168,28 @@ test('create pošle POST s payloadem v čas×strike souřadnicích; erase pošle
   ).toBe(true)
 })
 
+test('odmítnutí v prohlížení (#1853): anotace se nezaloží jen lokálně a smazaná se vrátí', async () => {
+  const viewer = () =>
+    new Response(JSON.stringify({ detail: 'prohlížení', role: 'viewer', active_url: null }), {
+      status: 409,
+    })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: unknown, init?: RequestInit) =>
+      init?.method === 'POST' || init?.method === 'DELETE'
+        ? viewer()
+        : { ok: true, json: async () => ({ annotations: [SAVED] }) },
+    ),
+  )
+  const { result } = renderHook(() => useAnnotations('ES', '2026-07-16'))
+  await waitFor(() => expect(result.current.annotations).toHaveLength(1))
+  await act(() => result.current.create({ ...SAVED.payload, tool: 'arrow' }))
+  // Bez API by vznikla lokální anotace se záporným id; odmítnutý zápis nesmí tvářit uložený
+  expect(result.current.annotations).toEqual([SAVED])
+  await act(() => result.current.erase(7))
+  expect(result.current.annotations).toEqual([SAVED])
+})
+
 // ── Undo/redo (#590) ──────────────────────────────────────────────
 
 const drawn = (minute: number): AnnotationPayload => ({
