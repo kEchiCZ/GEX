@@ -52,6 +52,8 @@ import type { TradeDraft } from '../journal/trade'
 import { JournalPlanFields, JournalReviewFields } from './JournalDaily'
 import { JournalPlaybook } from './JournalPlaybook'
 import { JournalTradeFields } from './JournalTradeFields'
+import { WriteGuard } from './ViewerBanner'
+import { useCanWrite, writeFailureText } from '../state/role'
 
 const PROFILES: JournalProfile[] = ['smb', 'futures']
 
@@ -148,6 +150,7 @@ function EntryCard({
 }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(entry.text)
+  const write = useCanWrite()
   const [trade, setTrade] = useState<TradeDraft | null>(
     entry.trade ? tradeToDraft(entry.trade) : null,
   )
@@ -164,13 +167,13 @@ function EntryCard({
       onChanged()
     } else {
       // Tiché selhání by znamenalo ztracený zápis bez vysvětlení
-      setError('Uložení se nepovedlo — zkontroluj hodnoty a spojení.')
+      setError(writeFailureText('Uložení se nepovedlo — zkontroluj hodnoty a spojení.'))
     }
   }
   const remove = async () => {
     if (!window.confirm('Smazat záznam deníku?')) return
     if (await deleteJournalEntry(entry.id)) onChanged()
-    else setError('Smazání se nepovedlo.')
+    else setError(writeFailureText('Smazání se nepovedlo.'))
   }
 
   return (
@@ -185,10 +188,20 @@ function EntryCard({
           </span>
         ))}
         <span className="journal-actions">
-          <button className="chip" onClick={() => setEditing((value) => !value)}>
+          <button
+            className="chip"
+            onClick={() => setEditing((value) => !value)}
+            disabled={!editing && !write.canWrite}
+            title={editing ? undefined : write.title}
+          >
             {editing ? 'Zrušit' : 'Upravit'}
           </button>
-          <button className="chip" onClick={() => void remove()}>
+          <button
+            className="chip"
+            onClick={() => void remove()}
+            disabled={!write.canWrite}
+            title={write.title}
+          >
             Smazat
           </button>
         </span>
@@ -204,7 +217,12 @@ function EntryCard({
               playbook={playbook}
             />
           )}
-          <button className="chip" onClick={() => void save()} disabled={text.trim() === ''}>
+          <button
+            className="chip"
+            onClick={() => void save()}
+            disabled={text.trim() === '' || !write.canWrite}
+            title={write.title}
+          >
             Uložit
           </button>
         </>
@@ -394,7 +412,9 @@ export function JournalView() {
       setFormError('')
       reload()
     } else {
-      setFormError('Záznam se nepodařilo uložit — zkontroluj hodnoty a spojení se serverem.')
+      setFormError(
+        writeFailureText('Záznam se nepodařilo uložit — zkontroluj hodnoty a spojení se serverem.'),
+      )
     }
   }
 
@@ -469,141 +489,148 @@ export function JournalView() {
       <CoachPanel date={filterDate} symbol={filterSymbol} version={entries.length} />
       <section className="journal-form" aria-label="Nový záznam">
         <h3>Nový záznam · {symbol}</h3>
-        <div className="journal-form-row" role="group" aria-label="Profil deníku">
-          {PROFILES.map((value) => (
-            <button
-              key={value}
-              type="button"
-              className={profile === value ? 'chip active' : 'chip'}
-              onClick={() => setProfileOverride(value)}
-              aria-pressed={profile === value}
-              title={
-                value === 'futures'
-                  ? 'Futures: seance, R v bodech, kontrakt — bez polí pro výběr akcie'
-                  : 'SMB: obecný profil (katalyzátor, výběr instrumentu)'
-              }
-            >
-              {JOURNAL_PROFILE_LABELS[value]}
-            </button>
-          ))}
-        </div>
-        <div className="journal-form-row">
-          <select
-            value={formType}
-            onChange={(event) => setFormType(event.target.value as JournalType)}
-            aria-label="Typ záznamu"
-          >
-            <option value="pozorovani">Pozorování</option>
-            <option value="hypoteza">Hypotéza</option>
-            <option value="retro_dne">Retrospektiva dne</option>
-            <option value="obchod">Obchod</option>
-            <option value="promeskane">Promeškaný setup</option>
-          </select>
-          <input
-            type="datetime-local"
-            value={formTs}
-            onChange={(event) => setFormTs(event.target.value)}
-            aria-label="Okamžik záznamu"
-          />
-          <input
-            type="text"
-            value={formTags}
-            onChange={(event) => setFormTags(event.target.value)}
-            placeholder="tagy čárkou (flip, fade…)"
-            aria-label="Tagy"
-          />
-        </div>
-        <textarea
-          value={formText}
-          onChange={(event) => setFormText(event.target.value)}
-          placeholder="Co vidíš, co čekáš, co ses naučil…"
-          rows={3}
-          aria-label="Text záznamu"
-        />
-        {nearbySetup && (
-          <p className="journal-nearby muted">
-            Detektor tu nabídl <strong>{templateLabel(nearbySetup.template)}</strong> (
-            {nearbySetup.direction === 'long' ? 'long' : 'short'}, vstup {nearbySetup.entry}).
-            {formType === 'obchod' && (
+        {/* Celý formulář zapisuje: v prohlížení ho strážce vypne naráz (#1853) */}
+        <WriteGuard>
+          <div className="journal-form-row" role="group" aria-label="Profil deníku">
+            {PROFILES.map((value) => (
               <button
+                key={value}
                 type="button"
-                className="chip"
-                onClick={() =>
-                  setTrade((current) => ({
-                    ...current,
-                    direction: nearbySetup.direction,
-                    plannedEntry: String(nearbySetup.entry),
-                    plannedStop: String(nearbySetup.stop),
-                    plannedTarget: String(nearbySetup.target),
-                  }))
+                className={profile === value ? 'chip active' : 'chip'}
+                onClick={() => setProfileOverride(value)}
+                aria-pressed={profile === value}
+                title={
+                  value === 'futures'
+                    ? 'Futures: seance, R v bodech, kontrakt — bez polí pro výběr akcie'
+                    : 'SMB: obecný profil (katalyzátor, výběr instrumentu)'
                 }
               >
-                Převzít plán
+                {JOURNAL_PROFILE_LABELS[value]}
               </button>
-            )}
-          </p>
-        )}
-        {formType === 'retro_dne' && (
-          <>
-            <JournalPlanFields plan={plan} onChange={setPlanDraft} />
-            {review !== null && (
-              <JournalReviewFields
-                review={review}
-                onChange={setReviewDraft}
-                profile={profile}
-                dateIso={formDayIso}
-              />
-            )}
-          </>
-        )}
-        {formType === 'promeskane' && (
-          <div className="journal-form-row">
-            {/* Cena váhavosti je měřitelná — bez důvodu se nedá poučit (#715) */}
-            <select
-              value={missedReason}
-              onChange={(event) => setMissedReason(event.target.value)}
-              aria-label="Proč jsem setup nevzal"
-            >
-              <option value="">— proč jsem ho nevzal —</option>
-              {MISSED_REASONS.map((reason) => (
-                <option key={reason} value={reason}>
-                  {MISSED_REASON_LABELS[reason]}
-                </option>
-              ))}
-            </select>
+            ))}
           </div>
-        )}
-        {formType === 'obchod' && (
-          <JournalTradeFields
-            draft={trade}
-            onChange={setTrade}
-            mistakeTags={mistakeTags}
-            playbook={profilePlaybook}
+          <div className="journal-form-row">
+            <select
+              value={formType}
+              onChange={(event) => setFormType(event.target.value as JournalType)}
+              aria-label="Typ záznamu"
+            >
+              <option value="pozorovani">Pozorování</option>
+              <option value="hypoteza">Hypotéza</option>
+              <option value="retro_dne">Retrospektiva dne</option>
+              <option value="obchod">Obchod</option>
+              <option value="promeskane">Promeškaný setup</option>
+            </select>
+            <input
+              type="datetime-local"
+              value={formTs}
+              onChange={(event) => setFormTs(event.target.value)}
+              aria-label="Okamžik záznamu"
+            />
+            <input
+              type="text"
+              value={formTags}
+              onChange={(event) => setFormTags(event.target.value)}
+              placeholder="tagy čárkou (flip, fade…)"
+              aria-label="Tagy"
+            />
+          </div>
+          <textarea
+            value={formText}
+            onChange={(event) => setFormText(event.target.value)}
+            placeholder="Co vidíš, co čekáš, co ses naučil…"
+            rows={3}
+            aria-label="Text záznamu"
           />
-        )}
-        {formError !== '' && <p className="journal-error">{formError}</p>}
-        <div className="journal-form-row">
-          <button className="chip" onClick={() => void submit()} disabled={formText.trim() === ''}>
-            Přidat záznam
-          </button>
-          {/* Denní pár: ranní plán / večerní vyhodnocení (#673, struktura #712) */}
-          <button
-            className="chip"
-            onClick={() => void submitPlan()}
-            disabled={!planReady}
-            title="Uloží a ZAMKNE ranní plán — po zamčení se needituje"
-          >
-            ☀ Ranní plán
-          </button>
-          <button
-            className="chip"
-            onClick={() => void submitReview()}
-            disabled={!reviewReady}
-            title="Uloží Daily Report Card — známka za proces, ne za zisk"
-          >
-            ☾ Vyhodnocení dne
-          </button>
-        </div>
+          {nearbySetup && (
+            <p className="journal-nearby muted">
+              Detektor tu nabídl <strong>{templateLabel(nearbySetup.template)}</strong> (
+              {nearbySetup.direction === 'long' ? 'long' : 'short'}, vstup {nearbySetup.entry}).
+              {formType === 'obchod' && (
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    setTrade((current) => ({
+                      ...current,
+                      direction: nearbySetup.direction,
+                      plannedEntry: String(nearbySetup.entry),
+                      plannedStop: String(nearbySetup.stop),
+                      plannedTarget: String(nearbySetup.target),
+                    }))
+                  }
+                >
+                  Převzít plán
+                </button>
+              )}
+            </p>
+          )}
+          {formType === 'retro_dne' && (
+            <>
+              <JournalPlanFields plan={plan} onChange={setPlanDraft} />
+              {review !== null && (
+                <JournalReviewFields
+                  review={review}
+                  onChange={setReviewDraft}
+                  profile={profile}
+                  dateIso={formDayIso}
+                />
+              )}
+            </>
+          )}
+          {formType === 'promeskane' && (
+            <div className="journal-form-row">
+              {/* Cena váhavosti je měřitelná — bez důvodu se nedá poučit (#715) */}
+              <select
+                value={missedReason}
+                onChange={(event) => setMissedReason(event.target.value)}
+                aria-label="Proč jsem setup nevzal"
+              >
+                <option value="">— proč jsem ho nevzal —</option>
+                {MISSED_REASONS.map((reason) => (
+                  <option key={reason} value={reason}>
+                    {MISSED_REASON_LABELS[reason]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {formType === 'obchod' && (
+            <JournalTradeFields
+              draft={trade}
+              onChange={setTrade}
+              mistakeTags={mistakeTags}
+              playbook={profilePlaybook}
+            />
+          )}
+          {formError !== '' && <p className="journal-error">{formError}</p>}
+          <div className="journal-form-row">
+            <button
+              className="chip"
+              onClick={() => void submit()}
+              disabled={formText.trim() === ''}
+            >
+              Přidat záznam
+            </button>
+            {/* Denní pár: ranní plán / večerní vyhodnocení (#673, struktura #712) */}
+            <button
+              className="chip"
+              onClick={() => void submitPlan()}
+              disabled={!planReady}
+              title="Uloží a ZAMKNE ranní plán — po zamčení se needituje"
+            >
+              ☀ Ranní plán
+            </button>
+            <button
+              className="chip"
+              onClick={() => void submitReview()}
+              disabled={!reviewReady}
+              title="Uloží Daily Report Card — známka za proces, ne za zisk"
+            >
+              ☾ Vyhodnocení dne
+            </button>
+          </div>
+        </WriteGuard>
       </section>
 
       {showPlaybook && (

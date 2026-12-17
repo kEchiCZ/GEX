@@ -72,12 +72,16 @@ export function StatusBar() {
       ? `Lines ${Math.round(status.lines_utilization * 100)} %`
       : null
   const disk = `Disk ${formatBytes(status.disk_usage_bytes)} / ${formatBytes(status.disk_limit_bytes)}`
-  const connection = status.connection ?? status.engine
+  // Engine v roli prohlížení (#1847) nesbírá a spojení nemá: ne „Stale“ ani výpadek (#1853)
+  const viewer = status.engine === 'viewer'
+  const connection = viewer ? '—' : (status.connection ?? status.engine)
   const liveStamp = status.last_tick_ts
     ? `● Live ${status.last_tick_ts}`
     : status.engine === 'online'
       ? '● Live'
-      : 'Stale'
+      : viewer
+        ? 'Prohlížení'
+        : 'Stale'
 
   return (
     <footer className="status-bar" aria-label="Stav pipeline">

@@ -1,5 +1,6 @@
 /** REST klient /annotations (SPEC 7.4, API z issue #21). */
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 import type { AnnotationPayload, StoredAnnotation } from '../annotations/model'
 
 interface AnnotationRow {
@@ -23,7 +24,7 @@ export async function createAnnotation(
   date: string,
   payload: AnnotationPayload,
 ): Promise<StoredAnnotation> {
-  const response = await fetch(`${API_BASE}/annotations`, {
+  const response = await apiWrite(`${API_BASE}/annotations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ symbol, day: date, payload }),
@@ -40,7 +41,7 @@ export async function updateAnnotation(
   id: number,
   payload: AnnotationPayload,
 ): Promise<StoredAnnotation> {
-  const response = await fetch(`${API_BASE}/annotations/${id}`, {
+  const response = await apiWrite(`${API_BASE}/annotations/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ payload }),
@@ -53,7 +54,7 @@ export async function updateAnnotation(
 }
 
 export async function deleteAnnotation(id: number): Promise<void> {
-  const response = await fetch(`${API_BASE}/annotations/${id}`, { method: 'DELETE' })
+  const response = await apiWrite(`${API_BASE}/annotations/${id}`, { method: 'DELETE' })
   if (!response.ok && response.status !== 404) {
     throw new Error(`Smazání anotace selhalo: HTTP ${response.status}`)
   }

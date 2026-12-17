@@ -1,5 +1,6 @@
 /** SentimentLens (SPEC kap. 8): REST klient pro zprávy a index sentimentu. */
 import { API_BASE } from '../config'
+import { apiWrite, writeErrorText } from './write'
 
 export interface NewsRow {
   id: number
@@ -359,7 +360,7 @@ export async function fetchNewsSources(): Promise<NewsSourceRow[]> {
 /** Zapnutí/vypnutí zdroje v registru (#578); vrací úspěch (UI pak refetchuje). */
 export async function patchNewsSource(source: string, enabled: boolean): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/news/sources/${encodeURIComponent(source)}`, {
+    const response = await apiWrite(`${API_BASE}/news/sources/${encodeURIComponent(source)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled }),
@@ -718,7 +719,7 @@ export type NewsExplainResult =
 
 export async function explainNews(eventId: number): Promise<NewsExplainResult> {
   try {
-    const response = await fetch(`${API_BASE}/news/${eventId}/explain`, { method: 'POST' })
+    const response = await apiWrite(`${API_BASE}/news/${eventId}/explain`, { method: 'POST' })
     if (!response.ok) {
       // 503 = vypnuto / bez klíče / odmítnuto, 429 = denní strop — API nese důvod
       let detail = `HTTP ${response.status}`
@@ -731,8 +732,8 @@ export async function explainNews(eventId: number): Promise<NewsExplainResult> {
       return { ok: false, error: detail }
     }
     return { ok: true, explanation: (await response.json()) as NewsExplanation }
-  } catch {
-    return { ok: false, error: 'API nedostupné' }
+  } catch (error) {
+    return { ok: false, error: writeErrorText(error, 'API nedostupné') }
   }
 }
 
@@ -741,7 +742,7 @@ export async function submitReview(
   correction: { direction?: number; category?: string },
 ): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/review/${eventId}`, {
+    const response = await apiWrite(`${API_BASE}/review/${eventId}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(correction),

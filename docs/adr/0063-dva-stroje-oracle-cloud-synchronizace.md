@@ -22,7 +22,7 @@
 - **Implementace:** epika #1094, Fázovaný plán: F1 #1798 (image arm64), F2 #1799, F3 #1800,
   F4 #1801 (záloha a obnova), F5 #1802 (server), F6 #1803 (brána), F7a #1804, F7b #1805
   (zálohy za aktivním), F8 #1567, F9 #1806, F10 #1807, F11 #1808 (přepnutí), F12 #1809
-  (migrace), F15 #1847, F16 #1848, F17 #1849, F18 #1850, F19 #1851, F20 #1852, F21 #1853,
+  (migrace), F15 #1847, F16 #1848, F17 #1849, F18 #1850, F19 #1851, F20 #1852, F21a #1853, F21b #2027,
   F22 #1854, F23 #1855, F24 #1856, F25 #1857, F26 #1858. Tento ADR je F0 #1797.
 - **Podklad:** prověrka bezpečnosti #542 (ADMIN-MANUAL kap. 14), příprava serveru #1099
   (`compose.server.yml`), měření v #1094 (Kontext a tvrdá data k 19. 11.).
@@ -231,7 +231,7 @@ Noční restic snapshot dělá **jen aktivní stroj**, služba `ops` je stejná 
   server sbírá degradovaně (fallback tasty, ADMIN-MANUAL kap. 11); PC je beze změny.
 - **Přepínač „IBKR na serveru: zapnuto / vypnuto“** (nastavení stroje, bod 3): vypnuto =
   Gateway stojí a server jede jen přes tasty s limity fallbacku (denní objem, cache discovery,
-  zprávy IBKR) (#1850, #1853).
+  zprávy IBKR) (#1850, UI F21b #2027).
 - Market data lines: nové 0, limit 100 a `batch_size` beze změny (ADR-0001 bod 4).
 
 | Varianta | + | − |
@@ -286,7 +286,7 @@ beze změny. Veřejná IP s 80/443 a Let's Encrypt ani Cloudflare Access nevznik
   29. 11. dialog 2FA visel 12–14,5 min. Nedělní plný login spouští krok služby z časovače
   systemd každých 5 min, ne `TWS_COLD_RESTART`, protože časovač IBC žije v JVM a 6. 12.
   v zaseklé JVM neproběhl (#1985). Telegram „čeká na přihlášení“ odejde jednou a jen při
-  otevřeném trhu. Tlačítko „Přihlásit IBKR na serveru“ je F18b-2 #1992 a F21 #1853.
+  otevřeném trhu. Tlačítko „Přihlásit IBKR na serveru“ je F18b-2 #1992 a F21b #2027.
   ADMIN-MANUAL kap. 14 „Služba Gateway“.
   **Dodatek 14. 12. 2026 (F18b-2 #1992)** podle rozhodnutí vlastníka 14. 12. v #1094.
   (1 A) Zaseklou Gateway služba pozná úvodem připojení přes TWS API z hostitele, protože stav
@@ -406,7 +406,7 @@ bývá jen v nouzi, jen tehdy hrozí nečinnost. Hlídka nečinnosti (F9b #2011,
 | F17 #1849 | rozsah beze změny; hodnota hlavně pro restart a nasazení na témže stroji, migraci a návrat po nouzi |
 | F19 #1851 | hlavní směr server → PC; PC → server jen jako krok #1808 a #1809, bez samostatné akce |
 | F20 #1852 | PC v prohlížení: „Stáhnout data ze serveru“ a „Aktualizovat PC na verzi serveru“; nouze: „Převzít sběr na PC“ s potvrzením, v nouzi „Vrátit sběr na server“; bez „Nahrát data na server“ a pravidelného „Přepnout sběr“; upozornění nečinnosti jen při serveru v prohlížení |
-| F21 #1853 | rozsah beze změny; banner a připomínka při startu PC jsou po migraci běžný stav PC |
+| F21 #1853 | rozsah beze změny; banner a připomínka při startu PC jsou po migraci běžný stav PC. Od 17. 12. rozdělená (Rozhodnuto 17. 12. v #1094): F21a #1853 role v klientu, strážce zápisu a banner; F21b #2027 přepínač IBKR a přihlášení; připomínka při startu PC ve F20 #1852 |
 | F24 #1856 | na kritické cestě k migraci, P1 (vlastník 2. 12.; dosud „po zaplacení“, P2) |
 
 **Role serveru do migrace** (F15 #1847 začne roli číst; bootstrap #1802 dal serveru

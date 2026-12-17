@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { fetchPlaybook } from '../api/journal'
 import type { PlaybookItem } from '../api/journal'
 import { maxContracts, placePaperOrder, rewardRisk, riskUsd } from '../api/paper'
+import { useCanWrite } from '../state/role'
 import type { PaperAccount, PaperOrderType, PaperSide } from '../api/paper'
 import { pointValue } from '../instrument/tick'
 import { loadJournalContext } from '../journal/context'
@@ -38,6 +39,7 @@ export function PaperTicketDialog({
   const [note, setNote] = useState('')
   const [playbook, setPlaybook] = useState<PlaybookItem[]>([])
   const [busy, setBusy] = useState(false)
+  const write = useCanWrite()
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -215,7 +217,8 @@ export function PaperTicketDialog({
         <button
           type="button"
           className="chip active"
-          disabled={!valid || busy}
+          disabled={!valid || busy || !write.canWrite}
+          title={write.title}
           data-testid="paper-submit"
           onClick={() => {
             if (entryValue === null || stopValue === null) return

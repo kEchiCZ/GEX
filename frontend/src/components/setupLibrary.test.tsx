@@ -8,6 +8,7 @@ import { AppStateProvider } from '../state/AppState'
 import { FakeWebSocket } from '../test/fakeWs'
 import { RiskSettings } from './RiskSettings'
 import { SetupsView } from './SetupsView'
+import { expectWriteGuarded } from '../test/viewer'
 
 const NQ_T7: LibraryCell = {
   cell: 'NQ:trend_continuation',
@@ -603,4 +604,14 @@ test('Settings → Risk: bez důvodu nic, rozpočet zkoušky, bez checkboxu brá
   expect(body.params).not.toHaveProperty('shadow_cells')
   expect(body.params).not.toHaveProperty('trial_cells')
   expect(body.params.disabled_templates).toEqual(['divergence_spring'])
+})
+
+test('prohlížení (#1853): změna stádia buňky se v prohlížení neuloží', async () => {
+  mockApi()
+  renderLibrary()
+  fireEvent.click(await screen.findByRole('button', { name: /Stádium T7 Pokračování trendu · NQ/ }))
+  const dialog = screen.getByRole('dialog', { name: 'T7 Pokračování trendu · NQ' })
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Stín/ }))
+  fireEvent.click(within(dialog).getByRole('button', { name: 'drawdown' }))
+  expectWriteGuarded(() => [within(dialog).getByRole('button', { name: 'Uložit → verze 2' })])
 })

@@ -5,6 +5,7 @@ import { SettingsView } from './SettingsView'
 import type { BackupProgress } from '../api/backup'
 import { AppStateProvider } from '../state/AppState'
 import { resetBackupRun } from '../state/backupRun'
+import { expectWriteGuarded, isWriteDisabled, setMachineRole } from '../test/viewer'
 
 const puts: { key: string; value: unknown }[] = []
 // Serverové hodnoty per test — výchozí stav simuluje načtené settings
@@ -311,4 +312,28 @@ test('Uložit je nedostupné, dokud není co uložit', async () => {
 
   fireEvent.change(screen.getByLabelText('Port'), { target: { value: '7497' } })
   expect(save.disabled).toBe(false)
+})
+
+test('prohlížení (#1853): nastavení v PG a přepojení vypnuté; adresa IBKR, záloha a volby prohlížeče ne', async () => {
+  renderSettings()
+  await screen.findByLabelText('Port')
+  expectWriteGuarded(() => [
+    screen.getByTestId('reconnect-ibkr'),
+    screen.getByLabelText('Retence (dny)'),
+    screen.getByLabelText('Hlásit chyby subskripce market dat'),
+    screen.getByLabelText('Téma'),
+    screen.getByLabelText('Jazyk'),
+  ])
+  setMachineRole('viewer')
+  // Nastavení stroje (MACHINE_KEYS) API v prohlížení pouští; token a Trading jsou jen v prohlížeči
+  for (const label of [
+    'Host',
+    'Port',
+    'Client ID',
+    'API token',
+    'Traders mode — trading vrstvy v grafu',
+    'Velikost účtu v USD',
+  ]) {
+    expect(isWriteDisabled(screen.getByLabelText(label)), label).toBe(false)
+  }
 })

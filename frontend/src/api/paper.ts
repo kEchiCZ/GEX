@@ -3,6 +3,7 @@
 Risk vrstva blokuje na serveru (409 s důvodem); klient si jen předpočítá,
 kolik kontraktů rozpočet dovolí, aby ticket nabídl správné číslo rovnou. */
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 
 export type PaperSide = 'long' | 'short'
 export type PaperOrderType = 'market' | 'limit' | 'stop'
@@ -119,7 +120,7 @@ async function errorText(response: Response): Promise<{ block: PaperBlock | null
 
 export async function placePaperOrder(draft: PaperOrderDraft): Promise<PlaceResult> {
   try {
-    const response = await fetch(`${API_BASE}/paper/orders`, {
+    const response = await apiWrite(`${API_BASE}/paper/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(draft),
@@ -141,7 +142,7 @@ export async function modifyPaperOrder(
     if (patch.stop_price !== undefined) body.stop_price = patch.stop_price
     if (patch.target_price === null) body.clear_target = true
     else if (patch.target_price !== undefined) body.target_price = patch.target_price
-    const response = await fetch(`${API_BASE}/paper/orders/${id}`, {
+    const response = await apiWrite(`${API_BASE}/paper/orders/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -156,7 +157,7 @@ export async function modifyPaperOrder(
 /** Zruší čekající order / zavře pozici (engine provede na dalším baru). */
 export async function closePaperOrder(id: number): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/paper/orders/${id}`, { method: 'DELETE' })
+    const response = await apiWrite(`${API_BASE}/paper/orders/${id}`, { method: 'DELETE' })
     return response.ok
   } catch {
     return false
@@ -165,7 +166,7 @@ export async function closePaperOrder(id: number): Promise<boolean> {
 
 export async function killPaper(reason: string): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/paper/kill`, {
+    const response = await apiWrite(`${API_BASE}/paper/kill`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
@@ -178,7 +179,7 @@ export async function killPaper(reason: string): Promise<boolean> {
 
 export async function resumePaper(): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/paper/resume`, { method: 'POST' })
+    const response = await apiWrite(`${API_BASE}/paper/resume`, { method: 'POST' })
     return response.ok
   } catch {
     return false

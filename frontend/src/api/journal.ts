@@ -1,5 +1,6 @@
 /** Deník tradera (#673 fáze A, #709 rev. 2): REST klient /journal. */
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 
 export type JournalType = 'pozorovani' | 'hypoteza' | 'retro_dne' | 'obchod' | 'promeskane'
 
@@ -216,7 +217,7 @@ export async function createPlaybookItem(item: {
   management?: string
 }): Promise<PlaybookItem | null> {
   try {
-    const response = await fetch(`${API_BASE}/playbook`, {
+    const response = await apiWrite(`${API_BASE}/playbook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(item),
@@ -232,7 +233,7 @@ export async function updatePlaybookItem(
   patch: Partial<Omit<PlaybookItem, 'id' | 'key' | 'created_ts' | 'updated_ts'>>,
 ): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/playbook/${id}`, {
+    const response = await apiWrite(`${API_BASE}/playbook/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -268,7 +269,7 @@ export async function createJournalEntry(entry: {
   missed_reason?: string | null
 }): Promise<JournalEntry | null> {
   try {
-    const response = await fetch(`${API_BASE}/journal`, {
+    const response = await apiWrite(`${API_BASE}/journal`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(entry),
@@ -290,7 +291,7 @@ export async function updateJournalEntry(
   },
 ): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/journal/${id}`, {
+    const response = await apiWrite(`${API_BASE}/journal/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -303,7 +304,7 @@ export async function updateJournalEntry(
 
 export async function deleteJournalEntry(id: number): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE}/journal/${id}`, { method: 'DELETE' })
+    const response = await apiWrite(`${API_BASE}/journal/${id}`, { method: 'DELETE' })
     return response.ok
   } catch {
     return false

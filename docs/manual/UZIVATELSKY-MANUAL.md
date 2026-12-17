@@ -94,6 +94,34 @@ Aplikaci můžeš nechat běžet trvale — engine sbírá data, jen když běž
 2. Spusť **GEXLens** (pokud neběží)
 3. Do minuty se ve stavové liště objeví `IBKR: connected` a začnou přibývat data
 
+### Režim prohlížení (druhý stroj, #1853)
+
+GEXLens může běžet na dvou strojích (PC a server). Sbírá a zapisuje vždy jen **aktivní** stroj,
+druhý je v roli **prohlížení**: ukazuje data z poslední synchronizace a nic do nich nepíše
+(ADR-0063). Do migrace jsou aktivní oba stroje, takže prohlížení zatím neuvidíš; po migraci je
+v prohlížení PC.
+
+- **Banner** nad hlavičkou: „Prohlížíš data do 17. 12. 9:54. Zápis je vypnutý — aktivní je druhý
+  stroj → adresa“. Čas je poslední minuta, kterou engine tohoto stroje zapsal (u více symbolů ta nejstarší, ať
+  čas nepřestřelí); odkaz otevře
+  aktivní stroj v nové záložce (adresa z nastavení stroje `peer_url`, bez ní jen text).
+- **Vypnuté prvky** s tooltipem „Tento stroj jen prohlíží — zapisuj na aktivním stroji“:
+  - Graf: nástroje kreslení (Šipka, Linie, Freehand, Guma), ↶ ↷, ✎ Scénář, ⚡ Order;
+  - paper chip (✎, Zavřít, KILL, Odblokovat) a odeslání paper orderu;
+  - Deník: nový záznam, Upravit, Smazat a PlayBook (Vyřadit, + Setup);
+  - Setupy: 👍 👎 a poznámka, uložení stádia v Knihovně;
+  - watchlist (přidat, ×), „Přidat“ pinovaný ticker v Briefingu;
+  - News: Vysvětlit, oprava klasifikace ⚠, přepínače a seznamy zdrojů;
+  - Settings: přepojení IBKR a tastytrade, Engine, Alerty, Risk, Plán opce QQQ, Notifikace,
+    Scénáře, Vzhled a Seance.
+- **Zůstává:** čtení všeho (graf, replay, playback, Dashboard, Řetěz, Stats, reporty), přepnutí
+  symbolu (vyhledaný symbol se jen ukáže z dat, ad-hoc sběr se nežádá), téma v sidebaru, Settings
+  → IBKR (adresa patří stroji), Záloha a Trading (jen v prohlížeči).
+- Když se role změní za běhu, přijde do minuty a prvky se vypnou samy. Zápis odeslaný ještě před
+  tím server odmítne: aplikace hned přejde do prohlížení (banner, vypnuté prvky) a tam, kde ukazuje
+  výsledek uložení, je místo chyby stejná hláška. Kreslení do grafu i Ctrl+Z jsou v prohlížení
+  vypnuté.
+
 ---
 
 ## 4. Hlavní obrazovka — Graf
@@ -2005,7 +2033,7 @@ velikost proher. Tooltip dlaždice i karty nese celý dosazený výpočet.
 | `Lines NN %` | Vytížení market data lines účtu | < 100 % |
 | `Disk X / Y` | Obsazení disku daty / limit | X < Y |
 | `IBKR: connected :7496` | Stav spojení + port | connected |
-| `● Live HH:MM` / `Stale` | Čas posledních dat | ● Live, čas se hýbe |
+| `● Live HH:MM` / `Stale` / `Prohlížení` | Čas posledních dat; `Prohlížení` = stroj v roli prohlížení nesbírá (kap. 3, `IBKR: —`) | ● Live, čas se hýbe |
 
 ---
 

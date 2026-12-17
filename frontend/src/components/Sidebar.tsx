@@ -6,6 +6,8 @@ přepne aktivní ticker celé aplikace (graf, expirace, dashboard).
 import { useCallback, useEffect, useState } from 'react'
 import { Legend } from './Legend'
 import { API_BASE, APP_ENV, APP_VERSION } from '../config'
+import { apiWrite, writeErrorText } from '../api/write'
+import { useCanWrite } from '../state/role'
 import { frontContractCode } from '../instrument/expiry'
 import { parseTicker } from '../instrument/ticker'
 import { useAdhocPing } from '../hooks/useAdhocPing'
@@ -66,6 +68,7 @@ export function Sidebar() {
     watchlistLoaded ? watchlist.some((item) => item.symbol === activeSymbol) : null,
   )
   const [newSymbol, setNewSymbol] = useState('')
+  const write = useCanWrite()
   const [watchlistError, setWatchlistError] = useState<string | null>(null)
 
   /** Načte watchlist ze serveru; null = API nedostupné/chyba (#407). */
@@ -118,7 +121,7 @@ export function Sidebar() {
       return
     }
     try {
-      const response = await fetch(`${API_BASE}/watchlist`, {
+      const response = await apiWrite(`${API_BASE}/watchlist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ symbol }),
@@ -140,22 +143,22 @@ export function Sidebar() {
       setWatchlist((previous) => [...previous, item])
       setNewSymbol('')
       setWatchlistError(null)
-    } catch {
-      setWatchlistError('API nedostupné — přidání se neprovedlo')
+    } catch (error) {
+      setWatchlistError(writeErrorText(error, 'API nedostupné — přidání se neprovedlo'))
     }
   }
 
   const removeSymbol = async (item: WatchlistItem) => {
     try {
-      const response = await fetch(`${API_BASE}/watchlist/${item.id}`, { method: 'DELETE' })
+      const response = await apiWrite(`${API_BASE}/watchlist/${item.id}`, { method: 'DELETE' })
       if (response.ok || response.status === 404) {
         setWatchlist((previous) => previous.filter((entry) => entry.id !== item.id))
         setWatchlistError(null)
       } else {
         setWatchlistError(`Odebrání ${item.symbol} selhalo (HTTP ${response.status})`)
       }
-    } catch {
-      setWatchlistError('API nedostupné — smazání se neprovedlo')
+    } catch (error) {
+      setWatchlistError(writeErrorText(error, 'API nedostupné — smazání se neprovedlo'))
     }
   }
 
@@ -240,7 +243,8 @@ export function Sidebar() {
                     <button
                       className="watchlist-remove"
                       aria-label={`Odebrat ${entry.symbol}`}
-                      title="Odebrat z watchlistu"
+                      title={write.title ?? 'Odebrat z watchlistu'}
+                      disabled={!write.canWrite}
                       onClick={() => void removeSymbol(entry)}
                     >
                       ×
@@ -262,8 +266,16 @@ export function Sidebar() {
                 placeholder="Přidat ticker"
                 aria-label="Nový symbol"
                 maxLength={12}
+                disabled={!write.canWrite}
+                title={write.title}
               />
-              <button type="submit" className="chip" aria-label="Přidat do watchlistu">
+              <button
+                type="submit"
+                className="chip"
+                aria-label="Přidat do watchlistu"
+                disabled={!write.canWrite}
+                title={write.title}
+              >
                 +
               </button>
             </form>

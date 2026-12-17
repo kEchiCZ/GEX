@@ -5,6 +5,7 @@ import { LiveSocket } from '../api/ws'
 import { AppStateProvider } from '../state/AppState'
 import { FakeWebSocket } from '../test/fakeWs'
 import { Sidebar } from './Sidebar'
+import { expectWriteGuarded, isWriteDisabled, setMachineRole } from '../test/viewer'
 
 function renderSidebar() {
   const socket = new LiveSocket('ws://test/ws/live', {
@@ -69,7 +70,8 @@ test('watchlist se po výpadku API načte znovu (retry), ne až po reloadu (#407
 test('409 při přidání = symbol na serveru existuje → seznam se srovná se serverem (#407)', async () => {
   mockFetch(async (call) => {
     // 1. GET jen ES; 2. volání je POST 409; 3. GET už vrací i NQ
-    if (call === 2) return { ok: false, status: 409, json: async () => ({ detail: 'duplicitní' }) }
+    // Skutečná odpověď: obal zápisu (#1853) čte tělo 409 přes `clone()`
+    if (call === 2) return new Response(JSON.stringify({ detail: 'duplicitní' }), { status: 409 })
     return {
       ok: true,
       json: async () => ({
@@ -184,4 +186,20 @@ test('aktivní ad-hoc symbol není ve watchlistu, ale zvýrazněný v Nedávnýc
   fireEvent.click(screen.getByText('NQ'))
   expect(screen.getByTestId('recent-CL').className).not.toContain('active')
   expect(screen.getByRole('button', { name: 'Vyřadit CL z nedávných' })).toBeDefined()
+})
+
+test('prohlížení (#1853): přidání do watchlistu a odebrání vypnuté, přepnutí symbolu ne', async () => {
+  mockFetch(async () => ({
+    ok: true,
+    json: async () => ({ watchlist: [{ id: 2, symbol: 'ES' }] }),
+  }))
+  renderSidebar()
+  expect(await screen.findByLabelText('Odebrat ES')).toBeDefined()
+  expectWriteGuarded(() => [
+    screen.getByLabelText('Nový symbol'),
+    screen.getByLabelText('Přidat do watchlistu'),
+    screen.getByLabelText('Odebrat ES'),
+  ])
+  setMachineRole('viewer')
+  expect(isWriteDisabled(screen.getByLabelText('Přepnout na ES'))).toBe(false)
 })

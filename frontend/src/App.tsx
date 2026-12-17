@@ -30,6 +30,8 @@ import { dayLabel } from './replay/daily'
 import { useAnnotations } from './annotations/useAnnotations'
 import { NewsView } from './components/NewsView'
 import { ReconstructedBanner } from './components/ReconstructedBanner'
+import { ViewerBanner } from './components/ViewerBanner'
+import { useCanWrite } from './state/role'
 import { useNews } from './hooks/useNews'
 import { TimeframeRow, TogglesRow } from './components/ControlRows'
 import { Dashboard } from './components/Dashboard'
@@ -697,6 +699,10 @@ function MainContent() {
   const [paperTicket, setPaperTicket] = useState(false)
   const { account: paperAccount, refresh: refreshPaper } = usePaperAccount()
   const { priceInfo: paperSpot } = useAppState()
+  // Strážce zápisu (#1853): kreslení, scénář a paper order v prohlížení vypnuté; zvolený
+  // nástroj kreslení v prohlížení neplatí (graf dostane kurzor)
+  const write = useCanWrite()
+  const activeTool = write.canWrite ? annotationTool : null
   const [scenarioError, setScenarioError] = useState<string | null>(null)
   const [scenarioToast, setScenarioToast] = useState<string | null>(null)
   // Otevřené scénáře dne (auto i ruční) — kreslí se živě do heatmapy; obnova
@@ -738,6 +744,8 @@ function MainContent() {
   // tab: jednou per id, až když je scénář vykreslený (ghost) a data živá
   const uploadedImagesRef = useRef<Set<number>>(new Set())
   useEffect(() => {
+    // Stroj v prohlížení nezapisuje (#1853): snímek dodá tab na aktivním stroji
+    if (!write.canWrite) return
     if (isHistoricalExpiry || day.source !== 'replay' || scenarioGhosts.length === 0) return
     const pending = openScenarios.find(
       (row) => row.source === 'auto' && !row.has_image && !uploadedImagesRef.current.has(row.id),
@@ -763,10 +771,13 @@ function MainContent() {
       })()
     }, 1500) // po vykreslení ghostu (rAF) — snímek má cestu v sobě
     return () => window.clearTimeout(timer)
-  }, [openScenarios, scenarioGhosts, isHistoricalExpiry, day.source, symbol])
+  }, [openScenarios, scenarioGhosts, isHistoricalExpiry, day.source, symbol, write.canWrite])
   // Ctrl+Z / Ctrl+Shift+Z nad kreslením (#590) — tlačítka ↶ ↷ dělají totéž
   const { undo: undoAnnotation, redo: redoAnnotation } = annotationsState
+  const canWrite = write.canWrite
   useEffect(() => {
+    // V prohlížení undo/redo nezapisuje (#1853): klávesa zůstane prohlížeči
+    if (!canWrite) return
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return
       const tag = (event.target as HTMLElement | null)?.tagName
@@ -778,7 +789,7 @@ function MainContent() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undoAnnotation, redoAnnotation])
+  }, [undoAnnotation, redoAnnotation, canWrite])
 
   // Přetáčení = synchronní krájení všech panelů v paměti
   const grid = useMemo(
@@ -1860,7 +1871,9 @@ function MainContent() {
         {ANNOTATION_TOOLS.map(({ tool, label }) => (
           <button
             key={label}
-            className={annotationTool === tool && !rangeTool ? 'chip active' : 'chip'}
+            className={activeTool === tool && !rangeTool ? 'chip active' : 'chip'}
+            disabled={tool !== null && !write.canWrite}
+            title={tool !== null ? write.title : undefined}
             onClick={() => {
               setAnnotationTool(tool)
               setRangeTool(false) // nástroje se vylučují — oba chytají tažení
@@ -1877,9 +1890,13 @@ function MainContent() {
             isHistoricalExpiry ||
             day.source !== 'replay' ||
             annotationsState.annotations.length === 0 ||
-            spot === null
+            spot === null ||
+            !write.canWrite
           }
-          title="Uloží poslední nakreslenou anotaci jako scénář dne: snímek grafu, cíle v pořadí (z geometrie, jde upravit) a termín (dnes nebo později). Po termínu engine vyhodnotí zásah cílů a odchylku od cesty; výsledek v Briefingu a Stats. Jen na živém dni."
+          title={
+            write.title ??
+            'Uloží poslední nakreslenou anotaci jako scénář dne: snímek grafu, cíle v pořadí (z geometrie, jde upravit) a termín (dnes nebo později). Po termínu engine vyhodnotí zásah cílů a odchylku od cesty; výsledek v Briefingu a Stats. Jen na živém dni.'
+          }
           onClick={() => {
             const last = annotationsState.annotations[annotationsState.annotations.length - 1]
             if (!last || spot === null) return
@@ -1920,8 +1937,11 @@ function MainContent() {
         <button
           className={paperTicket ? 'chip active' : 'chip'}
           data-testid="paper-ticket-button"
-          title="Paper order: vstup, stop, cíl, kontrakty ze sizingu — fily simuluje engine proti živé ceně, risk vrstva blokuje"
-          disabled={paperAccount === null}
+          title={
+            write.title ??
+            'Paper order: vstup, stop, cíl, kontrakty ze sizingu — fily simuluje engine proti živé ceně, risk vrstva blokuje'
+          }
+          disabled={paperAccount === null || !write.canWrite}
           onClick={() => setPaperTicket((value) => !value)}
         >
           ⚡ Order
@@ -1987,18 +2007,18 @@ function MainContent() {
         <button
           className="chip"
           onClick={() => void annotationsState.undo()}
-          disabled={!annotationsState.canUndo}
+          disabled={!annotationsState.canUndo || !write.canWrite}
           aria-label="Zpět"
-          title="Zpět (Ctrl+Z)"
+          title={write.title ?? 'Zpět (Ctrl+Z)'}
         >
           ↶
         </button>
         <button
           className="chip"
           onClick={() => void annotationsState.redo()}
-          disabled={!annotationsState.canRedo}
+          disabled={!annotationsState.canRedo || !write.canWrite}
           aria-label="Vpřed"
-          title="Vpřed (Ctrl+Shift+Z)"
+          title={write.title ?? 'Vpřed (Ctrl+Shift+Z)'}
         >
           ↷
         </button>
@@ -2156,11 +2176,20 @@ function MainContent() {
               ghostAnnotations={scenarioGhosts}
               bucketMinutes={bucketMinutes}
               minutesIso={day.minutesIso}
-              annotationTool={annotationTool}
+              annotationTool={activeTool}
               annotationColor={annotationColor}
-              onAnnotationCreate={(payload) => void annotationsState.create(payload)}
-              onAnnotationErase={(id) => void annotationsState.erase(id)}
-              onAnnotationMove={(id, payload) => void annotationsState.move(id, payload)}
+              // Prohlížení (#1853): bez handlerů Heatmap anotace nekreslí, nemaže ani nepřesouvá
+              onAnnotationCreate={
+                write.canWrite ? (payload) => void annotationsState.create(payload) : undefined
+              }
+              onAnnotationErase={
+                write.canWrite ? (id) => void annotationsState.erase(id) : undefined
+              }
+              onAnnotationMove={
+                write.canWrite
+                  ? (id, payload) => void annotationsState.move(id, payload)
+                  : undefined
+              }
               onSnapshotReady={onSnapshotReady}
               view={chartView}
               onViewChange={setChartView}
@@ -2485,6 +2514,7 @@ function Shell() {
     <div className="app" data-theme={theme}>
       <Sidebar />
       <div className="main-column">
+        <ViewerBanner />
         <InstrumentHeader
           lastPrice={priceInfo.last ?? undefined}
           changePct={priceInfo.changePct ?? undefined}

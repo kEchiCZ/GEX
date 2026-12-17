@@ -15,6 +15,7 @@ stažení prohlížečem. To hlavičku s tokenem poslat neumí a token do URL ne
 hlásí zpět.
 */
 import { API_BASE } from '../config'
+import { apiWrite } from './write'
 import { tokenHeaders } from './apiToken'
 
 export type BackupResult = 'saved' | 'downloaded'
@@ -232,7 +233,7 @@ export async function downloadFullBackup(
 ): Promise<BackupResult> {
   // Lístek napřed: chybný token se ohlásí dřív, než dialog založí soubor,
   // a jméno balíčku (čas a revize image) dá server
-  const issued = await fetch(`${API_BASE}/backup/full/ticket`, {
+  const issued = await apiWrite(`${API_BASE}/backup/full/ticket`, {
     method: 'POST',
     headers: tokenHeaders(),
   })
