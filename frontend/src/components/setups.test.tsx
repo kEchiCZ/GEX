@@ -7,6 +7,7 @@ import type { SetupRow, SummaryGroup } from '../api/setups'
 import { sessionDateIso } from '../instrument/tz'
 import { LiveSocket } from '../api/ws'
 import { FakeWebSocket } from '../test/fakeWs'
+import { expectWriteGuarded, isWriteDisabled } from '../test/viewer'
 
 const SETUP_ROW = {
   id: 7,
@@ -697,4 +698,51 @@ test('konec zkoušky ve zvonečku prokliká do Setupy → Knihovna (#1323)', asy
   fireEvent.click(screen.getByRole('button', { name: 'Otevřít Knihovnu setupů' }))
   expect(await screen.findByRole('heading', { name: 'Knihovna setupů' })).toBeDefined()
   expect(screen.getByRole('tab', { name: 'Knihovna' }).getAttribute('aria-selected')).toBe('true')
+})
+
+test('prohlížení (#1853): role z WS status, banner s odkazem, kreslení a hodnocení setupu vypnuté', async () => {
+  const api = mockApi([SETUP_ROW], summary({ all: CLOSED_ONE, unruled: CLOSED_ONE }))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: unknown, init?: RequestInit) =>
+      String(url).endsWith('/instance')
+        ? { ok: true, json: async () => ({ role: 'viewer', peer_url: 'https://aktivni.example' }) }
+        : api(url, init),
+    ),
+  )
+  renderApp()
+  expect(screen.queryByTestId('viewer-banner')).toBeNull()
+  // Graf: nástroje kreslení zapisují anotace, kurzor ne
+  expectWriteGuarded(() => ['Šipka', 'Linie', 'Freehand', 'Guma'].map((n) => screen.getByText(n)))
+
+  const ws = FakeWebSocket.latest()
+  act(() => ws.open())
+  act(() =>
+    ws.push('status', {
+      engine: 'viewer',
+      role: 'viewer',
+      epoch: 1,
+      last_written_minute: { ES: '2026-12-17T08:54:00Z', NQ: '2026-12-17T08:53:00Z' },
+    }),
+  )
+  const banner = await screen.findByTestId('viewer-banner')
+  expect(banner.textContent).toContain('Prohlížíš data do 17. 12.')
+  expect(banner.textContent).toContain('Zápis je vypnutý')
+  const link = await screen.findByRole('link', { name: 'aktivni.example' })
+  expect(link.getAttribute('href')).toBe('https://aktivni.example/')
+  expect(isWriteDisabled(screen.getByText('Linie'))).toBe(true)
+  expect(isWriteDisabled(screen.getByText('Kurzor'))).toBe(false)
+
+  // Zpět na aktivní: banner zmizí, kreslení jde
+  act(() => ws.push('status', { engine: 'online', role: 'active', epoch: 2 }))
+  await waitFor(() => expect(screen.queryByTestId('viewer-banner')).toBeNull())
+  expect(isWriteDisabled(screen.getByText('Linie'))).toBe(false)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Setupy' }))
+  expect(await screen.findByRole('button', { name: 'Setup 7 vyšel' })).toBeDefined()
+  expectWriteGuarded(() => [
+    screen.getByRole('button', { name: 'Setup 7 vyšel' }),
+    screen.getByRole('button', { name: 'Setup 7 nevyšel' }),
+    screen.getByLabelText('Poznámka k setupu 7'),
+  ])
 })

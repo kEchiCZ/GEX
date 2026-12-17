@@ -221,7 +221,15 @@ děje a co to znamená pro obchodování (článek 15. 9. 2026, ADR-0039). */
 /** Roll týden (#1217, varianta C): denní 0DTE do pátku běží na dobíhajícím
 kontraktu, který v řetězu nového frontu není — aplikace u něj ukáže jen
 heatmapu. Pinovaný ticker (`ESU6`, #1191) dá celý řetěz, zdi i cenu v jeho rámci. */
-function PinnedContractHint({ root, code, next }: { root: string; code: string; next: string }) {
+export function PinnedContractHint({
+  root,
+  code,
+  next,
+}: {
+  root: string
+  code: string
+  next: string
+}) {
   const ticker = `${root}${code}`
   const [state, setState] = useState<'idle' | 'busy' | 'added' | 'exists' | 'error'>('idle')
   const write = useCanWrite()

@@ -1,7 +1,8 @@
 /** Briefing (#674): smoke render + předvyplnění ranního plánu do deníku. */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { BriefingView } from './BriefingView'
+import { BriefingView, PinnedContractHint } from './BriefingView'
+import { expectWriteGuarded } from '../test/viewer'
 import { IVR_PRIMARY_HIDDEN_BY } from '../api/briefing'
 
 const useAppStateMock = vi.fn()
@@ -600,4 +601,9 @@ test('NQ: plán vyhodnoceného scénáře je řádek, rozbalí se na celou kartu
   fireEvent.click(screen.getByTestId('option-plan-toggle-8'))
   expect(screen.getByTestId('option-plan-8').textContent).toContain('Bez opce: řetěz chybí')
   expect(screen.queryByTestId('option-plan-line-8')).toBeNull()
+})
+
+test('prohlížení (#1853): přidání pinovaného tickeru do watchlistu vypnuté', () => {
+  render(<PinnedContractHint root="ES" code="Z6" next="H7" />)
+  expectWriteGuarded(() => [screen.getByRole('button', { name: 'Přidat ESZ6' })])
 })
