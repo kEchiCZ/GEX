@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" role="img">
+<title>Výsledek po letech</title>
+<desc>Sloupcový graf ročního výsledku pravidla pro MES a MNQ v procentech hodnoty kontraktu.</desc>
+<style>:root{--surface:#ffffff;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--s1:#257de0;--s2:#f47230;--muted:#a3a3a3}@media (prefers-color-scheme: dark){:root{--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--s1:#338ced;--s2:#e76624;--muted:#6e6e6e}}text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:12px;fill:var(--ink2)}.title{font-size:16px;font-weight:600;fill:var(--ink)}.sub{font-size:13px}.val{fill:var(--ink);font-weight:600}.num{font-variant-numeric:tabular-nums}.bg{fill:var(--surface)}.grid{stroke:var(--grid);stroke-width:1}.axis{stroke:var(--axis);stroke-width:1}.ref{stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:6 4}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.s1{stroke:var(--s1)}.s2{stroke:var(--s2)}.sm{stroke:var(--muted)}.f1{fill:var(--s1)}.f2{fill:var(--s2)}.fm{fill:var(--muted)}.ring{stroke:var(--surface);stroke-width:2}</style>
+<rect class="bg" width="960" height="430"/>
+<text x="24" y="30" class="title">Výsledek po letech</text>
+<text x="24" y="50" class="sub">čistý zisk 1 mikra za kalendářní rok v % hodnoty kontraktu (rok 2000 od 18. 9., rok 2026 do 25. 11.)</text>
+<rect x="24" y="67" width="12" height="10" class="f1"/>
+<text x="42" y="76">MES</text>
+<rect x="71" y="67" width="12" height="10" class="f2"/>
+<text x="89" y="76">MNQ</text>
+<line x1="64" x2="936" y1="386.0" y2="386.0" class="grid"/>
+<text x="56" y="390.0" text-anchor="end" class="num">−40 %</text>
+<line x1="64" x2="936" y1="328.0" y2="328.0" class="grid"/>
+<text x="56" y="332.0" text-anchor="end" class="num">−20 %</text>
+<line x1="64" x2="936" y1="270.0" y2="270.0" class="axis"/>
+<text x="56" y="274.0" text-anchor="end" class="num">0 %</text>
+<line x1="64" x2="936" y1="212.0" y2="212.0" class="grid"/>
+<text x="56" y="216.0" text-anchor="end" class="num">20 %</text>
+<line x1="64" x2="936" y1="154.0" y2="154.0" class="grid"/>
+<text x="56" y="158.0" text-anchor="end" class="num">40 %</text>
+<line x1="64" x2="936" y1="96.0" y2="96.0" class="grid"/>
+<text x="56" y="100.0" text-anchor="end" class="num">60 %</text>
+<path d="M68.0,270.0 V290.9 Q68.0,294.9 72.0,294.9 H75.1 Q79.1,294.9 79.1,290.9 V270.0 Z" class="f1"/>
+<path d="M81.1,270.0 V300.3 Q81.1,304.3 85.1,304.3 H88.3 Q92.3,304.3 92.3,300.3 V270.0 Z" class="f2"/>
+<text x="80.1" y="404" text-anchor="middle" class="num">2000</text>
+<path d="M100.3,270.0 V296.0 Q100.3,300.0 104.3,300.0 H107.4 Q111.4,300.0 111.4,296.0 V270.0 Z" class="f1"/>
+<path d="M113.4,270.0 V326.1 Q113.4,330.1 117.4,330.1 H120.6 Q124.6,330.1 124.6,326.1 V270.0 Z" class="f2"/>
+<path d="M132.6,270.0 V309.6 Q132.6,313.6 136.6,313.6 H139.7 Q143.7,313.6 143.7,309.6 V270.0 Z" class="f1"/>
+<path d="M145.7,270.0 V278.1 Q145.7,282.1 149.7,282.1 H152.9 Q156.9,282.1 156.9,278.1 V270.0 Z" class="f2"/>
+<text x="144.7" y="404" text-anchor="middle" class="num">2002</text>
+<path d="M164.9,270.0 V235.9 Q164.9,231.9 168.9,231.9 H172.0 Q176.0,231.9 176.0,235.9 V270.0 Z" class="f1"/>
+<path d="M178.0,270.0 V173.9 Q178.0,169.9 182.0,169.9 H185.2 Q189.2,169.9 189.2,173.9 V270.0 Z" class="f2"/>
+<path d="M197.2,270.0 V271.9 Q197.2,275.9 201.2,275.9 H204.3 Q208.3,275.9 208.3,271.9 V270.0 Z" class="f1"/>
+<path d="M210.3,270.0 V257.0 Q210.3,253.0 214.3,253.0 H217.5 Q221.5,253.0 221.5,257.0 V270.0 Z" class="f2"/>
+<text x="209.3" y="404" text-anchor="middle" class="num">2004</text>
+<path d="M229.5,270.0 V272.6 Q229.5,276.6 233.5,276.6 H236.6 Q240.6,276.6 240.6,272.6 V270.0 Z" class="f1"/>
+<path d="M242.6,270.0 V300.0 Q242.6,304.0 246.6,304.0 H249.8 Q253.8,304.0 253.8,300.0 V270.0 Z" class="f2"/>
+<path d="M261.8,270.0 V267.6 Q261.8,263.6 265.8,263.6 H268.9 Q272.9,263.6 272.9,267.6 V270.0 Z" class="f1"/>
+<path d="M274.9,270.0 V285.6 Q274.9,289.6 278.9,289.6 H282.1 Q286.1,289.6 286.1,285.6 V270.0 Z" class="f2"/>
+<text x="273.9" y="404" text-anchor="middle" class="num">2006</text>
+<path d="M294.1,270.0 V237.3 Q294.1,233.3 298.1,233.3 H301.2 Q305.2,233.3 305.2,237.3 V270.0 Z" class="f1"/>
+<path d="M307.2,270.0 V248.7 Q307.2,244.7 311.2,244.7 H314.4 Q318.4,244.7 318.4,248.7 V270.0 Z" class="f2"/>
+<path d="M326.4,270.0 V256.4 Q326.4,252.4 330.4,252.4 H333.5 Q337.5,252.4 337.5,256.4 V270.0 Z" class="f1"/>
+<path d="M339.5,270.0 V247.0 Q339.5,243.0 343.5,243.0 H346.7 Q350.7,243.0 350.7,247.0 V270.0 Z" class="f2"/>
+<text x="338.5" y="404" text-anchor="middle" class="num">2008</text>
+<path d="M358.7,270.0 V259.8 Q358.7,255.8 362.7,255.8 H365.8 Q369.8,255.8 369.8,259.8 V270.0 Z" class="f1"/>
+<path d="M371.8,270.0 V250.5 Q371.8,246.5 375.8,246.5 H379.0 Q383.0,246.5 383.0,250.5 V270.0 Z" class="f2"/>
+<path d="M391.0,270.0 V245.1 Q391.0,241.1 395.0,241.1 H398.1 Q402.1,241.1 402.1,245.1 V270.0 Z" class="f1"/>
+<path d="M404.1,270.0 V236.3 Q404.1,232.3 408.1,232.3 H411.3 Q415.3,232.3 415.3,236.3 V270.0 Z" class="f2"/>
+<text x="403.1" y="404" text-anchor="middle" class="num">2010</text>
+<path d="M423.3,270.0 V247.8 Q423.3,243.8 427.3,243.8 H430.4 Q434.4,243.8 434.4,247.8 V270.0 Z" class="f1"/>
+<path d="M436.4,270.0 V226.9 Q436.4,222.9 440.4,222.9 H443.6 Q447.6,222.9 447.6,226.9 V270.0 Z" class="f2"/>
+<path d="M455.6,270.0 V253.9 Q455.6,249.9 459.6,249.9 H462.7 Q466.7,249.9 466.7,253.9 V270.0 Z" class="f1"/>
+<path d="M468.7,270.0 V255.4 Q468.7,251.4 472.7,251.4 H475.9 Q479.9,251.4 479.9,255.4 V270.0 Z" class="f2"/>
+<text x="467.7" y="404" text-anchor="middle" class="num">2012</text>
+<path d="M487.9,270.0 V247.6 Q487.9,243.6 491.9,243.6 H495.0 Q499.0,243.6 499.0,247.6 V270.0 Z" class="f1"/>
+<path d="M501.0,270.0 V253.6 Q501.0,249.6 505.0,249.6 H508.1 Q512.1,249.6 512.1,253.6 V270.0 Z" class="f2"/>
+<path d="M520.1,270.0 V255.0 Q520.1,251.0 524.1,251.0 H527.3 Q531.3,251.0 531.3,255.0 V270.0 Z" class="f1"/>
+<path d="M533.3,270.0 V261.8 Q533.3,257.8 537.3,257.8 H540.4 Q544.4,257.8 544.4,261.8 V270.0 Z" class="f2"/>
+<text x="532.3" y="404" text-anchor="middle" class="num">2014</text>
+<path d="M552.4,270.0 V270.2 Q552.4,274.2 556.4,274.2 H559.6 Q563.6,274.2 563.6,270.2 V270.0 Z" class="f1"/>
+<path d="M565.6,270.0 V270.0 Q565.6,268.6 567.0,268.6 H575.4 Q576.7,268.6 576.7,270.0 V270.0 Z" class="f2"/>
+<path d="M584.7,270.0 V248.8 Q584.7,244.8 588.7,244.8 H591.9 Q595.9,244.8 595.9,248.8 V270.0 Z" class="f1"/>
+<path d="M597.9,270.0 V240.9 Q597.9,236.9 601.9,236.9 H605.0 Q609.0,236.9 609.0,240.9 V270.0 Z" class="f2"/>
+<text x="596.9" y="404" text-anchor="middle" class="num">2016</text>
+<path d="M617.0,270.0 V263.4 Q617.0,259.4 621.0,259.4 H624.2 Q628.2,259.4 628.2,263.4 V270.0 Z" class="f1"/>
+<path d="M630.2,270.0 V241.8 Q630.2,237.8 634.2,237.8 H637.3 Q641.3,237.8 641.3,241.8 V270.0 Z" class="f2"/>
+<path d="M649.3,270.0 V283.1 Q649.3,287.1 653.3,287.1 H656.5 Q660.5,287.1 660.5,283.1 V270.0 Z" class="f1"/>
+<path d="M662.5,270.0 V257.4 Q662.5,253.4 666.5,253.4 H669.6 Q673.6,253.4 673.6,257.4 V270.0 Z" class="f2"/>
+<text x="661.5" y="404" text-anchor="middle" class="num">2018</text>
+<path d="M681.6,270.0 V256.4 Q681.6,252.4 685.6,252.4 H688.8 Q692.8,252.4 692.8,256.4 V270.0 Z" class="f1"/>
+<path d="M694.8,270.0 V219.7 Q694.8,215.7 698.8,215.7 H701.9 Q705.9,215.7 705.9,219.7 V270.0 Z" class="f2"/>
+<path d="M713.9,270.0 V139.3 Q713.9,135.3 717.9,135.3 H721.1 Q725.1,135.3 725.1,139.3 V270.0 Z" class="f1"/>
+<path d="M727.1,270.0 V175.5 Q727.1,171.5 731.1,171.5 H734.2 Q738.2,171.5 738.2,175.5 V270.0 Z" class="f2"/>
+<text x="726.1" y="404" text-anchor="middle" class="num">2020</text>
+<path d="M746.2,270.0 V261.8 Q746.2,257.8 750.2,257.8 H753.4 Q757.4,257.8 757.4,261.8 V270.0 Z" class="f1"/>
+<path d="M759.4,270.0 V255.3 Q759.4,251.3 763.4,251.3 H766.5 Q770.5,251.3 770.5,255.3 V270.0 Z" class="f2"/>
+<path d="M778.5,270.0 V270.0 Q778.5,270.8 779.3,270.8 H788.9 Q789.7,270.8 789.7,270.0 V270.0 Z" class="f1"/>
+<path d="M791.7,270.0 V326.0 Q791.7,330.0 795.7,330.0 H798.8 Q802.8,330.0 802.8,326.0 V270.0 Z" class="f2"/>
+<text x="790.7" y="404" text-anchor="middle" class="num">2022</text>
+<path d="M810.8,270.0 V247.6 Q810.8,243.6 814.8,243.6 H818.0 Q822.0,243.6 822.0,247.6 V270.0 Z" class="f1"/>
+<path d="M824.0,270.0 V204.7 Q824.0,200.7 828.0,200.7 H831.1 Q835.1,200.7 835.1,204.7 V270.0 Z" class="f2"/>
+<path d="M843.1,270.0 V235.4 Q843.1,231.4 847.1,231.4 H850.3 Q854.3,231.4 854.3,235.4 V270.0 Z" class="f1"/>
+<path d="M856.3,270.0 V258.6 Q856.3,254.6 860.3,254.6 H863.4 Q867.4,254.6 867.4,258.6 V270.0 Z" class="f2"/>
+<text x="855.3" y="404" text-anchor="middle" class="num">2024</text>
+<path d="M875.4,270.0 V260.9 Q875.4,256.9 879.4,256.9 H882.6 Q886.6,256.9 886.6,260.9 V270.0 Z" class="f1"/>
+<path d="M888.6,270.0 V238.2 Q888.6,234.2 892.6,234.2 H895.7 Q899.7,234.2 899.7,238.2 V270.0 Z" class="f2"/>
+<path d="M907.7,270.0 V265.7 Q907.7,261.7 911.7,261.7 H914.9 Q918.9,261.7 918.9,265.7 V270.0 Z" class="f1"/>
+<path d="M920.9,270.0 V215.7 Q920.9,211.7 924.9,211.7 H928.0 Q932.0,211.7 932.0,215.7 V270.0 Z" class="f2"/>
+<text x="919.9" y="404" text-anchor="middle" class="num">2026</text>
+<line x1="709.9" x2="709.9" y1="96" y2="386" class="ref"/>
+<text x="701.9" y="108" text-anchor="end">období 1</text><text x="717.9" y="108">období 2</text>
+</svg>

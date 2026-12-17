@@ -280,8 +280,9 @@ U denních strategií roste součet v USD s cenou kontraktu, proto je druhé obd
 
 ### Gemini — nákup slabého závěru
 
-- Jediná strategie kladná v obou obdobích na obou instrumentech. Ve druhém období porazila držení
-  futures výnosem i Calmarem (ES 0,59 proti 0,30; NQ 0,54 proti 0,41).
+- Kladná v obou obdobích na obou instrumentech (stejně jako Grok) a jako jediná ve druhém období
+  porazila držení futures výnosem i Calmarem (ES 0,59 proti 0,30; NQ 0,54 proti 0,41). Opraveno
+  17. 12. 2026 v #2040: původní věta označila Gemini za jedinou kladnou v obou obdobích.
 - Průměr obchodu po nákladech na 1 mikro: období 1 +0,99 b na ES (t 1,20) a +5,23 b na NQ (t 2,40);
   období 2 +11,19 b na ES (t 2,59) a +47,77 b na NQ (t 2,31). Obchodů 36–38 za rok, ziskových 60–67 %,
   obchod trvá v průměru 1,4 denního baru.
