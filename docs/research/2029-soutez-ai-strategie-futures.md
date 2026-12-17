@@ -1,4 +1,4 @@
-# Čtyři strategie ze soutěže AI modelů na futures ES a NQ: zápis převodu před prvním během (#2029)
+# Čtyři strategie ze soutěže AI modelů na futures ES a NQ: zápis převodu a výsledky (#2029)
 
 > Zadání vlastníka 17. 12. 2026 (#2029): rozebrat čtyři strategie z veřejného repozitáře
 > <https://github.com/Revelio-Trading/ai-trading-contest> (commit `bdf40d9` z 6. 12. 2026, licence MIT;
@@ -9,12 +9,21 @@
 > „Co už bylo vidět“. Výsledky doplní pozdější PR, text převodu se potom nemění.
 > Doplněno 17. 12. 2026 ještě před prvním během: opravy po nezávislé kontrole přepisu proti originálu
 > (oddíl „Kontroly“, odrážka o ověřovateli). Do té chvíle nebyl spočítán žádný výsledek na ES ani NQ.
+> Doplněno 17. 12. 2026 po druhém období: oddíly „Výsledky“ a „Závěr“, první odrážka Shrnutí a stav
+> v oddíle „Postup“. Text převodu se nezměnil. Skript je zmrazený (git blob `8fabd77c`, commit `3d1afb3`)
+> a druhé období běželo jednou, 17. 12. 2026 ve 14:18 UTC.
 > Kód repozitáře se nepřebírá ani nespouští. Pravidla jsou přepsaná vlastním skriptem
 > `scripts/measure_ai_contest_2029.py`.
 > **Podle těchto pravidel se neobchoduje a měření nezasahuje do enginu.**
 
 ## Shrnutí
 
+- **Výsledek:** žádná ze čtyř strategií na ES ani NQ nesplnila práh zapsaný předem (kladné první období
+  a t ≥ 2,5 ve druhém). Nejblíž je nákup slabého závěru (Gemini): kladný v obou obdobích na obou
+  instrumentech, ve druhém t 2,41 (ES) a 2,16 (NQ). Tři klouzavé průměry (Grok) vydělají v prvním
+  období zhruba jako držení futures a ve druhém méně, s propadem menším o 40–64 %. ORB (ChatGPT) vyšel
+  na nulu. Obchody podle hodin (Claude) jsou
+  na ES i NQ ztrátové; jejich hrana patří měnovému trhu. Podrobně oddíly „Výsledky“ a „Závěr“.
 - **Co se měří:** čtyři pevná pravidla cizích autorů, beze změny parametrů. Mění se jen trh (ES a NQ místo
   CFD, ETF a měnových párů) a náklady. Každý instrument má vlastní účet.
 - **Období:** denní strategie (Grok, Gemini) 18. 9. 2000 – 31. 12. 2019, potom 1. 1. 2020 – 25. 11. 2026.
@@ -213,10 +222,139 @@ a rozpětí sváteční seance se proti stopu netestuje.
 - **Velikost pozic soutěže je mimo ADR-0038** (riziko 5–8 % účtu na obchod, držení přes noc). Pohled
   „1 mikro“ ukazuje totéž pravidlo bez páky soutěže.
 
+## Výsledky
+
+Období 1 a 2 podle Shrnutí. U intradenních strategií je roční výnos druhého období přepočet z 0,96 roku.
+Výstupy skriptu po strategiích jsou v #2031 (Grok), #2032 (Gemini), #2033 (ChatGPT) a #2034 (Claude).
+
+### Účet soutěže (10 000 $, velikost pozic jako v soutěži)
+
+| Strategie · instrument | Období 1: ročně | propad | Calmar | Období 2: ročně | propad | Calmar |
+|---|---|---|---|---|---|---|
+| Grok · NQ | +4,8 % | 30,3 % | 0,16 | +12,4 % | 18,0 % | 0,69 |
+| Grok · ES | +3,0 % | 24,7 % | 0,12 | +6,7 % | 20,5 % | 0,33 |
+| Gemini · ES | +3,7 % | 40,9 % | 0,09 | +18,8 % | 32,1 % | 0,59 |
+| Gemini · NQ | +9,3 % | 42,2 % | 0,22 | +16,4 % | 30,7 % | 0,54 |
+| *Držení NQ (denní období)* | +4,2 % | 84,1 % | 0,05 | +14,7 % | 36,0 % | 0,41 |
+| *Držení ES (denní období)* | +4,2 % | 65,8 % | 0,06 | +10,4 % | 34,4 % | 0,30 |
+| ChatGPT · ES | +14,5 % | 14,9 % | 0,98 | −1,8 % | 18,5 % | záporný |
+| ChatGPT · NQ | +2,5 % | 16,1 % | 0,15 | −2,2 % | 15,9 % | záporný |
+| Claude · ES | −22,8 % | 37,1 % | záporný | −33,2 % | 34,2 % | záporný |
+| Claude · NQ | +14,7 % | 33,2 % | 0,44 | −43,7 % | 50,2 % | záporný |
+| *Držení ES (intradenní období)* | +17,2 % | 18,6 % | 0,93 | +2,1 % | 11,6 % | 0,18 |
+| *Držení NQ (intradenní období)* | +22,0 % | 22,5 % | 0,98 | +4,5 % | 19,7 % | 0,23 |
+
+Držení = 1× účet ve futures při startu období, bez nákladů.
+
+### 1 mikro kontrakt (USD po nákladech)
+
+Sharpe z denních USD × √252 s chybou podle Lo (2002); t je za celé období.
+
+| Strategie · kontrakt | Období 1: součet | Sharpe | t | Období 2: součet | Sharpe | t |
+|---|---|---|---|---|---|---|
+| Grok · MNQ | +7 482 $ | 0,44 ± 0,23 | 1,92 | +24 470 $ | 0,63 ± 0,38 | 1,65 |
+| Grok · MES | +4 592 $ | 0,30 ± 0,23 | 1,32 | +10 632 $ | 0,56 ± 0,38 | 1,46 |
+| Gemini · MES | +3 349 $ | 0,26 ± 0,23 | 1,13 | +14 262 $ | 0,92 ± 0,38 | 2,41 |
+| Gemini · MNQ | +7 241 $ | 0,49 ± 0,23 | 2,15 | +25 316 $ | 0,82 ± 0,38 | 2,16 |
+| ChatGPT · MES | +685 $ | 0,54 ± 0,83 | 0,66 | +196 $ | 0,20 ± 1,01 | 0,20 |
+| ChatGPT · MNQ | −759 $ | −0,28 ± 0,83 | −0,34 | −587 $ | −0,26 ± 1,01 | −0,26 |
+| Claude · MES | −1 088 $ | −0,52 ± 0,83 | −0,63 | −1 379 $ | −1,20 ± 1,01 | −1,19 |
+| Claude · MNQ | +1 882 $ | 0,52 ± 0,83 | 0,63 | −2 518 $ | −0,74 ± 1,01 | −0,73 |
+
+U denních strategií roste součet v USD s cenou kontraktu, proto je druhé období v dolarech větší.
+
+### Grok — tři klouzavé průměry
+
+- V prvním období vydělá zhruba tolik co držení futures (NQ +4,8 % proti +4,2 %, ES +3,0 % proti
+  +4,2 %), ve druhém méně (NQ +12,4 % proti +14,7 %, ES +6,7 % proti +10,4 %). Propad je menší
+  o 40–64 %, takže Calmar je ve všech čtyřech případech vyšší než u držení.
+- Platí za to v letech bez trendu, kdy cena průměry opakovaně kříží (2004–2007, 2011, 2015–2016).
+- t denní řady 1 mikra je 1,3–1,9. Je to filtr rizika, ne doložená hrana.
+- Financování: na cenové řadě bez odečtení mezer rollů vyjde NQ v období 2 +15,3 % ročně (Calmar 0,85)
+  místo +12,4 %; futures tedy stály asi 2,9 % ročně (ES 1,7 %). V období 1 stály na NQ asi 0,5 %
+  ročně a na ES naopak 0,9 % ročně přidaly (v letech 2009–2016 byly dividendy vyšší než sazby).
+- Po letech (NQ): 2001 −2,4 · 2002 −15,6 · 2003 +25,1 · 2004 −0,7 · 2005 −6,5 · 2006 +2,3 · 2007 −2,3 ·
+  2008 −11,0 · 2009 +34,3 · 2010 +4,9 · 2011 −5,8 · 2012 +6,5 · 2013 +30,5 · 2014 +10,6 · 2015 −1,0 ·
+  2016 +0,2 · 2017 +27,3 · 2018 +1,5 · 2019 +11,4 · 2020 +31,2 · 2021 +19,5 · 2022 −12,1 · 2023 +26,3 ·
+  2024 +11,7 · 2025 +14,5 · 2026 +0,4 % (rok 2020 a dál na novém účtu).
+
+### Gemini — nákup slabého závěru
+
+- Jediná strategie kladná v obou obdobích na obou instrumentech. Ve druhém období porazila držení
+  futures výnosem i Calmarem (ES 0,59 proti 0,30; NQ 0,54 proti 0,41).
+- Průměr obchodu po nákladech na 1 mikro: období 1 +0,99 b na ES (t 1,20) a +5,23 b na NQ (t 2,40);
+  období 2 +11,19 b na ES (t 2,59) a +47,77 b na NQ (t 2,31). Obchodů 36–38 za rok, ziskových 60–67 %,
+  obchod trvá v průměru 1,4 denního baru.
+- Slabiny: na ES prodělávalo prvních šest let (2000–2005, účet z 10 000 $ na 5 900 $); rok 2022 −12,8 %
+  (ES) a −24,0 % (NQ); s velikostí soutěže propad 31–42 %.
+- Stop 2,5× ATR(20) měl ve druhém období medián 172 b na ES (861 $ na 1 MES) a 768 b na NQ (1 536 $ na
+  1 MNQ).
+- Po letech (ES): 2000 −11,7 · 2001 −18,9 · 2002 −14,8 · 2003 +23,2 · 2004 −6,8 · 2005 −14,6 ·
+  2006 +6,8 · 2007 +30,9 · 2008 −3,6 · 2009 +1,2 · 2010 +11,4 · 2011 +4,7 · 2012 +17,7 · 2013 +24,1 ·
+  2014 +22,5 · 2015 −14,7 · 2016 +26,1 · 2017 +17,1 · 2018 −10,1 · 2019 +4,4 · 2020 +50,6 · 2021 +16,8 ·
+  2022 −12,8 · 2023 +23,8 · 2024 +39,6 · 2025 +14,2 · 2026 +8,5 % (rok 2020 a dál na novém účtu).
+
+### ChatGPT — opening range breakout
+
+- Období 1: ES +0,055 R na obchod (t 0,87, 82 obchodů), NQ +0,015 R (t 0,26). Období 2: ES 0,000 R
+  (49 obchodů), NQ −0,001 R (58 obchodů). Mírně kladné první období na ES se nepotvrdilo.
+- Stop přes celé pásmo: medián 34 b na ES a 188 b na NQ v období 1, 43 b a 273 b v období 2.
+- Sedí to s #1901 (ORB 5 min na stejném okně: nic průkazného).
+
+### Claude — obchody podle hodin
+
+Průměr obchodu na 1 mikro před náklady → po nich:
+
+| Obchod | ES období 1 | ES období 2 | NQ období 1 | NQ období 2 |
+|---|---|---|---|---|
+| `yen_buy` | +0,21 → −0,53 b | −0,85 → −1,60 b | +0,35 → −0,76 b | −7,79 → −8,90 b |
+| `yen_short` | +0,70 → −0,04 b | −1,17 → −1,91 b | +2,50 → +1,39 b | −6,79 → −7,90 b |
+| `euro_short` | +0,30 → −0,44 b | −0,22 → −0,97 b | +3,51 → +2,40 b | −1,21 → −2,32 b |
+
+- Žádný řádek se průkazně neliší od nuly (největší |t| je 1,89) a ve druhém období je všech šest
+  záporných už před náklady. Kladný účet NQ z období 1 (+14,7 % ročně) byl šum zesílený pákou 6–17×.
+- Pojistka zafungovala podle pravidla: na ES vypnula `euro_short` po 500 signálech (poslední obchod
+  7. 7. 2026) a tokijské obchody po 140 (poslední 5. 8. 2026), tedy až po necelých dvou letech.
+- Žádný obchod ORB ani Clauda neměl uvnitř skok mezi minutami; prosincový roll (10. 12. 2026 16:01 ET)
+  a vadná hodina barů 29. 11. 2026 (#1997) leží mimo časy obchodů.
+
+### Proti číslům videa
+
+Neviděné období soutěže, 1. 1. 2021 – 27. 11. 2026, původní trhy:
+
+| | Ročně | Propad | Calmar | Na futures (období 2) |
+|---|---|---|---|---|
+| Claude (USDJPY, EURUSD) | +34,7 % | 22,7 % | 1,53 | ES −33,2 %, NQ −43,7 % ročně (rok 2026) |
+| Grok (QQQ) | +13,2 % | 14,3 % | 0,92 | NQ +12,4 %, propad 18,0 %, Calmar 0,69 (2020–2026) |
+| Gemini (S&P 500, Nikkei, zlato) | +43,9 % | 55,9 % | 0,79 | ES +18,8 %, propad 32,1 %, Calmar 0,59 (2020–2026) |
+| S&P 500, držení | +11,9 % | 25,3 % | 0,47 | držení ES +10,4 %, propad 34,4 %, Calmar 0,30 (2020–2026) |
+| ChatGPT (S&P 500, DAX) | +13,0 % | 38,8 % | 0,34 | ES −1,8 %, NQ −2,2 % ročně (rok 2026) |
+
+Období se nekryjí a účty videa mají víc trhů, takže řádky nejsou totéž. Pořadí se na futures obrátilo:
+vítěz videa je tady poslední a třetí je první.
+
+## Závěr
+
+1. **Práh ze zápisu nesplnila žádná z osmi buněk.** Nejblíž je Gemini na ES (t 2,41, první období
+   kladné s t 1,13) a na NQ (t 2,16 a 2,15). Je to „naznačeno, nedoloženo“.
+2. **Nákup slabého závěru není nová informace.** Stav IBS < 0,2 je součást nohy `a1`, která se od
+   27. 11. 2026 měří dopředně v #1901. Tento běh ho ukazuje samotný a na 26 letech: funguje od roku
+   2006, před ním na ES šest let prodělával.
+3. **Tři klouzavé průměry jsou filtr rizika.** Výnos držení nepřekonají, propad zmenší o 40–64 %.
+   Na futures je navíc stojí financování (v letech 2023–2025 kolem 3–5 % ceny ročně).
+4. **ORB 30 min** je na ES i NQ za 2,4 roku kolem nuly, stejně jako ORB 5 min v #1901.
+5. **Obchody podle hodin** na akciové futures přenést nejdou. Na ES a NQ v těch časech žádný tok
+   není a zbývá náklad.
+6. **Pro účet 5 000 $ a ADR-0038 se tak, jak jsou, nedá obchodovat žádná.** Stopy vycházejí na 170 až
+   1 536 $ na 1 mikro místo 50 $, Grok drží 1 MNQ (asi 50 000 $ hodnoty) celé měsíce a Claude
+   potřebuje páku 6–17×.
+
 ## Postup
 
-1. Tento zápis, skript a testy do `main`.
-2. Test uříznutí a běh prvního období; výsledky do sub-issues #2031–#2034. Chyba implementace nalezená
-   v prvním období se opraví samostatným PR s popisem; převod se nemění.
-3. Otisk skriptu (git blob) do #2029, potom druhé období jedním během.
-4. Souhrnná zpráva s metrikami (#2035) doplněním tohoto dokumentu.
+1. ✅ Tento zápis, skript a testy do `main` (PR #2036), opravy po nezávislé kontrole před prvním během
+   (PR #2037).
+2. ✅ Test uříznutí a běh prvního období; výsledky v sub-issues #2031–#2034. Chyba implementace se
+   v prvním období nenašla.
+3. ✅ Otisk skriptu do #2029 (blob `8fabd77cc6d9b5e31cd480c6556fb2c3bc2e2c1f`), potom druhé období
+   jedním během 17. 12. 2026.
+4. ✅ Souhrnná zpráva s metrikami (#2035) doplněním tohoto dokumentu.
