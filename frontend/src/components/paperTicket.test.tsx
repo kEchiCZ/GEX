@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { PaperChip } from './PaperChip'
 import { PaperTicketDialog } from './PaperTicketDialog'
 import type { PaperAccount, PaperOrderRow } from '../api/paper'
+import { expectWriteGuarded } from '../test/viewer'
 
 const ACCOUNT: PaperAccount = {
   id: 1,
@@ -120,11 +121,11 @@ test('ticket ukáže důvod blokace ze serveru', async () => {
     vi.fn(async (url: unknown) => {
       if (String(url).includes('/playbook'))
         return { ok: true, json: async () => ({ playbook: [] }) }
-      return {
-        ok: false,
-        status: 409,
-        json: async () => ({ detail: { block: 'position_exists', reason: 'ES už má order' } }),
-      }
+      // Skutečná odpověď: obal zápisu (#1853) čte tělo 409 přes `clone()`
+      return new Response(
+        JSON.stringify({ detail: { block: 'position_exists', reason: 'ES už má order' } }),
+        { status: 409 },
+      )
     }),
   )
   render(
@@ -172,4 +173,41 @@ test('chip ukazuje pozici symbolu, zavření volá DELETE, kill switch odblokov�
   )
   expect(screen.getByText('Odblokovat')).toBeDefined()
   render(<PaperChip account={null} symbol="ES" onChanged={onChanged} />)
+})
+
+test('prohlížení (#1853): KILL, zavření, úprava stopu, ticket i Odblokovat vypnuté s vysvětlením', () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ ok: true, json: async () => ({ playbook: [] }) })),
+  )
+  const onChanged = vi.fn()
+  const chip = render(
+    <PaperChip account={{ ...ACCOUNT, open: [OPEN] }} symbol="ES" onChanged={onChanged} />,
+  )
+  expectWriteGuarded(() => [
+    screen.getByText('KILL'),
+    screen.getByText('✕ Zavřít'),
+    screen.getByText('✎'),
+  ])
+  chip.unmount()
+  const halted = render(
+    <PaperChip
+      account={{ ...ACCOUNT, halted: true, halted_reason: 'test' }}
+      symbol="ES"
+      onChanged={onChanged}
+    />,
+  )
+  expectWriteGuarded(() => [screen.getByText('Odblokovat')])
+  halted.unmount()
+  render(
+    <PaperTicketDialog
+      symbol="ES"
+      account={ACCOUNT}
+      spot={7600}
+      onPlaced={() => {}}
+      onCancel={() => {}}
+    />,
+  )
+  fireEvent.change(screen.getByLabelText('Stop'), { target: { value: '7592' } })
+  expectWriteGuarded(() => [screen.getByTestId('paper-submit')])
 })

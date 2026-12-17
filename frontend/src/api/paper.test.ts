@@ -73,13 +73,16 @@ describe('klient', () => {
     expect(account?.open).toEqual([])
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => ({
-        ok: false,
-        status: 409,
-        json: async () => ({
-          detail: { block: 'daily_brake', reason: 'brzda: dnes -3.0 R', max_contracts: 0 },
-        }),
-      })),
+      // Skutečná odpověď: obal zápisu (#1853) čte tělo 409 přes `clone()`
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              detail: { block: 'daily_brake', reason: 'brzda: dnes -3.0 R', max_contracts: 0 },
+            }),
+            { status: 409 },
+          ),
+      ),
     )
     const blocked = await placePaperOrder({
       symbol: 'ES',

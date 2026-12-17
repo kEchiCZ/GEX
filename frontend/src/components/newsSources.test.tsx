@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { NewsSourcesSection } from './NewsSourcesSection'
+import { expectWriteGuarded } from '../test/viewer'
 
 const SOURCES = [
   {
@@ -211,4 +212,17 @@ test('editor kurátorů: přidání nové položky přes input (Enter i tlačít
       value: ['cnbc.com', 'did:plc:x', 'bloomberg.com'],
     })
   })
+})
+
+test('prohlížení (#1853): přepínač zdroje a editory seznamů vypnuté s vysvětlením', async () => {
+  mockApi()
+  render(<NewsSourcesSection />)
+  expect(await screen.findByText('Bluesky Jetstream')).toBeDefined()
+  await waitFor(() => expect(screen.getByLabelText('Smazat cnbc.com')).toBeDefined())
+  expectWriteGuarded(() => [
+    screen.getByLabelText('Zdroj Bluesky Jetstream aktivní'),
+    screen.getByLabelText('Bluesky kurátoři: nová položka'),
+    screen.getByLabelText('Bluesky kurátoři: cnbc.com aktivní'),
+    screen.getByLabelText('Smazat cnbc.com'),
+  ])
 })

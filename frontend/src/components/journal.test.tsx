@@ -2,6 +2,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { JournalView } from './JournalView'
+import { JournalPlaybook } from './JournalPlaybook'
+import { expectWriteGuarded } from '../test/viewer'
 import { journalToMarkdown } from '../api/journal'
 import type { JournalEntry } from '../api/journal'
 import { CONTEXT_VERSION } from '../journal/context'
@@ -504,4 +506,21 @@ test('export MD nese strukturovaná pole i kontext (#715)', () => {
   expect(md).toContain('+4.00R')
   expect(md).toContain('Pozdní výstup')
   expect(md).toContain('session_segment open30')
+})
+
+test('prohlížení (#1853): nový záznam, úprava a smazání záznamu vypnuté s vysvětlením', async () => {
+  mockJournalApi([ENTRY])
+  render(<JournalView />)
+  await waitFor(() => expect(screen.getByText('Cena respektuje flip.')).toBeTruthy())
+  expectWriteGuarded(() => [
+    screen.getByLabelText('Typ záznamu'),
+    screen.getByLabelText('Text záznamu'),
+    screen.getByText('Upravit'),
+    screen.getByText('Smazat'),
+  ])
+})
+
+test('prohlížení (#1853): PlayBook — vyřazení a nový setup vypnuté', () => {
+  render(<JournalPlaybook items={PLAYBOOK} onChanged={() => {}} />)
+  expectWriteGuarded(() => [screen.getByText('Vyřadit'), screen.getByText('+ Setup')])
 })

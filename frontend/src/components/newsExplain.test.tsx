@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { NewsRow } from '../api/news'
 import { NewsRowItem } from './NewsView'
+import { expectWriteGuarded } from '../test/viewer'
 
 const ROW: NewsRow = {
   id: 42,
@@ -82,4 +83,23 @@ test('vypnutá funkce (503) ukáže důvod z API místo textu', async () => {
       'Vysvětlení není k dispozici: Chybí ANTHROPIC_API_KEY v .env',
     ),
   )
+})
+
+test('prohlížení (#1853): Vysvětlit a oprava klasifikace vypnuté, ⚠ jde rozbalit', () => {
+  render(
+    <NewsRowItem
+      row={ROW}
+      review={{ event_id: 42, reason: 'low_confidence' } as never}
+      nowMs={Date.parse('2026-09-15T08:05:00Z')}
+      onCorrect={() => undefined}
+      onTopicClick={() => undefined}
+    />,
+  )
+  fireEvent.click(screen.getByLabelText('Zkontrolovat klasifikaci: Fed holds rates'))
+  expectWriteGuarded(() => [
+    screen.getByLabelText('Vysvětlit zprávu: Fed holds rates'),
+    screen.getByLabelText('Oprava směru'),
+    screen.getByLabelText('Oprava kategorie'),
+    screen.getByText('Opravit'),
+  ])
 })
