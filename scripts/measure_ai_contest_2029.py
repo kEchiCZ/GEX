@@ -1263,9 +1263,8 @@ def cmd_audit_daily(a: argparse.Namespace) -> None:
         )
         idx = read_yahoo(a.daily_dir / f"{YAHOO[sym][1]}.csv", a.to).set_index("date")["close"]
         u = pd.Series(bars.c - bars.g, index=pd.DatetimeIndex(bars.day.astype("datetime64[ns]")))
-        both = pd.concat(
-            [u.diff() / pd.Series(bars.c, index=u.index).shift(1), idx.pct_change()], axis=1
-        )
+        prev_close = pd.Series(bars.c, index=u.index).shift(1)
+        both = pd.concat([u.diff() / prev_close, idx.pct_change()], axis=1, sort=True)
         both = both.dropna()
         diff = both.iloc[:, 0] - both.iloc[:, 1]
         big = int((diff.abs() > 0.01).sum())
