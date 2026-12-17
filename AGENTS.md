@@ -47,7 +47,7 @@ skriptů serveru `scripts/server/*.sh` a `scripts/restore.sh`, lokálně `uvx --
 | Data | `data/` | `/srv/gexlens/data/` | `data-dev/` |
 
 - **Produkce = aktivní stroj** (ADR-0063). Do migrace #1809 je produkce **PC**: server běží jako test
-  s rolí `active` a epochou 1 (výjimka, Rozhodnuto 2. 12. v #1094), takže `GET /instance` produkci
+  s rolí `active` a epochou 2 (od ověření F21a #1853 17. 12.; výjimka, Rozhodnuto 2. 12. v #1094), takže `GET /instance` produkci
   dnes neurčí. Po migraci je produkce stroj s `role: "active"` a PC je `viewer`. Pravidla produkce
   níže platí na obou strojích.
 - **Server ze session na PC čti přes tailnet** jen ke čtení: `python scripts/prod.py --target server`
