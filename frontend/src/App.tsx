@@ -31,6 +31,7 @@ import { useAnnotations } from './annotations/useAnnotations'
 import { NewsView } from './components/NewsView'
 import { ReconstructedBanner } from './components/ReconstructedBanner'
 import { ViewerBanner } from './components/ViewerBanner'
+import { useCanWrite } from './state/role'
 import { useNews } from './hooks/useNews'
 import { TimeframeRow, TogglesRow } from './components/ControlRows'
 import { Dashboard } from './components/Dashboard'
@@ -698,6 +699,8 @@ function MainContent() {
   const [paperTicket, setPaperTicket] = useState(false)
   const { account: paperAccount, refresh: refreshPaper } = usePaperAccount()
   const { priceInfo: paperSpot } = useAppState()
+  // Strážce zápisu (#1853): kreslení, scénář a paper order v prohlížení vypnuté
+  const write = useCanWrite()
   const [scenarioError, setScenarioError] = useState<string | null>(null)
   const [scenarioToast, setScenarioToast] = useState<string | null>(null)
   // Otevřené scénáře dne (auto i ruční) — kreslí se živě do heatmapy; obnova
@@ -1862,6 +1865,8 @@ function MainContent() {
           <button
             key={label}
             className={annotationTool === tool && !rangeTool ? 'chip active' : 'chip'}
+            disabled={tool !== null && !write.canWrite}
+            title={tool !== null ? write.title : undefined}
             onClick={() => {
               setAnnotationTool(tool)
               setRangeTool(false) // nástroje se vylučují — oba chytají tažení
@@ -1878,9 +1883,13 @@ function MainContent() {
             isHistoricalExpiry ||
             day.source !== 'replay' ||
             annotationsState.annotations.length === 0 ||
-            spot === null
+            spot === null ||
+            !write.canWrite
           }
-          title="Uloží poslední nakreslenou anotaci jako scénář dne: snímek grafu, cíle v pořadí (z geometrie, jde upravit) a termín (dnes nebo později). Po termínu engine vyhodnotí zásah cílů a odchylku od cesty; výsledek v Briefingu a Stats. Jen na živém dni."
+          title={
+            write.title ??
+            'Uloží poslední nakreslenou anotaci jako scénář dne: snímek grafu, cíle v pořadí (z geometrie, jde upravit) a termín (dnes nebo později). Po termínu engine vyhodnotí zásah cílů a odchylku od cesty; výsledek v Briefingu a Stats. Jen na živém dni.'
+          }
           onClick={() => {
             const last = annotationsState.annotations[annotationsState.annotations.length - 1]
             if (!last || spot === null) return
@@ -1921,8 +1930,11 @@ function MainContent() {
         <button
           className={paperTicket ? 'chip active' : 'chip'}
           data-testid="paper-ticket-button"
-          title="Paper order: vstup, stop, cíl, kontrakty ze sizingu — fily simuluje engine proti živé ceně, risk vrstva blokuje"
-          disabled={paperAccount === null}
+          title={
+            write.title ??
+            'Paper order: vstup, stop, cíl, kontrakty ze sizingu — fily simuluje engine proti živé ceně, risk vrstva blokuje'
+          }
+          disabled={paperAccount === null || !write.canWrite}
           onClick={() => setPaperTicket((value) => !value)}
         >
           ⚡ Order
@@ -1988,18 +2000,18 @@ function MainContent() {
         <button
           className="chip"
           onClick={() => void annotationsState.undo()}
-          disabled={!annotationsState.canUndo}
+          disabled={!annotationsState.canUndo || !write.canWrite}
           aria-label="Zpět"
-          title="Zpět (Ctrl+Z)"
+          title={write.title ?? 'Zpět (Ctrl+Z)'}
         >
           ↶
         </button>
         <button
           className="chip"
           onClick={() => void annotationsState.redo()}
-          disabled={!annotationsState.canRedo}
+          disabled={!annotationsState.canRedo || !write.canWrite}
           aria-label="Vpřed"
-          title="Vpřed (Ctrl+Shift+Z)"
+          title={write.title ?? 'Vpřed (Ctrl+Shift+Z)'}
         >
           ↷
         </button>

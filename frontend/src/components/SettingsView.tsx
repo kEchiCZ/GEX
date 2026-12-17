@@ -29,6 +29,8 @@ import {
 import type { ProviderState } from '../instrument/providerstate'
 import { useAppState } from '../state/AppState'
 import type { Theme } from '../state/AppState'
+import { useCanWrite } from '../state/role'
+import { WriteGuard } from './ViewerBanner'
 
 interface NumberField {
   key: string
@@ -115,13 +117,16 @@ function ProviderButton({
   confirmLabel: string
   onAsk: (target: ReconnectTarget, label: string) => void
 }) {
+  // Přepojení je zápis (`POST /engine/reconnect`); stroj v prohlížení zdroje nedrží (#1853)
+  const write = useCanWrite()
   return (
     <button
       type="button"
       className={`secondary provider-button provider-${state}`}
       data-testid={`reconnect-${target}`}
       data-state={state}
-      disabled={state === 'reconnecting'}
+      disabled={state === 'reconnecting' || !write.canWrite}
+      title={write.title}
       onClick={() => onAsk(target, confirmLabel)}
     >
       {providerButtonLabel(state, name)}
@@ -602,38 +607,42 @@ Sběr dat se na ~1–2 minuty přeruší.`)
         </details>
       </section>
 
-      <section aria-label="Engine">
-        <h2>Engine</h2>
-        {ENGINE_FIELDS.map((field) => (
-          <SettingRow
-            key={field.key}
-            help={
-              <>
-                {field.help}{' '}
-                <em>
-                  Rozsah {field.min}–{field.max}, výchozí {field.fallback}.
-                  {field.restarts ? ' Změna nakrátko přeruší sběr dat instrumentu.' : ''}
-                </em>
-              </>
-            }
-          >
-            <label>
-              {field.label}
-              <input
-                type="number"
-                min={field.min}
-                max={field.max}
-                value={Number(value(field.key, field.fallback))}
-                onChange={(event) => edit(field.key, Number(event.target.value))}
-              />
-            </label>
-          </SettingRow>
-        ))}
-        <p className="muted">
-          Uložené změny si engine přebírá do 5 minut. Hodnotu mimo povolený rozsah srovná na
-          nejbližší povolenou — nerozbiješ tím sběr dat.
-        </p>
-      </section>
+      {/* Strážce zápisu (#1853): v prohlížení jsou vypnuté skupiny, které zapisují nastavení
+          do PG. Nastavení stroje (adresa IBKR), záloha a volby jen v prohlížeči zůstávají. */}
+      <WriteGuard>
+        <section aria-label="Engine">
+          <h2>Engine</h2>
+          {ENGINE_FIELDS.map((field) => (
+            <SettingRow
+              key={field.key}
+              help={
+                <>
+                  {field.help}{' '}
+                  <em>
+                    Rozsah {field.min}–{field.max}, výchozí {field.fallback}.
+                    {field.restarts ? ' Změna nakrátko přeruší sběr dat instrumentu.' : ''}
+                  </em>
+                </>
+              }
+            >
+              <label>
+                {field.label}
+                <input
+                  type="number"
+                  min={field.min}
+                  max={field.max}
+                  value={Number(value(field.key, field.fallback))}
+                  onChange={(event) => edit(field.key, Number(event.target.value))}
+                />
+              </label>
+            </SettingRow>
+          ))}
+          <p className="muted">
+            Uložené změny si engine přebírá do 5 minut. Hodnotu mimo povolený rozsah srovná na
+            nejbližší povolenou — nerozbiješ tím sběr dat.
+          </p>
+        </section>
+      </WriteGuard>
 
       <section aria-label="Záloha">
         <h2>Záloha</h2>
@@ -729,19 +738,21 @@ Sběr dat se na ~1–2 minuty přeruší.`)
         )}
       </section>
 
-      <section aria-label="Alerty">
-        <h2>Alerty</h2>
-        <SettingRow help="Alert, když TWS opakovaně odmítne data konkrétního kontraktu (error 354). S platnými subskripcemi ES/NQ by nastat neměl — ojedinělé výpadky farmy se nehlásí.">
-          <label>
-            <input
-              type="checkbox"
-              checked={value('subscription_alert_enabled', true) !== false}
-              onChange={(event) => edit('subscription_alert_enabled', event.target.checked)}
-            />
-            Hlásit chyby subskripce market dat
-          </label>
-        </SettingRow>
-      </section>
+      <WriteGuard>
+        <section aria-label="Alerty">
+          <h2>Alerty</h2>
+          <SettingRow help="Alert, když TWS opakovaně odmítne data konkrétního kontraktu (error 354). S platnými subskripcemi ES/NQ by nastat neměl — ojedinělé výpadky farmy se nehlásí.">
+            <label>
+              <input
+                type="checkbox"
+                checked={value('subscription_alert_enabled', true) !== false}
+                onChange={(event) => edit('subscription_alert_enabled', event.target.checked)}
+              />
+              Hlásit chyby subskripce market dat
+            </label>
+          </SettingRow>
+        </section>
+      </WriteGuard>
 
       <section aria-label="Trading">
         <h2>Trading</h2>
@@ -782,81 +793,83 @@ Sběr dat se na ~1–2 minuty přeruší.`)
         </SettingRow>
       </section>
 
-      {/* Risk management (#1185): sizing, brzdy a brána = verze parametrů setupů */}
-      <RiskSettings />
+      <WriteGuard>
+        {/* Risk management (#1185): sizing, brzdy a brána = verze parametrů setupů */}
+        <RiskSettings />
 
-      {/* Plán opce QQQ (ADR-0062 K2 A, #1746): dva klíče účtu, bez výchozí hodnoty */}
-      <OptionPlanAccountSettings values={values} saveAll={saveAll} />
+        {/* Plán opce QQQ (ADR-0062 K2 A, #1746): dva klíče účtu, bez výchozí hodnoty */}
+        <OptionPlanAccountSettings values={values} saveAll={saveAll} />
 
-      {/* Push na Telegram (#1175, #1284): hlavní vypínač + přepínače per druh =
+        {/* Push na Telegram (#1175, #1284): hlavní vypínač + přepínače per druh =
           serverová nastavení, ukládají se hned přes saveAll (chyba se ukáže) */}
-      <PushSettings values={values} saveAll={saveAll} cumdeltaSource={status.cumdelta_source} />
+        <PushSettings values={values} saveAll={saveAll} cumdeltaSource={status.cumdelta_source} />
 
-      {/* Scénáře dne (#1173): disk snímků + ruční úklid */}
-      <ScenarioSettings />
+        {/* Scénáře dne (#1173): disk snímků + ruční úklid */}
+        <ScenarioSettings />
 
-      <section aria-label="Vzhled">
-        <h2>Vzhled</h2>
-        <SettingRow help="Aplikuje se i ukládá okamžitě, bez tlačítka Uložit — je to čistě vizuální volba a čekání by u ní mátlo.">
-          <label>
-            Téma
-            <select
-              value={theme}
-              onChange={(event) => {
-                const next = event.target.value as Theme
-                setTheme(next) // aplikuje se okamžitě, bez restartu (AC)
-                put('theme', next)
-              }}
-            >
-              <option value="dark">Dark</option>
-              <option value="light">Light</option>
-            </select>
-          </label>
-        </SettingRow>
-        <SettingRow help="Jazyk textů v aplikaci.">
-          <label>
-            Jazyk
-            <select
-              value={String(value('language', 'cs'))}
-              onChange={(event) => edit('language', event.target.value)}
-            >
-              <option value="cs">Čeština</option>
-              <option value="en">English</option>
-            </select>
-          </label>
-        </SettingRow>
-      </section>
+        <section aria-label="Vzhled">
+          <h2>Vzhled</h2>
+          <SettingRow help="Aplikuje se i ukládá okamžitě, bez tlačítka Uložit — je to čistě vizuální volba a čekání by u ní mátlo.">
+            <label>
+              Téma
+              <select
+                value={theme}
+                onChange={(event) => {
+                  const next = event.target.value as Theme
+                  setTheme(next) // aplikuje se okamžitě, bez restartu (AC)
+                  put('theme', next)
+                }}
+              >
+                <option value="dark">Dark</option>
+                <option value="light">Light</option>
+              </select>
+            </label>
+          </SettingRow>
+          <SettingRow help="Jazyk textů v aplikaci.">
+            <label>
+              Jazyk
+              <select
+                value={String(value('language', 'cs'))}
+                onChange={(event) => edit('language', event.target.value)}
+              >
+                <option value="cs">Čeština</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+          </SettingRow>
+        </section>
 
-      <section aria-label="Seance">
-        <h2>Seance</h2>
-        <SettingRow help="Historické pole — markery seancí se generují automaticky z časů světových burz, tohle už se nepoužívá. Nevalidní JSON se neuloží.">
-          <label>
-            Seznam seancí (JSON)
-            {/* defaultValue se vyhodnotí při prvním renderu, kdy fetch settings
+        <section aria-label="Seance">
+          <h2>Seance</h2>
+          <SettingRow help="Historické pole — markery seancí se generují automaticky z časů světových burz, tohle už se nepoužívá. Nevalidní JSON se neuloží.">
+            <label>
+              Seznam seancí (JSON)
+              {/* defaultValue se vyhodnotí při prvním renderu, kdy fetch settings
                 ještě běží — klíč remountne textarea, jakmile se platná hodnota
                 (server / koncept / zahození konceptu) změní (#505) */}
-            <textarea
-              rows={3}
-              key={JSON.stringify(value('sessions', DEFAULT_SESSIONS))}
-              defaultValue={JSON.stringify(value('sessions', DEFAULT_SESSIONS))}
-              onBlur={(event) => {
-                try {
-                  const parsed: unknown = JSON.parse(event.target.value)
-                  // Beze změny žádný koncept — klik dovnitř a ven by jinak označil
-                  // „Neuloženo" a Uložit by zapsal defaulty přes serverovou hodnotu (#505)
-                  if (
-                    JSON.stringify(parsed) !== JSON.stringify(value('sessions', DEFAULT_SESSIONS))
-                  ) {
-                    edit('sessions', parsed)
+              <textarea
+                rows={3}
+                key={JSON.stringify(value('sessions', DEFAULT_SESSIONS))}
+                defaultValue={JSON.stringify(value('sessions', DEFAULT_SESSIONS))}
+                onBlur={(event) => {
+                  try {
+                    const parsed: unknown = JSON.parse(event.target.value)
+                    // Beze změny žádný koncept — klik dovnitř a ven by jinak označil
+                    // „Neuloženo" a Uložit by zapsal defaulty přes serverovou hodnotu (#505)
+                    if (
+                      JSON.stringify(parsed) !== JSON.stringify(value('sessions', DEFAULT_SESSIONS))
+                    ) {
+                      edit('sessions', parsed)
+                    }
+                  } catch {
+                    // Nevalidní JSON se do konceptu nedostane — pole zůstává k opravě
                   }
-                } catch {
-                  // Nevalidní JSON se do konceptu nedostane — pole zůstává k opravě
-                }
-              }}
-            />
-          </label>
-        </SettingRow>
-      </section>
+                }}
+              />
+            </label>
+          </SettingRow>
+        </section>
+      </WriteGuard>
 
       <div className="settings-actions">
         <button

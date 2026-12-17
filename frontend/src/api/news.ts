@@ -1,6 +1,6 @@
 /** SentimentLens (SPEC kap. 8): REST klient pro zprávy a index sentimentu. */
 import { API_BASE } from '../config'
-import { apiWrite } from './write'
+import { apiWrite, writeErrorText } from './write'
 
 export interface NewsRow {
   id: number
@@ -732,8 +732,8 @@ export async function explainNews(eventId: number): Promise<NewsExplainResult> {
       return { ok: false, error: detail }
     }
     return { ok: true, explanation: (await response.json()) as NewsExplanation }
-  } catch {
-    return { ok: false, error: 'API nedostupné' }
+  } catch (error) {
+    return { ok: false, error: writeErrorText(error, 'API nedostupné') }
   }
 }
 

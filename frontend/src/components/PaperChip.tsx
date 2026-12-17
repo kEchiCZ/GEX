@@ -4,6 +4,7 @@ engine ho ještě nezaložil) se nekreslí. */
 import { useState } from 'react'
 import { closePaperOrder, killPaper, modifyPaperOrder, orderLabel, resumePaper } from '../api/paper'
 import type { PaperAccount, PaperOrderRow } from '../api/paper'
+import { useCanWrite } from '../state/role'
 
 /** Inline úprava stopu/cíle (#1187 fáze 4) — posun dál od entry blokuje server. */
 function LevelsEditor({ order, onChanged }: { order: PaperOrderRow; onChanged: () => void }) {
@@ -13,12 +14,14 @@ function LevelsEditor({ order, onChanged }: { order: PaperOrderRow; onChanged: (
     order.target_price === null ? '' : String(order.target_price),
   )
   const [error, setError] = useState<string | null>(null)
+  const write = useCanWrite()
   if (!open) {
     return (
       <button
         type="button"
         className="chip"
-        title="Upravit stop / cíl"
+        title={write.title ?? 'Upravit stop / cíl'}
+        disabled={!write.canWrite}
         onClick={() => setOpen(true)}
       >
         ✎
@@ -83,6 +86,8 @@ export function PaperChip({
   symbol: string
   onChanged: () => void
 }) {
+  // Paper ordery zapisuje API: v prohlížení jsou tlačítka vypnutá (#1853)
+  const write = useCanWrite()
   if (account === null) return null
   const mine = [...account.open, ...account.working].filter((order) => order.symbol === symbol)
   const others = account.open.length + account.working.length - mine.length
@@ -113,7 +118,8 @@ export function PaperChip({
             <button
               type="button"
               className="chip"
-              title="Zruší čekající order / zavře pozici na open dalšího baru"
+              title={write.title ?? 'Zruší čekající order / zavře pozici na open dalšího baru'}
+              disabled={!write.canWrite}
               onClick={() => void closePaperOrder(order.id).then(() => onChanged())}
             >
               ✕ {order.status === 'open' ? 'Zavřít' : 'Zrušit'}
@@ -126,7 +132,10 @@ export function PaperChip({
         <button
           type="button"
           className="chip"
-          title={`Kill switch: ${account.halted_reason ?? ''}. Odblokuje nové ordery.`}
+          title={
+            write.title ?? `Kill switch: ${account.halted_reason ?? ''}. Odblokuje nové ordery.`
+          }
+          disabled={!write.canWrite}
           onClick={() => void resumePaper().then(() => onChanged())}
         >
           Odblokovat
@@ -135,7 +144,11 @@ export function PaperChip({
         <button
           type="button"
           className="chip paper-kill"
-          title="KILL SWITCH: zavře všechny paper pozice, zruší čekající ordery a zablokuje nové"
+          title={
+            write.title ??
+            'KILL SWITCH: zavře všechny paper pozice, zruší čekající ordery a zablokuje nové'
+          }
+          disabled={!write.canWrite}
           onClick={() => {
             if (
               !window.confirm('KILL SWITCH: zavřít všechny paper pozice a zablokovat nové ordery?')

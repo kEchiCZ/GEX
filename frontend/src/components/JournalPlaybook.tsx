@@ -9,10 +9,12 @@ odkazují a musí zůstat čitelné.
 import { useState } from 'react'
 import { createPlaybookItem, updatePlaybookItem } from '../api/journal'
 import type { PlaybookItem } from '../api/journal'
+import { useCanWrite } from '../state/role'
 
 function PlaybookCard({ item, onChanged }: { item: PlaybookItem; onChanged: () => void }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
+  const write = useCanWrite()
 
   const toggleActive = async () => {
     if (await updatePlaybookItem(item.id, { active: !item.active })) onChanged()
@@ -28,7 +30,12 @@ function PlaybookCard({ item, onChanged }: { item: PlaybookItem; onChanged: () =
         <strong>{item.name}</strong>
         <span className="muted">{item.key}</span>
         <span className="chip">{item.profile}</span>
-        <button className="chip" onClick={() => void toggleActive()}>
+        <button
+          className="chip"
+          onClick={() => void toggleActive()}
+          disabled={!write.canWrite}
+          title={write.title}
+        >
           {item.active ? 'Vyřadit' : 'Vrátit'}
         </button>
       </header>
@@ -77,6 +84,7 @@ export function JournalPlaybook({
   const [name, setName] = useState('')
   const [thesis, setThesis] = useState('')
   const [error, setError] = useState('')
+  const write = useCanWrite()
 
   const create = async () => {
     const created = await createPlaybookItem({
@@ -101,7 +109,12 @@ export function JournalPlaybook({
     <section className="journal-playbook" aria-label="PlayBook">
       <div className="journal-form-row">
         <h3>PlayBook</h3>
-        <button className="chip" onClick={() => setAdding((value) => !value)}>
+        <button
+          className="chip"
+          onClick={() => setAdding((value) => !value)}
+          disabled={!adding && !write.canWrite}
+          title={adding ? undefined : write.title}
+        >
           {adding ? 'Zrušit' : '+ Setup'}
         </button>
       </div>
@@ -131,7 +144,8 @@ export function JournalPlaybook({
           <button
             className="chip"
             onClick={() => void create()}
-            disabled={key.trim() === '' || name.trim() === ''}
+            disabled={key.trim() === '' || name.trim() === '' || !write.canWrite}
+            title={write.title}
           >
             Uložit
           </button>

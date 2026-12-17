@@ -8,6 +8,7 @@ dokud je pohled otevřený (ping řeší sidebar přes useAdhocPing).
 import { useEffect, useRef, useState } from 'react'
 import { API_BASE } from '../config'
 import { apiWrite } from '../api/write'
+import { roleSnapshot } from '../state/role'
 import { useAppState } from '../state/AppState'
 
 interface SearchMatch {
@@ -17,8 +18,10 @@ interface SearchMatch {
   kind?: 'futures' | 'equity'
 }
 
-/** Založení/prodloužení ad-hoc pohledu; chyby polyká — engine je zdroj pravdy. */
+/** Založení/prodloužení ad-hoc pohledu; chyby polyká — engine je zdroj pravdy.
+Stroj v prohlížení nesbírá (#1853): požadavek se neposílá, symbol se jen ukáže z dat. */
 export async function requestAdhoc(symbol: string): Promise<void> {
+  if (roleSnapshot().role === 'viewer') return
   try {
     await apiWrite(`${API_BASE}/adhoc/${symbol}`, { method: 'POST' })
   } catch {

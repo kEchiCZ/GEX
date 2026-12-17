@@ -17,6 +17,7 @@ import {
   submitReview,
 } from '../api/news'
 import type { CrowdRow, NewsRow, ReviewRow } from '../api/news'
+import { useCanWrite } from '../state/role'
 import { useNews } from '../hooks/useNews'
 import { BreakingNewsSection } from './BreakingNewsCard'
 import { NewsExplain } from './NewsExplain'
@@ -92,6 +93,8 @@ export function NewsRowItem({
   const [editing, setEditing] = useState(false)
   const [direction, setDirection] = useState<number>(row.sentiment_dir ?? 0)
   const [category, setCategory] = useState<string>(row.category ?? 'OTHER')
+  // Oprava klasifikace zapisuje: v prohlížení vypnutá (#1853)
+  const write = useCanWrite()
   const topicValue = asNumber(row.topic_value ?? null)
   return (
     <article
@@ -162,6 +165,8 @@ export function NewsRowItem({
         <span className="news-review-edit">
           <select
             aria-label="Oprava směru"
+            disabled={!write.canWrite}
+            title={write.title}
             value={direction}
             onChange={(event) => setDirection(Number(event.target.value))}
           >
@@ -171,6 +176,8 @@ export function NewsRowItem({
           </select>
           <select
             aria-label="Oprava kategorie"
+            disabled={!write.canWrite}
+            title={write.title}
             value={category}
             onChange={(event) => setCategory(event.target.value)}
           >
@@ -183,6 +190,8 @@ export function NewsRowItem({
           <button
             type="button"
             className="chip"
+            disabled={!write.canWrite}
+            title={write.title}
             onClick={() => {
               onCorrect(row.id, { direction, category })
               setEditing(false)

@@ -4,7 +4,7 @@ Scénář vzniká jen dopředu — na živém dni, s termínem dnes nebo v budou
 vyhodnocení dělá engine po settle termínu. Cíle se odvozují z geometrie
 anotace (obraty + koncový bod), uživatel je před uložením může upravit. */
 import { API_BASE } from '../config'
-import { apiWrite } from './write'
+import { apiWrite, writeErrorText } from './write'
 import type { AnnotationPayload } from '../annotations/model'
 
 export interface ScenarioPathPoint {
@@ -161,8 +161,8 @@ export async function createScenario(
       return { ok: false, error: detail }
     }
     return { ok: true, scenario: (await response.json()) as Scenario }
-  } catch {
-    return { ok: false, error: 'API nedostupné' }
+  } catch (error) {
+    return { ok: false, error: writeErrorText(error, 'API nedostupné') }
   }
 }
 
@@ -207,9 +207,12 @@ export async function cleanupScenarioImages(
   olderThanDays: number,
 ): Promise<{ removed: number; freed_bytes: number } | null> {
   try {
-    const response = await apiWrite(`${API_BASE}/scenarios/images?older_than_days=${olderThanDays}`, {
-      method: 'DELETE',
-    })
+    const response = await apiWrite(
+      `${API_BASE}/scenarios/images?older_than_days=${olderThanDays}`,
+      {
+        method: 'DELETE',
+      },
+    )
     if (!response.ok) return null
     return (await response.json()) as { removed: number; freed_bytes: number }
   } catch {

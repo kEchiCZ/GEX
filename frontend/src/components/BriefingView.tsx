@@ -57,6 +57,7 @@ import { contractCode, nextContractCode, shortDate } from '../api/calendar'
 import type { ExpiryPhase } from '../api/calendar'
 import { API_BASE } from '../config'
 import { apiWrite } from '../api/write'
+import { useCanWrite } from '../state/role'
 import { useExpiryCalendar } from './ExpiryPhaseChip'
 import { symbolRoot } from '../instrument/ticker'
 import { magnetGlyph, magnetLevel, magnetSentence } from '../instrument/magnet'
@@ -223,6 +224,7 @@ heatmapu. Pinovaný ticker (`ESU6`, #1191) dá celý řetěz, zdi i cenu v jeho 
 function PinnedContractHint({ root, code, next }: { root: string; code: string; next: string }) {
   const ticker = `${root}${code}`
   const [state, setState] = useState<'idle' | 'busy' | 'added' | 'exists' | 'error'>('idle')
+  const write = useCanWrite()
   const add = async () => {
     setState('busy')
     try {
@@ -252,7 +254,8 @@ function PinnedContractHint({ root, code, next }: { root: string; code: string; 
           type="button"
           className="chip"
           onClick={() => void add()}
-          disabled={state === 'busy'}
+          disabled={state === 'busy' || !write.canWrite}
+          title={write.title}
         >
           Přidat {ticker}
         </button>

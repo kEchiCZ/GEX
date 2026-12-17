@@ -25,6 +25,7 @@ import {
   trialUsageText,
 } from '../api/setupLibrary'
 import type { LibraryBrakes, LibraryCell, LibraryParams, UserStage } from '../api/setupLibrary'
+import { useCanWrite } from '../state/role'
 
 /** Celé číslo z pole formuláře; jinak null (prázdné, 2.5, text). */
 function parseInteger(text: string): number | null {
@@ -71,6 +72,7 @@ export function StageDialog({
   const [budgetR, setBudgetR] = useState(String(params.trialBudgetR))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const write = useCanWrite()
   const currentRef = useRef<HTMLInputElement>(null)
 
   // Fokus na platné stádium — klávesnicí jde hned šipkami vybrat jiné
@@ -276,7 +278,8 @@ export function StageDialog({
           <button
             type="button"
             className="chip active"
-            disabled={!canSave}
+            disabled={!canSave || !write.canWrite}
+            title={write.title}
             onClick={() => void save()}
           >
             {saving ? 'Ukládám…' : `${renew ? 'Obnovit zkoušku' : 'Uložit'}${nextVersion}`}

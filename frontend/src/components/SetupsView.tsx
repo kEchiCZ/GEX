@@ -18,6 +18,7 @@ import { CoachSetupsBlock } from './CoachSetupsBlock'
 import { usePersistentState } from '../state/persist'
 import type { SetupsTab } from '../state/AppState'
 import { SetupLibrary } from './SetupLibrary'
+import { useCanWrite } from '../state/role'
 
 function formatTs(iso: string | null): string {
   if (!iso) return '—'
@@ -36,6 +37,8 @@ function ReviewCell({
 }) {
   const [note, setNote] = useState(row.user_note ?? '')
   const [saving, setSaving] = useState(false)
+  // Hodnocení setupu je uživatelův záznam: v prohlížení vypnuté (#1853)
+  const write = useCanWrite()
 
   const save = async (rating: 1 | -1 | null) => {
     setSaving(true)
@@ -50,8 +53,8 @@ function ReviewCell({
       <button
         className={row.user_rating === 1 ? 'chip active' : 'chip'}
         aria-label={`Setup ${row.id} vyšel`}
-        title="Setup vyšel podle predikce"
-        disabled={saving}
+        title={write.title ?? 'Setup vyšel podle predikce'}
+        disabled={saving || !write.canWrite}
         onClick={() => void save(row.user_rating === 1 ? null : 1)}
       >
         👍
@@ -59,8 +62,8 @@ function ReviewCell({
       <button
         className={row.user_rating === -1 ? 'chip active' : 'chip'}
         aria-label={`Setup ${row.id} nevyšel`}
-        title="Setup nevyšel / byl zavádějící"
-        disabled={saving}
+        title={write.title ?? 'Setup nevyšel / byl zavádějící'}
+        disabled={saving || !write.canWrite}
         onClick={() => void save(row.user_rating === -1 ? null : -1)}
       >
         👎
@@ -70,6 +73,8 @@ function ReviewCell({
         placeholder="Poznámka"
         aria-label={`Poznámka k setupu ${row.id}`}
         maxLength={500}
+        disabled={!write.canWrite}
+        title={write.title}
         onChange={(event) => setNote(event.target.value)}
         onBlur={() => {
           if ((row.user_note ?? '') !== note.trim()) void save((row.user_rating as 1 | -1) ?? null)

@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchNewsSources, patchNewsSource } from '../api/news'
 import type { NewsSourceRow } from '../api/news'
 import { fetchSettings, putSetting } from '../api/settings'
+import { useCanWrite } from '../state/role'
+import { WriteGuard } from './ViewerBanner'
 
 const SOURCE_LABELS: Record<string, string> = {
   forexfactory: 'ForexFactory kalendář',
@@ -167,6 +169,7 @@ function ListEditor({
 
 export function NewsSourcesSection() {
   const [sources, setSources] = useState<NewsSourceRow[]>([])
+  const write = useCanWrite()
   const [lists, setLists] = useState<Record<string, string[]>>({})
   // Klíče, které uživatel už editoval: opožděná odpověď prvního načtení
   // (editory se vykreslí i před ní) je nesmí tiše přepsat starší verzí.
@@ -275,6 +278,8 @@ export function NewsSourcesSection() {
                   type="checkbox"
                   checked={row.enabled}
                   aria-label={`Zdroj ${SOURCE_LABELS[row.source] ?? row.source} aktivní`}
+                  disabled={!write.canWrite}
+                  title={write.title}
                   onChange={(event) => toggle(row.source, event.target.checked)}
                 />
               </td>
@@ -283,43 +288,45 @@ export function NewsSourcesSection() {
         </tbody>
       </table>
 
-      <div className="news-sources-editors">
-        <ListEditor
-          label="Bluesky kurátoři"
-          placeholder="handle nebo did:plc:…"
-          hint={
-            'Autoři, jejichž KAŽDÝ post se bere (handle nebo did:…).\n' +
-            'Checkbox položku dočasně vypne (vratné); ✕ ji smaže —\n' +
-            'smazané defaulty se už nevracejí.\n' +
-            'Projeví se za běhu do ~10 minut (bez restartu).'
-          }
-          stored={lists.news_bluesky_authors ?? EMPTY_LIST}
-          onSave={(next) => saveList('news_bluesky_authors', next)}
-        />
-        <ListEditor
-          label="Reddit subreddity"
-          placeholder="subreddit (bez r/)"
-          hint={
-            'Subreddity pro nativní RSS (bez r/).\n' +
-            'Checkbox položku dočasně vypne (vratné); ✕ ji smaže.\n' +
-            'Projeví se po restartu news-engine.'
-          }
-          stored={lists.news_reddit_subreddits ?? EMPTY_LIST}
-          onSave={(next) => saveList('news_reddit_subreddits', next)}
-        />
-        <ListEditor
-          label="Vlastní RSS feedy"
-          placeholder="https://example.com/feed.xml"
-          hint={
-            'Libovolné RSS/Atom feedy (plná URL).\n' +
-            'Checkbox položku dočasně vypne (vratné); ✕ ji smaže.\n' +
-            'V auditu se hlásí jako „Vlastní RSS feedy".\n' +
-            'Projeví se po restartu news-engine.'
-          }
-          stored={lists.news_rss_extra ?? EMPTY_LIST}
-          onSave={(next) => saveList('news_rss_extra', next)}
-        />
-      </div>
+      <WriteGuard>
+        <div className="news-sources-editors">
+          <ListEditor
+            label="Bluesky kurátoři"
+            placeholder="handle nebo did:plc:…"
+            hint={
+              'Autoři, jejichž KAŽDÝ post se bere (handle nebo did:…).\n' +
+              'Checkbox položku dočasně vypne (vratné); ✕ ji smaže —\n' +
+              'smazané defaulty se už nevracejí.\n' +
+              'Projeví se za běhu do ~10 minut (bez restartu).'
+            }
+            stored={lists.news_bluesky_authors ?? EMPTY_LIST}
+            onSave={(next) => saveList('news_bluesky_authors', next)}
+          />
+          <ListEditor
+            label="Reddit subreddity"
+            placeholder="subreddit (bez r/)"
+            hint={
+              'Subreddity pro nativní RSS (bez r/).\n' +
+              'Checkbox položku dočasně vypne (vratné); ✕ ji smaže.\n' +
+              'Projeví se po restartu news-engine.'
+            }
+            stored={lists.news_reddit_subreddits ?? EMPTY_LIST}
+            onSave={(next) => saveList('news_reddit_subreddits', next)}
+          />
+          <ListEditor
+            label="Vlastní RSS feedy"
+            placeholder="https://example.com/feed.xml"
+            hint={
+              'Libovolné RSS/Atom feedy (plná URL).\n' +
+              'Checkbox položku dočasně vypne (vratné); ✕ ji smaže.\n' +
+              'V auditu se hlásí jako „Vlastní RSS feedy".\n' +
+              'Projeví se po restartu news-engine.'
+            }
+            stored={lists.news_rss_extra ?? EMPTY_LIST}
+            onSave={(next) => saveList('news_rss_extra', next)}
+          />
+        </div>
+      </WriteGuard>
       <p className="muted">
         Bluesky kurátoři se načítají za běhu (~10 min); subreddity, vlastní feedy a vypnutí zdroje
         se čtou při startu news-engine.
