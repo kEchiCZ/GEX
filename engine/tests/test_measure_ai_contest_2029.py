@@ -93,8 +93,8 @@ def test_expiry_sessions_velky_patek(mod: Any) -> None:
     assert got == [dt.date(2008, 3, 20), dt.date(2008, 6, 20)]  # 21. 3. 2008 byl Velký pátek
 
 
-def test_prepare_daily_roll_a_bar_expirace(mod: Any, tmp_path: Path) -> None:
-    """Báze 1 % na novém kontraktu: mezera rollu ≈ 10 b a bar expirace dopočtený z indexu."""
+def _roll_csv(tmp_path: Path, *, after_shift: float = 0.0, carry: float = 0.01) -> tuple[int, Any]:
+    """Syntetická řada kolem expirace 20. 12. 2019: index 1000, báze nového kontraktu `carry`."""
     days = [d.date() for d in pd.bdate_range("2019-11-18", "2019-12-31")]
     days = [d for d in days if d not in (dt.date(2019, 11, 28), dt.date(2019, 12, 25))]
     expiry = dt.date(2019, 12, 20)
@@ -102,11 +102,10 @@ def test_prepare_daily_roll_a_bar_expirace(mod: Any, tmp_path: Path) -> None:
         {"date": days, "open": 1000.0, "high": 1004.0, "low": 996.0, "close": 1000.0}
     )
     fut = idx.copy()
-    carry = 0.01
     for k, d in enumerate(days):
         left = sum(1 for x in days if d < x <= expiry)  # seancí do expirace starého kontraktu
         after = sum(1 for x in days if expiry < x <= d)
-        basis = carry * left / 63 if d <= expiry else carry * (63 - after) / 63
+        basis = carry * left / 63 if d <= expiry else carry * (63 - after) / 63 + after_shift
         for col in ("open", "high", "low", "close"):
             fut.loc[k, col] = idx.loc[k, col] * (1 + basis)
     e = days.index(expiry)
@@ -114,22 +113,59 @@ def test_prepare_daily_roll_a_bar_expirace(mod: Any, tmp_path: Path) -> None:
     idx.loc[e, ["high", "low", "close"]] = [1010.0, 990.0, 992.0]
     idx.to_csv(tmp_path / "GSPC.csv", index=False)
     fut.to_csv(tmp_path / "ESF.csv", index=False)
+    return e, fut
+
+
+def test_prepare_daily_roll_a_bar_expirace(mod: Any, tmp_path: Path) -> None:
+    """Báze 1 % na novém kontraktu: mezera rollu z báze a bar expirace dopočtený z indexu."""
+    carry = 0.01
+    e, _ = _roll_csv(tmp_path)
 
     bars, splices = mod.prepare_daily("ES", tmp_path, dt.date(2019, 12, 31))
 
-    assert [s.expiry for s in splices] == [expiry]
+    assert [s.expiry for s in splices] == [dt.date(2019, 12, 20)]
     assert splices[0].first_new == dt.date(2019, 12, 23) and splices[0].rebuilt
     assert splices[0].rel == pytest.approx(carry, abs=2e-5)
-    assert bars.g[e] == 0.0 and bars.g[e + 1] == pytest.approx(carry * 992.0, abs=0.05)
-    assert bars.c[e] == pytest.approx(992.0, abs=0.05)  # close z indexu, ne SOQ
-    assert bars.h[e] == pytest.approx(1010.0, abs=0.05) and bars.lo[e] == pytest.approx(
-        990.0, abs=0.05
-    )
-    # v cenách „cena − g" na rollu žádný skok: nový kontrakt navazuje na index
+    r0 = 1 + carry * 2 / 63  # první roll řady: báze starého kontraktu z mediánu tří barů před
+    assert bars.c[e] == pytest.approx(992.0 * r0, abs=0.01)  # close z indexu, ne SOQ
+    assert bars.h[e] == pytest.approx(1010.0 * r0, abs=0.01)
+    assert bars.lo[e] == pytest.approx(990.0 * r0, abs=0.01)
+    assert bars.g[e] == 0.0
+    # v cenách „cena − g" navazuje nový kontrakt na starý: změna = pohyb indexu (992 → 1000)
+    # v cenách futures mínus jednodenní rozpad báze nového kontraktu
     u = bars.c - bars.g
-    assert u[e + 1] - u[e] == pytest.approx(
-        1000.0 * (1 + carry * 62 / 63) - carry * 992.0 - 992.0, abs=0.1
-    )
+    assert u[e + 1] - u[e] == pytest.approx(8.0 * (1 + carry) - carry * 1000.0 / 63, abs=0.05)
+
+
+def test_prepare_daily_bar_expirace_nezavisi_na_budoucnosti(mod: Any, tmp_path: Path) -> None:
+    e, _ = _roll_csv(tmp_path)
+    a, _ = mod.prepare_daily("ES", tmp_path, dt.date(2019, 12, 31))
+    _roll_csv(tmp_path, after_shift=0.004)  # jiné ceny nového kontraktu po rollu
+    b, _ = mod.prepare_daily("ES", tmp_path, dt.date(2019, 12, 31))
+    cut, _ = mod.prepare_daily("ES", tmp_path, dt.date(2019, 12, 20))  # data končí dnem expirace
+    for x, y, z in zip(
+        mod._arrays(a)[2:6], mod._arrays(b)[2:6], mod._arrays(cut)[2:6], strict=True
+    ):
+        assert np.array_equal(x[: e + 1], y[: e + 1]) and np.array_equal(x[: e + 1], z[: e + 1])
+    # báze nového kontraktu vyšší o 0,4 % → mezera vyšší o 0,4 % indexu, plus oprava o rozpad báze
+    assert b.g[e + 1] - a.g[e + 1] == pytest.approx(0.004 * 992.0 * (1 + 2 / 59), abs=0.01)
+
+
+def test_prepare_daily_radky_bez_ceny_a_roll_bez_indexu(mod: Any, tmp_path: Path) -> None:
+    e, fut = _roll_csv(tmp_path)
+    broken = fut.copy()
+    broken.loc[3, "close"] = np.nan
+    broken.to_csv(tmp_path / "ESF.csv", index=False)
+    bars, _ = mod.prepare_daily("ES", tmp_path, dt.date(2019, 12, 31))
+    assert len(bars) == len(fut) - 1 and "1 řádků bez ceny" in bars.notes[0]
+    assert np.isfinite(bars.c).all()
+
+    fut.to_csv(tmp_path / "ESF.csv", index=False)
+    idx = pd.read_csv(tmp_path / "GSPC.csv")
+    idx = idx.drop(index=[e + 1, e + 2, e + 3])  # index chybí ve třech barech po rollu
+    idx.to_csv(tmp_path / "GSPC.csv", index=False)
+    with pytest.raises(SystemExit, match="mezeru nejde určit"):
+        mod.prepare_daily("ES", tmp_path, dt.date(2019, 12, 31))
 
 
 def test_to_m5_sklada_minuty(mod: Any) -> None:
@@ -209,6 +245,31 @@ def test_roll_bez_fantomoveho_zisku(mod: Any) -> None:
     t = sim.all_trades()[0]
     assert t.rolls == 1
     assert sim.marks[-1][1] == pytest.approx(10_000.0 - 2 * t.units * 0.5)
+
+
+def test_spatny_stop_a_neplatna_cisla(mod: Any) -> None:
+    bars = _daily(mod, [100.0, 100.0, 90.0, 90.0], o=[100.0, 100.0, 94.0, 90.0])
+    wrong = {1: lambda s, i: s.buy(i, risk_pct=2.0, stop=95.0, tag="x")}  # open 94 je pod stopem
+    for usd in (None, 5.0):  # účet soutěže i pevná velikost příkaz odmítnou
+        sim = mod.Sim(bars, cost_points=0.5, usd_per_point=usd).run(_Script(wrong))
+        assert sim.all_trades() == [] and sim.rejected == 1
+    nan = {0: lambda s, i: s.buy(i, size_pct=100.0, stop=float("nan"), tag="x")}
+    with pytest.raises(ValueError, match="stop musí být kladné číslo"):
+        mod.Sim(bars, cost_points=0.5).run(_Script(nan))
+
+
+def test_obchod_se_skokem_uvnitr_se_hlasi(mod: Any) -> None:
+    bars = _m5(mod, "2025-01-06T00:00", 12)
+    bars.jumps = [(int(bars.t[5].astype("int64")), 0.01)]
+    acts = {
+        2: lambda s, i: s.buy(i, size_pct=100.0, tag="x"),
+        7: lambda s, i: s.close(s.positions[0]),
+    }
+    sim = mod.Sim(bars, cost_points=0.0).run(_Script(acts))
+    (line,) = mod.trades_over_jumps(sim)
+    assert "POZOR obchod x" in line and "+1.00%" in line
+    bars.jumps = [(int(bars.t[1].astype("int64")), 0.01)]  # skok před vstupem
+    assert mod.trades_over_jumps(sim) == ["  obchod se skokem ≥ 0,4 % uvnitř: žádný"]
 
 
 def test_pevna_velikost_v_usd(mod: Any) -> None:

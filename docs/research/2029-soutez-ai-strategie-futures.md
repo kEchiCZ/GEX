@@ -7,6 +7,8 @@
 > Tento dokument je zápis převodu na futures. Vznikl dřív, než byl na ES nebo NQ spočítán jediný výsledek
 > kterékoli ze čtyř strategií; čas sloučení je v historii gitu. Co bylo vidět dřív, je v oddíle
 > „Co už bylo vidět“. Výsledky doplní pozdější PR, text převodu se potom nemění.
+> Doplněno 17. 12. 2026 ještě před prvním během: opravy po nezávislé kontrole přepisu proti originálu
+> (oddíl „Kontroly“, odrážka o ověřovateli). Do té chvíle nebyl spočítán žádný výsledek na ES ani NQ.
 > Kód repozitáře se nepřebírá ani nespouští. Pravidla jsou přepsaná vlastním skriptem
 > `scripts/measure_ai_contest_2029.py`.
 > **Podle těchto pravidel se neobchoduje a měření nezasahuje do enginu.**
@@ -113,9 +115,16 @@ strategie):
 - **Řada drží kontrakt až do expirace.** Bar v den kvartální expirace je useknutý v 9:30 ET a jeho close
   je finální vypořádání; další bar je už nový kontrakt. Bar expirace se proto dopočítává z indexu
   (S&P 500, Nasdaq 100) v cenách starého kontraktu: close = close indexu × báze, high a low rozšířené
-  o rozpětí indexu.
+  o rozpětí indexu. Báze je medián tří barů před dnem expirace, zmenšený o rozpad báze odhadnutý
+  z minulého rollu, takže bar expirace nezávisí na žádném pozdějším baru.
 - **Mezera rollu** (nový − starý kontrakt) se odhaduje z báze futures / index: medián tří barů po rollu
-  mínus medián tří barů před dnem expirace, s opravou o lineární rozpad báze (63 seancí na kvartál).
+  proti bázi starého kontraktu v den expirace, s opravou o lineární rozpad báze (63 seancí na kvartál).
+  Je to jediné místo, kde příprava dat čte pozdější bary (nejvýš tři po rollu); skutečná mezera byla
+  v den rollu na trhu vidět. Roll, u kterého báze určit nejde, skript odmítne chybou.
+- **Řádky bez ceny** (prázdná nebo nulová hodnota) se vyřazují a jejich počet se vypisuje; do konce 2019
+  žádný není.
+- **Zarovnání s indexem:** po opravě data je korelace denních výnosů futures a indexu v každém roce
+  2000–2019 mezi 0,94 a 0,99, s posunem o den kolem nuly.
   Roční součty odpovídají rozdílu sazeb a dividend (ES 2006 +3,3 %, 2009 −2,3 %, 2019 +0,4 %; NQ 2006
   +4,8 %, 2012 −0,9 %). Proti skutečným mezerám z minutových barů (6 rollů 9/2024 – 12/2025): ES odhad
   0,74–1,01 % proti 0,83–1,24 %, NQ 0,90–1,16 % proti 0,99–1,38 %; odhad je v průměru asi o 0,07 % ceny
@@ -125,7 +134,8 @@ strategie):
   počítají ze skutečné ceny.
 
 Vstup „na dalším open“ je open další seance Globexu (18:00 ET). Signál z baru je známý nejpozději
-v 17:00 ET.
+v 17:00 ET. Sváteční seance Globexu v řadě nejsou: vstup po svátku se plní na open další seance NYSE
+a rozpětí sváteční seance se proti stopu netestuje.
 
 ### 5min bary (ChatGPT, Claude)
 
@@ -133,7 +143,11 @@ v 17:00 ET.
   má aspoň jednu minutu.
 - Mezery rollů se neodečítají: žádný obchod přes roll nedrží (ORB 9:30–12:00 ET, Tokio 19:30–21:30 ET,
   Londýn 4:00–8:00 ET nebo o hodinu později; kontrakt se mění mezi seancemi, 10. 12. 2026 v 16:01 ET).
-  Skoky ≥ 0,4 % mezi sousedními minutami skript vypisuje.
+  Skoky ≥ 0,4 % mezi sousedními minutami skript vypisuje a označí obchod, který má takový skok uvnitř.
+  Je-li příčinou roll nebo vadná data, a ne pohyb trhu, uvede se výsledek i bez takového obchodu.
+- Historie 20 pásem u ORB běží souvisle i přes začátek druhého období. Rozhodčí soutěže by při startu
+  1. 1. 2026 pásmo z 31. 12. 2025 vynechal (večer se neobchoduje), což je vlastnost jeho startu, ne
+  pravidla.
 - Partice za hranicí období skript nečte.
 
 ## Metriky
@@ -143,7 +157,7 @@ v 17:00 ET.
   ziskových měsíců a obchodů, počet obchodů, výnos po letech.
 - **1 mikro kontrakt:** denní čisté USD přes všechny obchodní dny (pozice oceněná denně), Sharpe × √252
   s chybou podle Lo (2002), t, největší propad a nejhorší den v USD. Po jednotlivých obchodech průměr
-  v bodech před náklady a po nich a t; u ORB a Clauda i v R (násobek vzdálenosti stopu). U Groka
+  v bodech před náklady a po nich a t; u obchodů se stopem i v R (násobek vzdálenosti stopu). U Groka
   je velikost třetiny mikra za každý průměr.
 - **Měřítko:** držení futures bez pravidla (1× účet při startu období, bez nákladů).
 - **Čtení:** čísla jsou popis. Za doklad hrany se bere totéž co u nohou v #1901: kladné první období
@@ -158,7 +172,14 @@ v 17:00 ET.
   začíná 19. 1. 2012 (první den cenového souboru autor nezveřejnil; se začátkem 3. 1. 2012 vyjde
   25 414 $ a 192 obchodů).
 - **Test uříznutí** (`check`): obchody a denní hodnoty účtu před hranicí jsou stejné na celých
-  i uříznutých datech, ve třech řezech pro každou strategii.
+  i uříznutých datech, ve třech řezech pro každou strategii. U denních strategií se navíc bary
+  připraví znovu z dat uříznutých v den řezu; lišit se smějí jen poslední tři bary (odhad mezery rollu).
+- **Nezávislý ověřovatel** (bez kontextu implementace) porovnal přepis s originálem řádek po řádku:
+  pravidla čtyř strategií i simulátor odpovídají a strategie čtou jen uzavřené bary. Opraveno podle
+  jeho nálezů ještě před prvním během: bar expirace závisel na třech barech po rollu; roll bez báze se
+  tiše přeskočil; řádek bez ceny mohl projít jako signál; pevná velikost neodmítala příkaz se stopem
+  na špatné straně; smrt účtu se nekontrolovala po stopu, který zavřel poslední obchod; částka v USD
+  na obchod u Groka nebyla vážená velikostí.
 - **Testy na syntetických datech** (`engine/tests/test_measure_ai_contest_2029.py`): plnění na dalším
   open, stop v ceně a na open za ním, velikost z rizika, strop páky, roll bez fantomového zisku, pravidla
   všech čtyř strategií, časy v Tokiu a Londýně včetně letního času, pojistka, oprava data a roll
