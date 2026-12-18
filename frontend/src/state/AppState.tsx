@@ -111,6 +111,9 @@ export interface PipelineStatus {
       a banner ji berou přes `state/role.ts` (#1853). */
   role?: 'active' | 'viewer' | null
   epoch?: number | null
+  /** Přepínač „IBKR na serveru“ ze souboru stroje (#1977); `false` = Gateway stojí záměrně,
+      stavová lišta ukáže „IBKR: vypnuto“ místo výpadku. `null` = soubor nejde přečíst. */
+  ibkr_on_server?: boolean | null
   /** Poslední minuta zapsaná enginem per symbol (ISO UTC, #1847); v prohlížení z potvrzení
       zastavení. Banner prohlížení z ní ukazuje, do kdy data sahají. */
   last_written_minute?: Record<string, string>

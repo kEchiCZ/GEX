@@ -1,7 +1,8 @@
 /** Sdílené tajemství API (#542) pro endpointy, které mění stav nebo exportují data.
 
-Dnes ho potřebují jen zálohy (`/backup/postgres`, `/backup/full`, #1801) — nesou
-celý nenahraditelný archiv, takže endpointy stojí za tokenem i uvnitř sítě. Do URL
+Potřebují ho zálohy (`/backup/postgres`, `/backup/full`, #1801) — nesou celý
+nenahraditelný archiv, takže endpointy stojí za tokenem i uvnitř sítě — a požadavky
+pro úlohy hostitele (`POST /instance/requests`, přihlášení IBKR na serveru #2027). Do URL
 nejde nikdy; nativní stažení dostane jednorázový lístek (`backup.ts`). Token se
 drží v localStorage prohlížeče, ne v buildu: v image frontendu by se dostal ke
 komukoli, kdo si stáhne bundle.

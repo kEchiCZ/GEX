@@ -30,6 +30,7 @@ import type { ProviderState } from '../instrument/providerstate'
 import { useAppState } from '../state/AppState'
 import type { Theme } from '../state/AppState'
 import { useCanWrite } from '../state/role'
+import { IbkrServerSettings } from './IbkrServerSettings'
 import { WriteGuard } from './ViewerBanner'
 
 interface NumberField {
@@ -352,6 +353,10 @@ Sběr dat se na ~1–2 minuty přeruší.`)
           )}
         </p>
       </section>
+
+      {/* Jen na stroji se službou Gateway (server); mimo WriteGuard: API přepínač i přihlášení
+          pouští i v prohlížení (#2027) */}
+      <IbkrServerSettings hasToken={apiToken.trim() !== ''} />
 
       {/* Náhrada IBKR Console (#705): read-only stav + události v prohlížeči.
           Editace host/port/client ID je výš — S konceptem a Uložit (#445),

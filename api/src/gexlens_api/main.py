@@ -524,8 +524,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return app_push.status()
 
     def status_snapshot() -> dict[str, object]:
-        """Snímek enginu s rolí a epochou stroje ze souboru (#1848): platí i bez enginu."""
-        return {**status_store.snapshot(), **role_fields(role_cache)}
+        """Snímek enginu s rolí, epochou a přepínačem „IBKR na serveru“ ze souborů stroje
+        (#1848, #1977): platí i bez enginu. Stavová lišta podle přepínače ukáže „IBKR: vypnuto“."""
+        return {
+            **status_store.snapshot(),
+            **role_fields(role_cache),
+            "ibkr_on_server": machine_settings.ibkr_on_server(),
+        }
 
     def publish_status() -> None:
         live_hub.publish("status", status_snapshot())
@@ -566,18 +571,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_store.replace(**fields)
         else:
             status_store.update(**fields)
-        snapshot = status_store.snapshot()
+        # Soubory stroje (role, přepínač IBKR) se čtou ve vlákně: bind mount ~20 ms (AGENTS.md)
+        snapshot = await asyncio.to_thread(status_snapshot)
         # Provozní alerty (#949 varianta B): status z enginu je jediné místo,
         # kde se o výpadku spojení a o došlém disku dozvíme. AlertEngine se
         # do #949 nikdy nevolal, takže obojí bylo neviditelné. Vyhodnocuje se
         # nad SNÍMKEM, ne nad `fields` — engine posílá jen změněné klíče.
+        # Vypnutý přepínač „IBKR na serveru“ zastavil Gateway záměrně (#1977); nečitelný
+        # soubor stroje (`None`) výpadek neskrývá.
         connection = snapshot.get("connection")
-        alert_engine.observe_connection(connection if isinstance(connection, str) else None)
+        alert_engine.observe_connection(
+            connection if isinstance(connection, str) else None,
+            ibkr_on_server=snapshot.get("ibkr_on_server") is not False,
+        )
         alert_engine.observe_disk(
             snapshot.get("disk_usage_bytes"), snapshot.get("disk_limit_bytes")
         )
-        role = await asyncio.to_thread(role_fields, role_cache)
-        live_hub.publish("status", {**snapshot, **role})
+        live_hub.publish("status", snapshot)
         return {"status": "ok"}
 
     @app.post("/internal/publish", dependencies=[Depends(require_token)])

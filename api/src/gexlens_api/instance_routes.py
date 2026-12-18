@@ -43,6 +43,7 @@ from gexlens_engine.instance import (
     build_sha,
     local_dir,
     migrate_machine_settings,
+    read_ibkr_on_server,
     read_instance,
     read_local_object,
     read_machine_file,
@@ -277,6 +278,17 @@ class MachineSettingsStore:
     def error_text(self, exc: InstanceError) -> str:
         return error_text(exc, self._data_dir)
 
+    def ibkr_on_server(self) -> bool | None:
+        """Přepínač „IBKR na serveru“ pro `/status`, `GET /instance` a hlídač výpadku (#1977).
+
+        Bez souboru nebo klíče zapnuto (`read_ibkr_on_server`); `None` = soubor nejde přečíst
+        (chybu ukáže `GET /instance`), hlídač pak výpadek hlásí jako dřív.
+        """
+        try:
+            return read_ibkr_on_server(self._data_dir)
+        except InstanceError:
+            return None
+
     def peer_url(self) -> str | None:
         """Adresa druhého stroje; neplatný soubor = `None` (chybu ukáže `GET /instance`)."""
         try:
@@ -434,6 +446,7 @@ def build_instance_router(
             "engine": snapshot.get("engine"),
             "last_written_minute": snapshot.get("last_written_minute"),
             "peer_url": settings.get(PEER_URL_KEY),
+            "ibkr_on_server": machine.ibkr_on_server(),
             "gateway_state": local["gateway_state"],
             "idle": local["idle"],
             "last_request": request,

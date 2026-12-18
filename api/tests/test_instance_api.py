@@ -318,6 +318,69 @@ def test_engine_v_prohlizeni_nahradi_cely_snimek_statusu(client: TestClient) -> 
     assert client.get("/instance").json()["last_written_minute"] == {"ES": "2026-12-02T15:29:00Z"}
 
 
+@pytest.mark.parametrize(
+    ("machine", "ibkr_on_server"),
+    [
+        # PC: soubor stroje bez klíče nebo vůbec žádný = zapnuto, výpadek se hlásí dál
+        (None, True),
+        ({"peer_url": PEER}, True),
+        ({"ibkr_on_server": True}, True),
+        ({"ibkr_on_server": False}, False),
+    ],
+)
+def test_vypadek_ibkr_pri_otevrenem_trhu_podle_prepinace(
+    client: TestClient,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: dict[str, object] | None,
+    ibkr_on_server: bool,
+) -> None:
+    """#1977: vypnutý přepínač „IBKR na serveru“ = Gateway stojí záměrně, ne výpadek.
+
+    `/status`, WS `status` a `GET /instance` nesou přepínač (stavová lišta „IBKR: vypnuto“,
+    sekce Settings); hlídač výpadku ho čte z téhož snímku.
+    """
+    # Test zapojení, ne rozvrhu (vzor test_internal): trh otevřený bez ohledu na den běhu
+    monkeypatch.setattr("gexlens_api.alerts.is_market_closed", lambda _now: False)
+    if machine is not None:
+        write_json(local(settings) / "instance_settings.json", machine)
+    fired: list[dict[str, object]] = []
+    client.app.state.live_hub.alert_listeners.append(fired.append)  # type: ignore[attr-defined]
+
+    with client.websocket_connect("/ws/live") as ws:
+        ws.send_json({"action": "subscribe", "channels": ["status"]})
+        ws.receive_json()  # ack
+        client.post(
+            "/internal/status", json={"engine": "online", "connection": "connected"}, headers=AUTH
+        )
+        ws.receive_json()
+        client.post("/internal/status", json={"connection": "disconnected"}, headers=AUTH)
+        pushed = ws.receive_json()["data"]
+
+    assert pushed["ibkr_on_server"] is ibkr_on_server
+    assert client.get("/status").json()["ibkr_on_server"] is ibkr_on_server
+    assert client.get("/instance").json()["ibkr_on_server"] is ibkr_on_server
+    assert [alert["kind"] for alert in fired] == ([] if not ibkr_on_server else ["disconnect"])
+
+
+def test_necitelny_soubor_stroje_vypadek_neskryje(
+    client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Přepínač se z poškozeného souboru nehádá (`None`): výpadek se hlásí jako dřív."""
+    monkeypatch.setattr("gexlens_api.alerts.is_market_closed", lambda _now: False)
+    (local(settings) / "instance_settings.json").write_text("{", encoding="utf-8")
+    fired: list[dict[str, object]] = []
+    client.app.state.live_hub.alert_listeners.append(fired.append)  # type: ignore[attr-defined]
+
+    client.post("/internal/status", json={"connection": "disconnected"}, headers=AUTH)
+
+    assert client.get("/status").json()["ibkr_on_server"] is None
+    instance = client.get("/instance").json()
+    assert instance["ibkr_on_server"] is None
+    assert "instance_settings.json" in instance["errors"]
+    assert [alert["kind"] for alert in fired] == ["disconnect"]
+
+
 # ── požadavky z UI pro úlohy hostitele ──────────────────────────────────────────────────
 
 
