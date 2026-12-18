@@ -35,11 +35,22 @@ class AlertEngine:
         self._disconnected = False
         self._disk_over = False
 
-    def observe_connection(self, connection: str | None, *, now: dt.datetime | None = None) -> bool:
+    def observe_connection(
+        self,
+        connection: str | None,
+        *,
+        ibkr_on_server: bool = True,
+        now: dt.datetime | None = None,
+    ) -> bool:
         """Sleduje stav spojení; vystřelí JEN při přechodu do odpojeno.
 
         `None` (engine stav neposlal) se ignoruje — chybějící údaj není výpadek,
         jinak by každý neúplný status zvonil.
+
+        Vypnutý přepínač „IBKR na serveru“ (`ibkr_on_server=False`, #1977) znamená záměrně
+        zastavenou IB Gateway (služba Gateway, #1850): stroj jede přes tasty a odpojené IBKR
+        není výpadek. Hrana se nenatahuje stejně jako při zavřeném trhu, takže po zapnutí
+        přepínače se výpadek ohlásí, dokud se Gateway nepřihlásí.
 
         Při zavřeném trhu podle rozvrhu CME (#1307; víkend, denní pauza) se
         nehlásí: sběr dat nestojí, protože žádná data nejsou (údržba IBKR
@@ -53,6 +64,8 @@ class AlertEngine:
             self._disconnected = False
             return False
         if self._disconnected:
+            return False
+        if not ibkr_on_server:
             return False
         if is_market_closed(now if now is not None else dt.datetime.now(dt.UTC)):
             return False

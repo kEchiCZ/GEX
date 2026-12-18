@@ -156,6 +156,31 @@ async def test_vypadek_spojeni_strili_jen_na_hrane() -> None:
     assert "disconnected" in str(messages[0]["message"])
 
 
+async def test_vypnuty_prepinac_ibkr_na_serveru_vypadek_nehlasi_zapnuty_ano() -> None:
+    """#1977: vypnutý přepínač „IBKR na serveru“ zastavil Gateway záměrně (služba Gateway,
+    #1850), stroj jede přes tasty. Odpojené IBKR při otevřeném trhu není výpadek; hrana se
+    nenatahuje, takže po zapnutí se výpadek ohlásí, dokud se Gateway nepřihlásí."""
+    hub = LiveHub()
+    subscriber_id, queue = hub.register()
+    hub.subscribe(subscriber_id, ["alerts"])
+    engine = AlertEngine(hub)
+
+    assert engine.observe_connection("connected", now=OPEN_THURSDAY) is False
+    for minute in range(3):
+        fired = engine.observe_connection(
+            "disconnected",
+            ibkr_on_server=False,
+            now=OPEN_THURSDAY + dt.timedelta(minutes=minute + 1),
+        )
+        assert fired is False
+    assert _drain(queue) == []
+
+    later = OPEN_THURSDAY + dt.timedelta(minutes=10)
+    assert engine.observe_connection("disconnected", ibkr_on_server=True, now=later) is True
+    assert engine.observe_connection("connecting", now=later + dt.timedelta(minutes=1)) is False
+    assert [m["kind"] for m in _drain(queue)] == ["disconnect"]
+
+
 async def test_vypadek_spojeni_pri_zavrenem_trhu_nezvoni_trvajici_po_otevreni_ano() -> None:
     """#1307: údržba IBKR o víkendu nebo denní odpojení kolem 00:00 UTC není
     výpadek sběru — žádná data nejsou. Trvá-li výpadek i po otevření v neděli
