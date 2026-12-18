@@ -9,14 +9,14 @@
 
 ## Shrnutí
 
-- **Pravidlo:** po seanci, která zavřela ve spodní pětině svého rozpětí (IBS < 0,2), nákup 1 mikra na
-  open další obchodní seance. Výstup na open po seanci s IBS > 0,5, nejpozději po dvou seancích.
-  Stop 2,5× denní ATR(20) pod závěrem signální seance.
-- **Bar seance** se skládá z minut aplikace: open, maximum a minimum z celé seance Globexu, závěr
+- **Pravidlo:** po obchodním dni, který zavřel ve spodní pětině svého rozpětí (IBS < 0,2), nákup
+  1 mikra na open dalšího baru. Výstup na open po dni s IBS > 0,5, nejpozději po dvou dnech.
+  Stop 2,5× denní ATR(20) pod závěrem dne signálu.
+- **Denní bar** se skládá z minut aplikace: open, maximum a minimum z celé seance Globexu, závěr
   z poslední minuty před settle. Na datech do 25. 11. 2026 dává tato stavba stejný stav IBS < 0,2 jako
   měřená řada v 97,8 % seancí (ES) a 98,8 % (NQ).
-- **Měří se** od seance 27. 11. 2026, pro ES (MES) a NQ (MNQ) zvlášť, v USD na 1 mikro po nákladech
-  (MES 3,72 $, MNQ 2,22 $ za obchod).
+- **Měří se** od 27. 11. 2026, pro ES (MES) a NQ (MNQ) zvlášť, v USD na 1 mikro po nákladech
+  (dnes MES 3,72 $, MNQ 2,22 $ za obchod).
 - **Kontrolní body:** 60 a 126 seancí jen na kolaps, verdikt poprvé po 252 seancích (29. 11. 2027).
   Meze jsou spočítané předem z chyby Sharpe.
 - **Co rok umí:** při Sharpe 0,92 z měření (MES, 2020–2026) doloží rok kladnou hranu jen ve 23 %
@@ -27,30 +27,52 @@
 - Setup `slaby_zaver`, varianta `v1`, **verze definice 1**. Změna čehokoli v tomto zápisu je nová verze
   definice s vlastní řadou od svého začátku (ADR-0064 bod 7).
 - Instrumenty: ES (obchod 1 MES, 5 $ za bod) a NQ (1 MNQ, 2 $ za bod), každý zvlášť.
-- Časy jsou v ET. Seance končí v 17:00 ET = 23:00 SEČ, další začíná v 18:00 ET = 0:00 SEČ (v týdnech,
-  kdy mají USA letní čas a Evropa ne, o hodinu dřív).
+- Časy jsou v ET. Obchodování seance končí v 17:00 ET = 23:00 SEČ, další začíná v 18:00 ET = 0:00 SEČ
+  (v týdnech, kdy mají USA letní čas a Evropa ne, o hodinu dřív).
+- „Obchodní den“ je den s `compute/settle.is_trading_session`. Jiný test obchodního dne se nepoužívá.
 
 ## Data
 
-### Bar seance
+### Bar obchodního dne
 
-Pro obchodní den D (`compute/settle.is_trading_session(D)`) tvoří bar minuty z
-`data/derived/{symbol}/bars` s `session_bounds(D)[0] ≤ ts_min < session_bounds(D)[1]`, tedy od 18:00 ET
-předchozího dne do 17:00 ET dne D (ve zkrácené seanci do 13:15 ET):
+Bar obchodního dne D tvoří všechny uložené minuty z `data/derived/{symbol}/bars` s
+`začátek(D) ≤ ts_min < konec(D)`:
+
+```
+konec(D)   = session_bounds(D)[1]            18:00 ET dne D
+začátek(D) = session_bounds(D)[0]            18:00 ET předchozího dne
+           = session_bounds(S)[0]            když těsně před D leží sváteční dny pondělí až čtvrtek;
+                                             S je první z nich
+```
 
 | Pole | Hodnota |
 |---|---|
-| open `O` | open první uložené minuty seance |
-| maximum `H`, minimum `L` | největší high a nejmenší low ze všech minut seance |
+| open `O` | open první uložené minuty baru |
+| maximum `H`, minimum `L` | největší high a nejmenší low ze všech minut baru |
 | závěr `C` | close poslední minuty s `ts_min < settle_ts(D)` (16:00 ET, zkrácená seance 13:00 ET) |
 
 - Minuta se štítkem `ts_min` pokrývá `[ts_min, ts_min + 1 min)`, takže poslední minuta před settle
   končí přesně v settle.
-- Bar se skládá po skončení seance a čte jen minuty seance D. Vstup se plní na minutě s
-  `ts_min ≥ session_bounds(D)[1]`, rozhodnutí tedy nikdy nečte bar, na kterém se plní.
-- Den mimo `is_trading_session` (víkend, svátek včetně sváteční seance Globexu) bar nemá.
-- Seance bez jediné minuty před settle bar nemá a zapíše se jako mezera dat. Seance, které chybí
-  první minuta nebo poslední minuta před settle, bar má a nese příznak „neúplný“.
+- Do baru patří i hodina po settle a hodinová pauza 17:00 až 18:00 ET (běžně bez minut).
+- **Sváteční seance Globexu** v pondělí až čtvrtek patří k baru následujícího obchodního dne, jako
+  v měřené řadě. Sváteční seance před víkendem (svátek v pátek) nepatří do žádného baru (ADR-0064
+  bod 4).
+- Zkrácená seance je obchodní den; obchoduje se do 13:15 ET a závěr je před settle ve 13:00 ET.
+- Bar se skládá nejdřív 15 minut po konci obchodování dne D (17:15 ET, zkrácená seance 13:30 ET)
+  a čte jen minuty baru D.
+- Den bez jediné minuty před settle bar nemá a zapíše se jako mezera dat. Den, kterému chybí první
+  minuta nebo poslední minuta před settle, bar má a nese příznak „neúplný“.
+
+**Další bar** po dni D je bar nejbližšího dalšího obchodního dne D⁺. Jeho **první minuta** je první
+uložená minuta s `ts_min ≥ začátek(D⁺)`. Platí `začátek(D⁺) ≥ konec(D)`, takže rozhodnutí o dni D
+nikdy nečte minutu, na které se plní.
+
+| Den D | Další bar začíná |
+|---|---|
+| běžný den | týž večer v 18:00 ET |
+| pátek | v neděli v 18:00 ET |
+| den před svátkem v pondělí až čtvrtek | týž večer v 18:00 ET (open sváteční seance) |
+| čtvrtek před svátkem v pátek | v neděli v 18:00 ET |
 
 ### Ceny přes roll
 
@@ -62,94 +84,104 @@ G(t)  = součet mezer všech hranic s časem ≤ t
 P′(t) = P(t) − G(t)          („upravená cena“)
 ```
 
-Všechno, co srovnává ceny z různých časů (bar seance, ATR, stop, výsledek obchodu), se počítá
+Všechno, co srovnává ceny z různých časů (denní bar, ATR, stop, výsledek obchodu), se počítá
 v upravených cenách. Bar se skládá z upravených minut. Skutečná cena stopu v běžícím kontraktu je
 `stop′ + G(teď)`.
 
 Deklarované hranice k 18. 12. 2026: ES 2026-12-10T21:01 UTC (+63,50 b), NQ 2026-12-10T21:02 UTC
 (+276,75 b). Mezi začátkem historie pro ATR (29. 10. 2026) a touto hranicí jiný roll není.
 
+Od dne rollu do deklarace jeho hranice se nevyhodnocuje nic, ani stop. Po deklaraci se dny
+dopočítají z uložených minut stejným postupem.
+
 ## Pravidlo
 
-Značení: `D` je obchodní seance s barem, `D−1` předchozí taková seance, `D⁺` nejbližší obchodní
-seance po D podle kalendáře.
+Značení: `D` je obchodní den s barem, `D−1` předchozí takový den.
 
 ```
 IBS(D) = (C′ − L′) / (H′ − L′)
 TR(D)  = max(H′(D), C′(D−1)) − min(L′(D), C′(D−1))
-ATR(D) = prostý průměr TR posledních 20 seancí včetně D      (potřebuje 21 barů)
+ATR(D) = prostý průměr TR posledních 20 dnů s barem včetně D      (potřebuje 21 barů)
 ```
 
-**Rozhodnutí po skončení seance D**, v tomto pořadí:
+**Rozhodnutí o dni D**, v tomto pořadí:
 
-1. Seance bez baru nebo s `H′ = L′`: žádné rozhodnutí, ani výstup. Seance s barem se do doby držení
-   počítá, seance bez baru ne.
-2. **Obchod je otevřený:** je-li `IBS(D) > 0,5`, nebo je-li D aspoň druhá seance s barem od seance
-   vstupu včetně, obchod se zavře na open první uložené minuty s `ts_min ≥ session_bounds(D⁺)[0]`. Nový
-   signál v tomto kroku nevzniká, ani když se obchod zavírá.
-3. **Bez pozice:** je-li `IBS(D) < 0,2`, existuje 21 barů a `ATR(D) > 0`, vzniká signál se stopem
-   `stop′ = C′(D) − 2,5 × ATR(D)`. Signál nevznikne, kdyby `C(D) − 2,5 × ATR(D) ≤ 0`.
+1. Den bez baru nebo s `H′ = L′`: žádné rozhodnutí, ani výstup. Den s barem se do doby držení
+   počítá, den bez baru ne.
+2. **Obchod je otevřený:** je-li `IBS(D) > 0,5`, obchod se zavře s důvodem „pravidlo“. Jinak, je-li
+   D aspoň druhý den s barem od dne vstupu včetně, zavře se s důvodem „čas“. Zavírá se na open první
+   minuty dalšího baru. Nový signál v tomto kroku nevzniká, ani když se obchod zavírá.
+3. **Bez pozice a bez čekajícího signálu:** je-li `IBS(D) < 0,2`, existuje 21 barů a `ATR(D) > 0`,
+   vzniká signál se stopem `stop′ = C′(D) − 2,5 × ATR(D)`. Signál nevznikne, kdyby
+   `C(D) − 2,5 × ATR(D) ≤ 0`.
 
-**Vstup:** open první uložené minuty `m` s `ts_min ≥ session_bounds(D⁺)[0]`. Je-li `open′(m) ≤ stop′`,
-obchod nevznikne a signál se zapíše jako neprovedený.
+**Vstup:** open první minuty `m` dalšího baru. Je-li `open′(m) ≤ stop′`, obchod nevznikne a signál
+se zapíše jako neprovedený. Den vstupu je obchodní den, do jehož baru minuta `m` patří.
 
 **Stop:** každá uložená minuta od `m` včetně, v pořadí času, dokud je obchod otevřený: je-li
 `low′ ≤ stop′`, obchod končí za `min(stop′, open′)` té minuty. Platí pro všechny uložené minuty, tedy
-i pro hodinu po settle, první minutu po pauze a po víkendu a pro sváteční seanci Globexu.
+i pro hodinu po settle, první minutu po pauze a po víkendu a pro sváteční seanci, včetně té, která
+do žádného baru nepatří.
 
 **Pořadí na jedné minutě:** výstup pravidlem nebo časem na open → vstup na open → test stopu minimem
-minuty. Výstup pravidlem má před stopem na témže open přednost; cena je stejná.
+minuty. Výstup pravidlem nebo časem má před stopem na témže open přednost; cena je stejná.
 
 **Roll uvnitř obchodu:** obchod otevřený před hranicí, který končí na minutě hranice nebo později,
 platí jeden náklad navíc. Stop se v upravených cenách nemění.
 
-**Výsledek obchodu** (hodnota bodu `b` = 5 $ MES, 2 $ MNQ; náklad `n` =
-`setup_summary.round_trip_cost_usd` se skluzem na stranu, dnes 3,72 $ MES a 2,22 $ MNQ; `r` = počet
-rollů uvnitř obchodu):
+**Výsledek obchodu** (hodnota bodu `b` = 5 $ MES, 2 $ MNQ; `n` = náklad obchodu; `r` = počet rollů
+uvnitř obchodu):
 
 ```
 USD = (výstup′ − vstup′) × b − n × (1 + r)
 R   = USD / ((vstup′ − stop′) × b)
 ```
 
-Ceny se nezaokrouhlují na tick (stop ani plnění na stopu), stejně jako v měření.
+- Náklad `n` počítá `setup_summary.round_trip_cost_usd` se skluzem na stranu a s poplatkem mikra
+  z verze parametrů platné v čase vstupu (ADR-0033). Dnes je to 3,72 $ MES a 2,22 $ MNQ, stejně
+  jako v měření. Uloží se k obchodu a později se nepřepisuje.
+- Ceny se nezaokrouhlují na tick (stop ani plnění na stopu), stejně jako v měření.
 
 ## Co se ukládá a počítá
 
-- **Řádek obchodu:** seance signálu, IBS a ATR signálu, stop, čas a cena vstupu, čas a cena výstupu,
-  důvod (stop, pravidlo, čas, neproveden), mezery rollů uvnitř obchodu, náklad, USD a R.
-- **Denní řada** hodnoty 1 mikra `x(D)` pro každou obchodní seanci od 27. 11. 2026 podle kalendáře,
-  i když v ní není pozice (pak 0 $):
+- **Řádek obchodu:** den signálu, IBS a ATR signálu, stop, čas a cena vstupu, čas a cena výstupu,
+  důvod (stop, pravidlo, čas), mezery rollů uvnitř obchodu, náklad, USD, R a čas výpočtu.
+- **Neprovedený signál** se zapíše s důvodem, ale není to obchod: do počtu, úspěšnosti, ΣR, USD ani
+  do denní řady nevstupuje. Karta ukazuje jejich počet zvlášť.
+- **Denní řada** hodnoty 1 mikra `x(D)` pro každý obchodní den od 27. 11. 2026 podle kalendáře,
+  i když v něm není pozice (pak 0 $):
 
 ```
-V(D) = součet USD obchodů uzavřených do konce seance D
+V(D) = součet USD obchodů uzavřených do konce dne D
        + u otevřeného obchodu (C′(D) − vstup′) × b − n × (1 + r dosud)
-x(D) = V(D) − V(předchozí obchodní seance),   před začátkem V = 0
+x(D) = V(D) − V(předchozí obchodní den),   před začátkem V = 0
 ```
 
-  Náklad se strhává v seanci vstupu. Událost ve sváteční seanci patří nejbližší další obchodní
-  seanci. Seance bez baru oceňuje otevřený obchod posledním známým závěrem.
+  Náklad se strhává v den vstupu. Vstup, výstup i stop patří obchodnímu dni, do jehož baru jejich
+  minuta patří; minuta mimo bary (sváteční seance před víkendem) nejbližšímu dalšímu obchodnímu dni.
+  Den bez baru oceňuje otevřený obchod posledním známým závěrem.
 - **Metriky karty** (varianta × instrument): počet obchodů, podíl ziskových (USD > 0), ΣR a průměr R,
   Σ USD, největší propad denní řady (vrchol se počítá od nuly), nejhorší den, Sharpe a jeho chyba, t.
 
 ```
 Sharpe = průměr(x) / směrodatná odchylka(x, ddof=1) × √252
-chyba  = √((1 + Sharpe² / 504) × 252 / n)          (Lo 2002, n = počet seancí řady)
+chyba  = √((1 + Sharpe² / 504) × 252 / n)          (Lo 2002, n = počet dnů řady)
 t      = Sharpe × √(n / 252)
 ```
 
-- **Měřítko držení:** 1 mikro koupené na open první minuty seance 27. 11. 2026 a držené bez nákladů,
-  oceněné závěrem každé seance v upravených cenách. Je to popis, ne kritérium.
+- **Měřítko držení:** 1 mikro koupené na open první minuty baru 27. 11. 2026 a držené bez nákladů,
+  oceněné závěrem každého dne v upravených cenách. Je to popis, ne kritérium.
 - Sharpe denního setupu nejde srovnat se Sharpe setupů z ADR-0030 (ten vynechává seance bez
   uzavřeného obchodu).
 
 ## Začátek měření a kontrolní body
 
-- První seance s rozhodnutím je **27. 11. 2026** (zkrácená seance po Dni díkůvzdání; 26. 11. obchodní
-  seance není). Řada začíná bez pozice. Bary 29. 10. až 25. 11. 2026 slouží jen jako historie ATR.
-- První možný vstup je open seance 30. 11. 2026 (neděle 29. 11. v 18:00 ET).
-- Počítají se obchodní seance podle `is_trading_session`, tedy z kalendáře: včetně zkrácených seancí
-  a seancí, kde by bary chyběly. Závazné je datum bodu.
+- První den s rozhodnutím je **27. 11. 2026** (zkrácená seance po Dni díkůvzdání). Jeho bar začíná
+  sváteční seancí 26. 11. (středa 25. 11. v 18:00 ET). Řada začíná bez pozice. Bary 29. 10. až
+  25. 11. 2026 slouží jen jako historie ATR.
+- První možný vstup je open baru 30. 11. 2026 (neděle 29. 11. v 18:00 ET).
+- Počítají se obchodní dny podle kalendáře: včetně zkrácených seancí a dnů, kde by bary chyběly.
+  Závazné je datum bodu.
 
 | Kontrolní bod | Seancí | Co se vyhodnotí |
 |---|---|---|
@@ -162,7 +194,9 @@ Stejný začátek a stejná data bodů má dopředné měření #1901.
 
 ## Meze verdiktu
 
-Kritéria se počítají z denní řady každé řady zvlášť (v1 × MES, v1 × MNQ), jednostranně na 95 %:
+Kritéria se počítají z denní řady každé řady zvlášť (v1 × MES, v1 × MNQ). „Doloženo“ a „zamítnuto“
+jsou jednostranné testy na 95 %; kolaps má přísnější mez t < −1,96 (jednostranně 97,5 %), stejnou
+jako v #1901:
 
 ```
 kolaps:                      t < −1,96                           (každý kontrolní bod)
@@ -229,14 +263,21 @@ Pravděpodobnost výsledku jednoho pohledu podle toho, jaký Sharpe má pravidlo
 
 | Věc | Měření #2029 | v1 v aplikaci | Proč |
 |---|---|---|---|
-| Bar | denní řada Yahoo (seance Globexu, závěr = vypořádací cena) | minuty aplikace: maximum a minimum z celé seance, závěr před settle | jiný zdroj; shoda stavu IBS < 0,2 je 97,8 % (ES) a 98,8 % (NQ), IBS > 0,5 98,6 % |
+| Bar | denní řada Yahoo (seance Globexu, závěr = vypořádací cena) | minuty aplikace: maximum a minimum z celé seance, závěr před settle | jiný zdroj; shoda stavu IBS < 0,2 je 97,8 % (ES) a 98,8 % (NQ), IBS > 0,5 98,6 % a 98,8 % |
 | Stop | proti rozpětí denního baru | proti každé minutě | přesnější čas; mezera mezi minutami se plní na open minuty |
-| Sváteční seance Globexu | v řadě není, stop se v ní netestuje | bar nemá, stop se testuje | skutečný stop by platil (ADR-0064 bod 4) |
+| Sváteční seance v pondělí až čtvrtek | součást baru dalšího obchodního dne | stejně | — |
+| Sváteční seance před víkendem | v řadě není, stop se v ní netestuje | bar nemá, stop se testuje | skutečný stop by platil (ADR-0064 bod 4) |
 | Mezera rollu | odhad z báze proti indexu | open první minuty nového kontraktu − close předchozí minuty | aplikace index nemá; obojí je odhad |
 | Vstup na open pod stopem | u příkazu se zastropovanou velikostí obchod vznikl a hned skončil (výsledek = −náklad) | obchod nevznikne | jedno chování pro všechny signály; rozdíl je nejvýš náklad jednoho obchodu |
+| Náklad | pevně 0,744 b (ES) a 1,11 b (NQ) | z parametrů platných v čase vstupu, dnes stejná čísla | jeden zdroj poplatku v aplikaci |
 | Velikost | účet soutěže a pohled 1 mikro | jen 1 mikro | účet soutěže je mimo ADR-0038 |
 
 Dopředný záznam je proto nová řada. S měřením ho spojuje pravidlo, ne data.
+
+Oprava zápisu #2029: věta „sváteční seance Globexu v řadě nejsou“ neplatila. Audit
+(`scripts/audit_session_bar_2045.py`) ukázal, že po svátku v pondělí až čtvrtek začíná bar měřené
+řady openem sváteční seance (15 ze 16 případů do 25. 11. 2026 sedí na pravidlo „k dalšímu obchodnímu
+dni, když mezi nimi není víkend“). Výsledky měření se tím nemění, jen jejich popis.
 
 ## Test shody se zmrazeným skriptem
 
@@ -245,18 +286,20 @@ a simulátor ve zmrazeném `scripts/measure_ai_contest_2029.py` (blob `8fabd77c`
 1 jednotky. Test:
 
 - vstupem je jedna řada denních barů se sloupcem součtu mezer rollů; funkce v1 dostanou tutéž řadu
-  a jako cestu ceny uvnitř seance jeden bar seance (open, maximum, minimum, závěr);
+  a jako cestu ceny uvnitř dne jeden denní bar (open, maximum, minimum, závěr);
 - řada je syntetická s pevným semenem, aspoň 2 000 barů, a obsahuje: roll s mezerou uvnitř obchodu,
   open pod stopem během obchodu, open pod stopem na vstupu, bar bez rozpětí, výstup pravidlem
-  i časem, signál hned po stopu;
+  i časem, signál hned po stopu. Upravený stop musí zůstat kladný (zmrazený simulátor jinak skončí
+  chybou);
 - porovnává se u každého obchodu bar a cena vstupu, stop, bar a cena výstupu, důvod, počet rollů
-  a náklad, a k tomu denní řada hodnoty; shoda na 1e-9;
+  a náklad, a k tomu denní řada hodnoty; shoda na 1e-9. Důvody „pravidlo“ a „čas“ odpovídají
+  jednomu důvodu zmrazeného skriptu (výstup strategie);
 - jediný povolený rozdíl je řádek „Vstup na open pod stopem“ z tabulky výše: obchody zmrazeného
   skriptu se vstupem na stopu nebo pod ním a výstupem na témže baru se z porovnání vyjmou a jejich
-  počet test ověří zvlášť.
+  počet test ověří zvlášť. Denní řada se porovnává po vrácení nákladu těchto obchodů.
 
-Druhý test staví bar seance z minut (ADR-0064 bod 3) a ověřuje bod v minulosti: rozhodnutí o seanci
-D se nezmění, když se přidají minuty po `session_bounds(D)[1]`.
+Druhý test staví denní bar z minut (oddíl Data) a ověřuje bod v minulosti: rozhodnutí o dni D se
+nezmění, když se přidají minuty od `konec(D)` dál.
 
 ## Výhrady k datům
 
@@ -267,7 +310,8 @@ D se nezmění, když se přidají minuty po `session_bounds(D)[1]`.
   kontrakt“ nebo „díra v datech“, neúplný bar a rozdíl mezi uloženým denním barem a barem složeným
   z dnešních minut jsou výhrady; každá dostane v #2039 příčinu.
 - Roll se deklaruje do týdne po přepnutí (log „Front future“ a skok v barech, postup #1901). Do
-  deklarace se seance od dne rollu nevyhodnocují a blok to ukazuje.
+  deklarace se dny od dne rollu nevyhodnocují a blok to ukazuje.
+- Závazný je záznam produkce (do migrace #1809 PC). Hranice rollu i výhrady patří k jejím barům.
 
 ## Co se nesmí
 
@@ -285,8 +329,8 @@ laboratoře #1901, mimo repo):
 uv run python scripts/audit_session_bar_2045.py --daily-dir <ext>
 ```
 
-Stavba `hybrid` ve výstupu je bar z oddílu Data. Meze verdiktu jsou řešení nerovností z oddílu Meze
-verdiktu s touto chybou:
+Stavba `hybrid` se svátky `bez_vikendu` ve výstupu je bar z oddílu Data. Meze verdiktu jsou řešení
+nerovností z oddílu Meze verdiktu s touto chybou:
 
 ```python
 import math

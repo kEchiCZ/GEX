@@ -1,9 +1,9 @@
 """Audit stavby baru seance pro denní setupy (#2045, ADR-0064). Jen čte, nepočítá žádný obchod.
 
 Pravidlo „Slabý závěr“ se měřilo na denní řadě Yahoo (#2029). Aplikace ho bude počítat z vlastních
-minutových barů, takže je potřeba říct, které minuty tvoří denní bar. Skript porovnává tři stavby
-baru s řadou Yahoo a vypisuje fakta o seancích: úplnost minut, zkrácené a sváteční seance a skoky
-mezi sousedními minutami (rolly kontraktu). Čte jen data do `--to` (výchozí 25. 11. 2026, konec
+minutových barů, takže je potřeba říct, které minuty tvoří denní bar. Skript porovnává stavby baru
+s řadou Yahoo a vypisuje fakta o seancích: úplnost minut, zkrácené a sváteční seance a skoky mezi
+sousedními minutami (rolly kontraktu). Čte jen data do `--to`, nejdál do 25. 11. 2026 (konec
 změřených dat); partice za hranicí se vůbec neotevřou.
 
     uv run python scripts/audit_session_bar_2045.py --daily-dir <ext>
@@ -16,6 +16,11 @@ Stavby (čas ET; seance dne D začíná v 18:00 ET dne D−1):
 - `settle`: open, maximum, minimum i závěr z minut před settle (16:00 ET, zkrácená seance 13:00 ET);
 - `hybrid`: maximum a minimum z celé seance do 17:00 ET, závěr z poslední minuty před settle;
 - `globex`: všechno z celé seance do 17:00 ET (touto stavbou počítal audit překryvu v #2029).
+
+Sváteční seance Globexu (den mimo `is_trading_session`, který má bary) jde přiřadit třemi způsoby:
+- `zadna`: do žádného baru;
+- `vsechny`: k baru nejbližšího dalšího obchodního dne (obchodní den burzy);
+- `bez_vikendu`: k baru dalšího obchodního dne, jen když mezi nimi není víkend.
 """
 
 from __future__ import annotations
@@ -32,9 +37,12 @@ import pandas as pd
 from gexlens_engine.compute.settle import ET_TZ, is_early_close, is_trading_session, settle_ts
 
 FROZEN = Path(__file__).resolve().parent / "measure_ai_contest_2029.py"
+MEASURED_END = dt.date(2026, 11, 25)  # konec změřených dat #2029; dál se nečte
 VARIANTS = ("settle", "hybrid", "globex")
+HOLIDAY_MODES = ("zadna", "vsechny", "bez_vikendu")
 SESSION_OPEN_MIN = 18 * 60  # 18:00 ET = minuta 0 seance
-FULL_SESSION_MIN = 1380  # 18:00 → 17:00 ET
+LAST_MIN = 1379  # 16:59 ET, poslední minuta běžné seance
+LAST_MIN_EARLY = 1154  # 13:14 ET, poslední minuta zkrácené seance
 TICK = 0.25
 IBS_EDGE = 0.2
 IBS_MID = 0.5
@@ -57,32 +65,58 @@ def settle_minute(day: dt.date) -> int:
     return (local.hour * 60 + local.minute - SESSION_OPEN_MIN) % 1440
 
 
-def session_bars(minutes: pd.DataFrame) -> pd.DataFrame:
-    """Denní bary všech tří staveb z minut se sloupci `d` (seance) a `k` (minuta od 18:00 ET)."""
-    cut = {d: settle_minute(d) for d in minutes["d"].unique()}
-    df = minutes.assign(ks=minutes["d"].map(cut))
-    whole = df.groupby("d", sort=True)
-    before = df[df["k"] < df["ks"]].groupby("d", sort=True)
+def next_trading_session(day: dt.date) -> dt.date:
+    nxt = day + dt.timedelta(days=1)
+    while not is_trading_session(nxt):
+        nxt += dt.timedelta(days=1)
+    return nxt
+
+
+def bar_day(day: dt.date, holidays: str) -> dt.date | None:
+    """Obchodní den, k jehož baru patří minuty seance `day` (None = k žádnému)."""
+    if is_trading_session(day):
+        return day
+    nxt = next_trading_session(day)
+    if holidays == "vsechny" or (holidays == "bez_vikendu" and (nxt - day).days == 1):
+        return nxt
+    return None
+
+
+def session_bars(minutes: pd.DataFrame, holidays: str = "zadna") -> pd.DataFrame:
+    """Denní bary všech tří staveb z minut se sloupci `d` (seance) a `k` (minuta od 18:00 ET).
+
+    Minuty musí být seřazené podle času. Minuty sváteční seance přiřazené k dalšímu obchodnímu dni
+    leží celé před jeho settle, patří tedy i do stavby `settle`.
+    """
+    owner = {d: bar_day(d, holidays) for d in minutes["d"].unique()}
+    df = minutes.assign(t=minutes["d"].map(owner))
+    df = df[df["t"].notna()]
+    df = df.assign(ks=df["t"].map({t: settle_minute(t) for t in df["t"].unique()}))
+    own = df[df["d"] == df["t"]]
+    before = df[(df["d"] != df["t"]) | (df["k"] < df["ks"])].groupby("t", sort=True)
+    whole = df.groupby("t", sort=True)
     out = pd.DataFrame(
         {
             "o": whole["open"].first(),
             "h_globex": whole["high"].max(),
             "lo_globex": whole["low"].min(),
             "c_globex": whole["close"].last(),
-            "k_first": whole["k"].min(),
-            "k_last": whole["k"].max(),
+            "k_first": own.groupby("t")["k"].min(),
+            "k_last": own.groupby("t")["k"].max(),
             "ks": whole["ks"].first(),
+            "merged": whole["d"].nunique() > 1,
         }
     )
     out["h_settle"] = before["high"].max()
     out["lo_settle"] = before["low"].min()
-    out["c_settle"] = before["close"].last()
-    out["k_last_pre"] = before["k"].max()
+    out["c_settle"] = own[own["k"] < own["ks"]].groupby("t")["close"].last()
+    out["k_last_pre"] = own[own["k"] < own["ks"]].groupby("t")["k"].max()
     out["h_hybrid"], out["lo_hybrid"], out["c_hybrid"] = (
         out["h_globex"],
         out["lo_globex"],
         out["c_settle"],
     )
+    out.index.name = "d"
     return out
 
 
@@ -92,33 +126,64 @@ def ibs(b: pd.DataFrame, variant: str) -> pd.Series:
     return (b[f"c_{variant}"] - b[f"lo_{variant}"]) / spread.where(spread > 0)
 
 
+def is_complete(b: pd.DataFrame) -> pd.Series:
+    """Má seance první a poslední minutu podle rozvrhu (běžná 16:59 ET, zkrácená 13:14 ET)?"""
+    last = pd.Series([LAST_MIN_EARLY if is_early_close(d) else LAST_MIN for d in b.index], b.index)
+    return (b["k_first"] == 0) & (b["k_last"] == last) & b["c_settle"].notna()
+
+
+def agreement(b: pd.DataFrame, yahoo: pd.DataFrame, variant: str) -> dict[str, float]:
+    """Shoda jedné stavby s denní řadou na seancích společných oběma (sloupce `*_y`)."""
+    m = b.join(yahoo, how="inner")
+    x = ibs(m, variant)
+    y = (m["c_y"] - m["lo_y"]) / (m["h_y"] - m["lo_y"])
+    both = x.notna() & y.notna()
+    low_x, low_y = (x < IBS_EDGE)[both], (y < IBS_EDGE)[both]
+
+    def on_tick(col: str, ref: str) -> float:
+        return float(((m[f"{col}_y"] - m[ref]).abs() < TICK / 2).mean())
+
+    return {
+        "sessions": float(len(m)),
+        "open_tick": on_tick("o", "o"),
+        "high_tick": on_tick("h", f"h_{variant}"),
+        "low_tick": on_tick("lo", f"lo_{variant}"),
+        "close_tick": on_tick("c", f"c_{variant}"),
+        "ibs_far": float(((x - y).abs() > 0.1)[both].mean()),
+        "low_state": float((low_x == low_y).mean()),
+        "high_state": float(((x > IBS_MID) == (y > IBS_MID))[both].mean()),
+        "signals_daily": float(low_y.sum()),
+        "signals_bar": float(low_x.sum()),
+        "signals_both": float((low_x & low_y).sum()),
+    }
+
+
 def pct(share: float) -> str:
     return f"{share:.1%}".replace(".", ",")
 
 
-def report_sessions(sym: str, b: pd.DataFrame) -> pd.DataFrame:
-    """Fakta o seancích; vrací jen obchodní seance (podle `is_trading_session`)."""
-    trading = pd.Series([is_trading_session(d) for d in b.index], index=b.index)
-    t, other = b[trading], b[~trading]
-    print(f"== {sym}: seancí s bary {len(b)}, z toho obchodních {len(t)}, ostatních {len(other)}")
-    stamps = "; ".join(
-        f"{d} (minuty {int(r.k_first)}–{int(r.k_last)})" for d, r in other.tail(6).iterrows()
-    )
+def report_sessions(sym: str, minutes: pd.DataFrame, b: pd.DataFrame) -> None:
+    """Fakta o seancích: sváteční, zkrácené a neúplné."""
+    days = sorted(minutes["d"].unique())
+    other = [d for d in days if not is_trading_session(d)]
+    print(f"== {sym}: seancí s bary {len(days)}, obchodních {len(b)}, ostatních {len(other)}")
+    span = minutes[minutes["d"].isin(other[-6:])].groupby("d")["k"].agg(["min", "max"])
+    stamps = "; ".join(f"{d} (minuty {r['min']}–{r['max']})" for d, r in span.iterrows())
     print(f"  seance mimo obchodní dny (svátek, posledních 6): {stamps or 'žádná'}")
-    early = t[[is_early_close(d) for d in t.index]]
+    early = b[[is_early_close(d) for d in b.index]]
     stamps = "; ".join(
-        f"{d} (settle {int(r.ks)}, poslední minuta před ním {int(r.k_last_pre)},"
-        f" poslední minuta seance {int(r.k_last)})"
+        f"{d} (poslední minuta před settle {int(r.k_last_pre)}, poslední minuta seance"
+        f" {int(r.k_last)})"
         for d, r in early.iterrows()
     )
     print(f"  zkrácené seance: {stamps or 'žádná'}")
-    late = t[t["k_first"] > 0]
-    short = t[t["k_last_pre"] < t["ks"] - 1]
-    empty = t[t["k_last_pre"].isna()]
+    late = b[b["k_first"] > 0]
+    short = b[b["k_last_pre"] < b["ks"] - 1]
     print(
         f"  první minuta chybí (bar nezačíná v 18:00 ET): {len(late)} seancí"
         f" · poslední minuta před settle chybí: {len(short)}"
-        f" · žádná minuta před settle: {len(empty)}"
+        f" · žádná minuta před settle: {int(b['c_settle'].isna().sum())}"
+        f" · úplných podle rozvrhu: {int(is_complete(b).sum())}"
     )
     for name, frame in (("pozdní začátek", late), ("chybí konec", short)):
         if len(frame):
@@ -126,12 +191,11 @@ def report_sessions(sym: str, b: pd.DataFrame) -> pd.DataFrame:
                 f"{d} ({int(r.k_first)}–{int(r.k_last_pre)})" for d, r in frame.tail(5).iterrows()
             )
             print(f"    {name}, posledních 5: {rows}")
-    return t
 
 
-def report_variants(t: pd.DataFrame) -> None:
+def report_variants(b: pd.DataFrame) -> None:
     """Stavby mezi sebou na obchodních seancích aplikace (bez Yahoo)."""
-    ok = t.dropna(subset=["c_settle"])
+    ok = b.dropna(subset=["c_settle"])
     after = (ok["h_globex"] > ok["h_settle"]) | (ok["lo_globex"] < ok["lo_settle"])
     print(
         f"  maximum nebo minimum seance padlo až po settle: {pct(float(after.mean()))}"
@@ -151,30 +215,34 @@ def report_variants(t: pd.DataFrame) -> None:
     print(f"  seance bez rozpětí (maximum = minimum): {flat}")
 
 
-def report_yahoo(t: pd.DataFrame, yahoo: pd.DataFrame) -> None:
-    """Každá stavba proti řadě Yahoo, jen na úplných seancích (minuty 0 až 1379)."""
-    m = t.join(yahoo, how="inner")
-    full = m[(m["k_first"] == 0) & (m["k_last"] == FULL_SESSION_MIN - 1)].dropna(
-        subset=["c_settle"]
+def fmt_agreement(a: dict[str, float]) -> str:
+    return (
+        f"open na tick {a['open_tick']:.0%} · maximum {a['high_tick']:.0%} · minimum"
+        f" {a['low_tick']:.0%} · závěr {a['close_tick']:.0%} · |rozdíl IBS| > 0,1 u"
+        f" {pct(a['ibs_far'])} · shoda stavu IBS < 0,2 {pct(a['low_state'])}"
+        f" (Yahoo {a['signals_daily']:.0f}, stavba {a['signals_bar']:.0f},"
+        f" obě {a['signals_both']:.0f}) · shoda stavu IBS > 0,5 {pct(a['high_state'])}"
     )
-    print(f"  společných seancí s Yahoo {len(m)}, úplných {len(full)}")
-    ibs_y = (full["c_y"] - full["lo_y"]) / (full["h_y"] - full["lo_y"])
+
+
+def report_yahoo(minutes: pd.DataFrame, yahoo: pd.DataFrame) -> None:
+    """Stavby proti řadě Yahoo na úplných seancích; zvlášť seance po sváteční seanci Globexu."""
+    plain = session_bars(minutes)
+    full = plain[is_complete(plain)]
+    common = len(plain.join(yahoo, how="inner"))
+    print(f"  společných seancí s Yahoo {common}, úplných {len(full.join(yahoo, how='inner'))}")
     for v in VARIANTS:
-        parts = []
-        for col in ("h", "lo", "c"):
-            d = (full[f"{col}_y"] - full[f"{col}_{v}"]).abs()
-            parts.append(f"{col} na tick {float((d < TICK / 2).mean()):.0%}")
-        x = ibs(full, v)
-        both = x.notna() & ibs_y.notna()
-        low_y, low_x = (ibs_y < IBS_EDGE)[both], (x < IBS_EDGE)[both]
-        high = float(((ibs_y > IBS_MID) == (x > IBS_MID))[both].mean())
-        print(
-            f"  {v:<6}: {' · '.join(parts)} · |rozdíl IBS| > 0,1 u"
-            f" {pct(float(((ibs_y - x).abs() > 0.1)[both].mean()))}"
-            f" · shoda stavu IBS < 0,2 {pct(float((low_y == low_x).mean()))}"
-            f" (Yahoo {int(low_y.sum())}, stavba {int(low_x.sum())},"
-            f" obě {int((low_y & low_x).sum())}) · shoda stavu IBS > 0,5 {pct(high)}"
-        )
+        print(f"  {v:<6}: {fmt_agreement(agreement(full, yahoo, v))}")
+    by_mode = {mode: session_bars(minutes, mode) for mode in HOLIDAY_MODES}
+    merged = by_mode["vsechny"]
+    after = full.index.intersection(merged.index[merged["merged"]])
+    print(f"  seance hned po sváteční seanci Globexu: {len(after)} (stavba hybrid)")
+    for mode, bars in by_mode.items():
+        bars = bars[is_complete(bars)]
+        near = fmt_agreement(agreement(bars.loc[bars.index.intersection(after)], yahoo, "hybrid"))
+        print(f"    svátky {mode:<11} jen tyto seance: {near}")
+        every = fmt_agreement(agreement(bars, yahoo, "hybrid"))
+        print(f"    svátky {mode:<11} všechny seance:  {every}")
 
 
 def report_jumps(frozen: Any, minutes: pd.DataFrame, limit: int) -> None:
@@ -188,28 +256,43 @@ def report_jumps(frozen: Any, minutes: pd.DataFrame, limit: int) -> None:
         print(f"    {frozen.fmt_jump(ns, r)}")
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     p.add_argument("--daily-dir", type=Path, required=True, help="denní řady Yahoo (dl_ext/)")
     p.add_argument("--bars-dir", type=Path, default=Path("data/derived"))
     p.add_argument("--from", dest="start", type=dt.date.fromisoformat, default=dt.date(2024, 7, 29))
-    p.add_argument("--to", type=dt.date.fromisoformat, default=dt.date(2026, 11, 25))
+    p.add_argument("--to", type=dt.date.fromisoformat, default=MEASURED_END)
     p.add_argument("--symbols", nargs="+", default=["ES", "NQ"])
     p.add_argument("--jumps", type=int, default=12, help="kolik posledních skoků vypsat")
-    a = p.parse_args()
+    a = p.parse_args(argv)
+    if a.to > MEASURED_END:
+        raise SystemExit(
+            f"--to {a.to} je za koncem změřených dat ({MEASURED_END}); audit dál nečte, protože"
+            " tiskne stavy IBS"
+        )
+    return a
+
+
+def main() -> None:
+    a = parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(
+            encoding="utf-8"
+        )  # přesměrovaný výstup na Windows (cp1250) neumí „≥“
     frozen = load_frozen()
     print(f"Audit stavby baru seance, seance {a.start} až {a.to}; žádný obchod ani výnos")
     for sym in a.symbols:
         minutes = frozen.load_minutes(sym, a.bars_dir, a.to)
         minutes = minutes[minutes["d"] >= a.start].reset_index(drop=True)
-        t = report_sessions(sym, session_bars(minutes))
-        report_variants(t)
+        plain = session_bars(minutes)
+        report_sessions(sym, minutes, plain)
+        report_variants(plain)
         bars, _splices = frozen.prepare_daily(sym, a.daily_dir, a.to)
         yahoo = pd.DataFrame(
-            {"h_y": bars.h, "lo_y": bars.lo, "c_y": bars.c},
+            {"o_y": bars.o, "h_y": bars.h, "lo_y": bars.lo, "c_y": bars.c},
             index=[d.astype(object) for d in bars.day],
         )
-        report_yahoo(t, yahoo)
+        report_yahoo(minutes, yahoo)
         report_jumps(frozen, minutes, a.jumps)
 
 
