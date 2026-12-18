@@ -112,6 +112,22 @@ test('stavová lišta žije ze status kanálu /ws/live (AC)', () => {
   expect(screen.getByTestId('status-live').textContent).toContain('● Live')
 })
 
+test('vypnutý přepínač IBKR na serveru: lišta „IBKR: vypnuto“ místo výpadku (#1977)', () => {
+  makeApp()
+  const ws = FakeWebSocket.latest()
+  const status = { engine: 'online', connection: 'disconnected', port: 4003, role: 'active' }
+  act(() => {
+    ws.open()
+    ws.push('status', { ...status, ibkr_on_server: false })
+  })
+  expect(screen.getByTestId('status-ibkr').textContent).toBe('IBKR: vypnuto')
+  expect(screen.getByTestId('status-live').textContent).toBe('● Live')
+
+  // Zapnutý přepínač (i PC bez souboru stroje = true): odpojení je výpadek jako dřív
+  act(() => ws.push('status', { ...status, ibkr_on_server: true }))
+  expect(screen.getByTestId('status-ibkr').textContent).toBe('IBKR: disconnected :4003')
+})
+
 test('přepínače timeframe a vizualizace mění stav', () => {
   makeApp()
 

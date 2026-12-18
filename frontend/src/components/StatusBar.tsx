@@ -74,7 +74,9 @@ export function StatusBar() {
   const disk = `Disk ${formatBytes(status.disk_usage_bytes)} / ${formatBytes(status.disk_limit_bytes)}`
   // Engine v roli prohlížení (#1847) nesbírá a spojení nemá: ne „Stale“ ani výpadek (#1853)
   const viewer = status.engine === 'viewer'
-  const connection = viewer ? '—' : (status.connection ?? status.engine)
+  // Vypnutý přepínač „IBKR na serveru“ (#1977): Gateway stojí záměrně, ne výpadek
+  const ibkrOff = !viewer && status.ibkr_on_server === false
+  const connection = viewer ? '—' : ibkrOff ? 'vypnuto' : (status.connection ?? status.engine)
   const liveStamp = status.last_tick_ts
     ? `● Live ${status.last_tick_ts}`
     : status.engine === 'online'
@@ -101,7 +103,7 @@ export function StatusBar() {
       )}
       <span data-testid="status-ibkr">
         IBKR: {connection}
-        {status.port !== undefined ? ` :${status.port}` : ''}
+        {!ibkrOff && status.port !== undefined ? ` :${status.port}` : ''}
       </span>
       <span data-testid="status-live">{liveStamp}</span>
     </footer>

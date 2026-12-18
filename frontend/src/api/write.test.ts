@@ -88,11 +88,14 @@ const WRITE_FILES: Record<string, string> = {
   'api/annotations.ts':
     'kreslení a ⚡ Order v grafu — setups.test.tsx; odmítnutý zápis — annotations.test.tsx; ↶ ↷ a ✎ Scénář jen kódem (v testu bez historie a živého dne vypnuté i v roli aktivní)',
   'api/backup.ts': 'záloha (lístek), API ji v prohlížení pouští — bez strážce',
+  'api/instance.ts':
+    'Přihlásit IBKR na serveru (požadavek ibkr_login), API ho v prohlížení pouští — bez strážce; IbkrServerSettings.test.tsx',
   'api/journal.ts': 'deník a PlayBook — journal.test.tsx',
   'api/news.ts': 'Vysvětlit, oprava klasifikace, zdroje zpráv — newsExplain, newsSources',
   'api/paper.ts': 'paper chip a ticket, ⚡ Order v grafu — paperTicket.test.tsx',
   'api/scenarios.ts': '✎ Scénář v grafu, Settings → Scénáře ve WriteGuard se Vzhledem — settings',
-  'api/settings.ts': 'Settings, přepojení, seznamy zdrojů — settings, newsSources',
+  'api/settings.ts':
+    'Settings, přepojení, seznamy zdrojů — settings, newsSources; přepínač IBKR na serveru je nastavení stroje, bez strážce — IbkrServerSettings.test.tsx',
   'api/setupLibrary.ts': 'změna stádia — setupLibrary.test.tsx',
   'api/setups.ts': 'hodnocení setupu, Settings → Risk (WriteGuard) — setups, settings',
   'components/BriefingView.tsx': 'pinovaný ticker do watchlistu — briefing.test.tsx',
