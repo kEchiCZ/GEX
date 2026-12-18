@@ -45,6 +45,7 @@ from gexlens_engine.compute.settle import (
     CME_TZ,
     is_early_close,
     is_trading_session,
+    is_us_market_holiday,
     session_bounds,
     session_time_utc,
     settle_ts,
@@ -58,6 +59,7 @@ FIRST_SESSION = dt.date(2026, 7, 20)
 MEASURED_END = dt.date(2026, 11, 25)  # konec změřených dat #2029; stav IBS se dál nepočítá
 STALE_MIN = 15.0  # řádek starší než tolik minut se bere jako chybějící
 IBS_EDGE = 0.2
+V1_TRADES_PER_YEAR = 37  # obchodů v1 ročně na instrument v měření #2029
 INPUTS = ("gamma_rezim_kladny", "zaver_nad_put_wall_dne", "max_pain_nad_cenou")
 CONDITIONS = (*INPUTS, "zaver_nad_put_wall_dalsi_seance", "max_pain_log_nad_cenou", "dva_ze_tri")
 OiKey = tuple[str, str, dt.date]
@@ -115,9 +117,8 @@ def decision_ts(day: dt.date, moment: str) -> dt.datetime:
 def bar_start(day: dt.date) -> dt.datetime:
     """Začátek denního baru: začátek seance, po svátku v pondělí až čtvrtek začátek té sváteční."""
     first = day
-    prev = first - dt.timedelta(days=1)
-    while prev.weekday() < 5 and not is_trading_session(prev):
-        first, prev = prev, prev - dt.timedelta(days=1)
+    while is_us_market_holiday(first - dt.timedelta(days=1)):
+        first -= dt.timedelta(days=1)
     return session_bounds(first)[0]
 
 
@@ -207,6 +208,22 @@ def day_put_wall(
     return wall, "", None if not price else (price - wall) / price * 100
 
 
+def log_max_pain(
+    derived: Path, symbol: str, utc_day: str, expiry: str, last_ts: dt.datetime
+) -> tuple[float | None, float | None]:
+    """Max pain řetězu `expiry` z logu features: (hodnota, stáří); starší než 15 minut se nebere."""
+    feats = _read(derived / symbol / "features" / f"{utc_day}.parquet", "ts")
+    if feats is None:
+        return None, None
+    mine = feats[(feats["expiry"] == expiry) & (feats["ts"] <= last_ts)]
+    if mine.empty:
+        return None, None
+    age = (last_ts - mine.iloc[-1]["ts"]).total_seconds() / 60
+    if age > STALE_MIN:
+        return None, None
+    return _num(mine.iloc[-1]["max_pain"]), age
+
+
 def snapshot(
     derived: Path, symbol: str, day: dt.date, moment: str, oi: OiExport | None = None
 ) -> Snapshot:
@@ -214,8 +231,10 @@ def snapshot(
     at = decision_ts(day, moment)
     last_ts = at - MINUTE
     expiry = next_trading_session(day).strftime("%Y%m%d")
+    utc_day = at.astimezone(dt.UTC).date().isoformat()
     close, weak = daily_bar(derived, symbol, day)
     wall, wall_reason, gap = day_put_wall(derived, symbol, day)
+    pain_log, pain_log_age = log_max_pain(derived, symbol, utc_day, expiry, last_ts)
     snap = Snapshot(
         symbol,
         day,
@@ -223,6 +242,8 @@ def snapshot(
         expiry,
         close,
         weak,
+        max_pain_log=pain_log,
+        max_pain_log_age_min=pain_log_age,
         day_put_wall=wall,
         day_put_wall_reason=wall_reason,
         day_put_wall_gap=gap,
@@ -235,7 +256,6 @@ def snapshot(
             max_pain_oi=max_pain_strike(book) if book else None,
             oi_captured_before=None if captured is None or not book else captured <= at,
         )
-    utc_day = at.astimezone(dt.UTC).date().isoformat()
     week = " (týden rollu)" if in_roll_week(day) else ""
     expiry_dir = derived / symbol / expiry
     if not expiry_dir.exists():
@@ -245,23 +265,13 @@ def snapshot(
     )
     if row is None:
         return replace(snap, reason=f"{reason}{week}", age_min=age)
-    snap = replace(
+    return replace(
         snap,
         age_min=age,
         flip=_num(row["flip"]),
         put_wall=_num(row["put_wall"]),
         total_gex=_num(row["total_gex"]),
     )
-    feats = _read(derived / symbol / "features" / f"{utc_day}.parquet", "ts")
-    if feats is None:
-        return snap
-    mine = feats[(feats["expiry"] == expiry) & (feats["ts"] <= last_ts)]
-    if mine.empty:
-        return snap
-    age_log = (last_ts - mine.iloc[-1]["ts"]).total_seconds() / 60
-    if age_log > STALE_MIN:
-        return snap
-    return replace(snap, max_pain_log=_num(mine.iloc[-1]["max_pain"]), max_pain_log_age_min=age_log)
 
 
 def conditions(snap: Snapshot) -> dict[str, bool | None]:
@@ -399,6 +409,17 @@ def report_day_wall(m: pd.DataFrame, limit: int) -> None:
         print(f"    chybí — {reason}: {len(g)}× ({dates(g['session'], limit)})")
 
 
+def wilson(kept: int, total: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilsonův interval podílu `kept / total` (95 %)."""
+    if total == 0:
+        return 0.0, 1.0
+    share = kept / total
+    mid = share + z * z / (2 * total)
+    half = z * ((share * (1 - share) + z * z / (4 * total)) / total) ** 0.5
+    scale = 1 + z * z / total
+    return max(0.0, (mid - half) / scale), min(1.0, (mid + half) / scale)
+
+
 def report_conditions(m: pd.DataFrame) -> None:
     """Jak často podmínky platí, jak se shodují a kolik slabých závěrů by nechaly."""
     total = len(m)
@@ -409,17 +430,25 @@ def report_conditions(m: pd.DataFrame) -> None:
         " s vyhodnoceným barem"
     )
     print(
-        "    podmínka: platí / jde vyhodnotit / všech dnů"
-        " · ze slabých závěrů nechá / jde vyhodnotit"
+        "    podmínka: platí / jde vyhodnotit / všech dnů · ze slabých závěrů nechá / jde"
+        f" vyhodnotit / všech · obchodů ročně = {V1_TRADES_PER_YEAR} × podíl (Wilson 95 %)"
     )
     for name in CONDITIONS:
         known = m[name].dropna().astype(bool)
         kept = weak[name].dropna().astype(bool)
         share = pct(float(known.mean())) if len(known) else "—"
-        print(
+        line = (
             f"    {name}: {int(known.sum())} / {len(known)} / {total} ({share})"
-            f" · {int(kept.sum())} / {len(kept)}"
+            f" · {int(kept.sum())} / {len(kept)} / {len(weak)}"
         )
+        if len(kept):
+            lo, hi = wilson(int(kept.sum()), len(kept))
+            year = V1_TRADES_PER_YEAR
+            line += (
+                f" · {year * kept.mean():.0f} ({year * lo:.0f}–{year * hi:.0f});"
+                f" chybí = nebere: {year * kept.sum() / len(weak):.0f}"
+            )
+        print(line)
     full = m.dropna(subset=list(INPUTS))
     if full.empty:
         return

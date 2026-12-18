@@ -271,3 +271,53 @@ def test_sber_vypis_a_posledni_dokonceny_den(
     assert mod.last_finished_session(_ts(22, 0)) == DAY
     sunday = dt.datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
     assert mod.last_finished_session(sunday) == dt.date(2026, 11, 27)
+
+
+def test_bar_po_svatku_cte_i_svatecni_seanci_z_jine_partice(mod: Any, tmp_path: Path) -> None:
+    derived = tmp_path / "derived"
+    bars = derived / "ES" / "bars"
+    holiday_eve, monday, day = dt.date(2026, 9, 6), dt.date(2026, 9, 7), dt.date(2026, 9, 8)
+    # úterý po Labor Day: bar začíná sváteční seancí v neděli ve 22:00 UTC (letní čas)
+    _write(bars / f"{holiday_eve}.parquet", [_bar(_ts(22, 0, holiday_eve), 200.0, 100.0, 150.0)])
+    _write(bars / f"{monday}.parquet", [_bar(_ts(23, 0, monday), 105.0, 99.0, 104.0)])
+    _write(bars / f"{day}.parquet", [_bar(_ts(19, 59, day), 103.0, 101.0, 102.0)])
+    # se sváteční seancí: maximum 200, minimum 99, závěr 102 → IBS 0,03; bez ní by bylo 0,5
+    assert mod.daily_bar(derived, "ES", day) == (102.0, True)
+    flat = dt.date(2026, 9, 9)
+    _write(bars / f"{flat}.parquet", [_bar(_ts(19, 59, flat), 50.0, 50.0, 50.0)])
+    assert mod.daily_bar(derived, "ES", flat) == (50.0, None)  # bar bez rozpětí stav nemá
+
+
+def test_zastaraly_log_a_radek_bez_put_wall(mod: Any, tmp_path: Path) -> None:
+    derived = _store(tmp_path)
+    args = (derived, "ES", DAY.isoformat(), NEXT)
+    assert mod.log_max_pain(*args, _ts(21, 59)) == (7250.0, 9.0)
+    assert mod.log_max_pain(*args, _ts(22, 30)) == (None, None)  # 40 minut starý řádek
+    assert mod.log_max_pain(*args, _ts(21, 40)) == (None, None)  # řádek ještě nevznikl
+    assert mod.log_max_pain(derived, "NQ", DAY.isoformat(), NEXT, _ts(21, 59)) == (None, None)
+    bare = dt.date(2026, 11, 20)
+    row = {**_level(_ts(14, 29, bare), 7000.0, 0.0, 50.0), "put_wall": None}
+    _write(derived / "ES" / "20261120" / "levels" / f"{bare}.parquet", [row])
+    assert mod.day_put_wall(derived, "ES", bare) == (None, "řádek bez put wall", None)
+
+
+def test_wilson_a_vypis_s_archivem(
+    mod: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    low, high = mod.wilson(5, 16)
+    assert (round(37 * low), round(37 * high)) == (5, 21)
+    assert mod.wilson(0, 0) == (0.0, 1.0)
+    derived = _store(tmp_path)
+    export = tmp_path / "oi.txt"
+    export.write_text(
+        f" ES | {NEXT} | 2026-11-24 | 7100 | C | 500 | 2026-11-24 20:10\n"
+        f" ES | {NEXT} | 2026-11-24 | 7300 | P | 500 | 2026-11-24 20:10\n",
+        encoding="utf-8",
+    )
+    argv = ["audit", "--derived-dir", str(derived), "--from", str(DAY), "--to", str(DAY)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--symbols", "ES", "--oi-export", str(export)])
+    mod.main()
+    out = capsys.readouterr().out
+    assert "z archivu OI: 1 dnů" in out
+    assert "čas pořízení známý u 1, z toho před rozhodnutím 1" in out
+    assert "slabých závěrů (IBS < 0,2, jen do 2026-11-25): 0 z 1 dnů" in out
