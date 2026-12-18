@@ -273,7 +273,8 @@ Doporučení A, přesně:
 - Testy fáze 2: shoda se zmrazeným skriptem #2029 na stejných denních barech; rozhodnutí v bodě
   v minulosti nečte pozdější minuty; víkend, pondělí proti pátku, svátek, zkrácená seance, týden
   rollu; stop přes pauzu a víkend; opakovaný běh úlohy nic nezdvojí.
-- Manuál (#628) a řádek ve SPEC kap. 11 přijdou s fází 2 a 3, kdy modul vznikne.
+- SPEC kap. 11 má řádek modulu už teď (zatím jen rozhodnutí a definice v1). Manuál (#628) přijde
+  s fází 3, kdy vznikne záložka.
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 
