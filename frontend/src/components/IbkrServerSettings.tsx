@@ -6,6 +6,7 @@ dnes server). Přepínač je nastavení stroje a požadavek přihlášení patř
 API obojí pouští i v roli prohlížení (#1848), proto sekce neleží ve `WriteGuard`.
 Stav zapisuje služba Gateway na hostiteli a API se o změně nedozví, takže se `/instance`
 čte při otevření a pak každých 5 s, dokud jsou Settings otevřené (Rozhodnuto 18. 12.: 1 A).
+Tlačítko Přihlásit čeká i na otevřený požadavek: API by ho vrátilo beze změny (#1848).
 */
 import { useEffect, useState } from 'react'
 import { fetchInstance, requestIbkrLogin } from '../api/instance'
@@ -34,12 +35,12 @@ const CONFIRM_LOGIN = `Přihlásit IBKR na serveru?
 
 Gateway se spustí znovu a na telefon přijde push IB Key — měj ho po ruce. Předchozí nepotvrzený push propadne.`
 
-/** Čas z ISO: dnes jen hodina, jinak i den („17. 12. 23:50“). */
-function stamp(iso: string): string {
+/** Čas z ISO v místním čase: „17. 12. 23:50“; `todayShort` = dnes jen hodina („0:12“). */
+function stamp(iso: string, todayShort = false): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
   const time = date.toLocaleTimeString('cs-CZ', { hour: 'numeric', minute: '2-digit' })
-  if (date.toDateString() === new Date().toDateString()) return time
+  if (todayShort && date.toDateString() === new Date().toDateString()) return time
   return `${date.getDate()}. ${date.getMonth() + 1}. ${time}`
 }
 
@@ -71,13 +72,13 @@ function gatewayText(gateway: GatewayState): string {
 function requestText(request: InstanceRequest): string {
   switch (request.state) {
     case 'pending':
-      return `odesláno ${stamp(request.requested_at)} — čeká na službu Gateway`
+      return `odesláno ${stamp(request.requested_at, true)} — čeká na službu Gateway`
     case 'running':
       return `probíhá: ${request.detail ?? 'služba Gateway požadavek převzala'}`
     case 'done':
-      return `hotovo ${stamp(request.updated_at)}: ${request.detail ?? 'IBKR na serveru přihlášené'}`
+      return `hotovo ${stamp(request.updated_at, true)}: ${request.detail ?? 'IBKR na serveru přihlášené'}`
     case 'failed':
-      return `selhalo ${stamp(request.updated_at)}: ${request.detail ?? 'bez detailu'}`
+      return `selhalo ${stamp(request.updated_at, true)}: ${request.detail ?? 'bez detailu'}`
   }
 }
 
@@ -125,12 +126,14 @@ export function IbkrServerSettings({ hasToken }: { hasToken: boolean }) {
     }
   }, [refresh])
 
-  const hasGateway = info?.gatewayState != null
+  // Na stroji s Gatewayí stav každých 5 s; do první odpovědi také (výpadek sítě při otevření
+  // by jinak sekci schoval až do dalšího otevření Settings). PC po první odpovědi dál nečte.
+  const polling = info === null || info.gatewayState !== null
   useEffect(() => {
-    if (!hasGateway) return
+    if (!polling) return
     const timer = window.setInterval(() => setRefresh((count) => count + 1), INSTANCE_POLL_MS)
     return () => window.clearInterval(timer)
-  }, [hasGateway])
+  }, [polling])
 
   if (info === null || info.gatewayState === null) return null
   const gateway = info.gatewayState

@@ -40,6 +40,8 @@ const TOKEN_MISSING = 'Přihlášení potřebuje API token — zadej ho v sekci 
 
 let instance: Record<string, unknown>
 let calls: Call[]
+// Kolik dalších čtení `/instance` selže (výpadek sítě)
+let instanceFailures = 0
 
 /** Čas tak, jak ho ukazuje sekce (místní pásmo běhu testu): den a hodina. */
 function localStamp(iso: string): string {
@@ -62,12 +64,19 @@ beforeEach(() => {
     errors: {},
   }
   calls = []
+  instanceFailures = 0
   const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     const headers = (init?.headers ?? {}) as Record<string, string>
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
     calls.push({ method, url: input, headers, body })
-    if (input === '/api/instance') return json(instance)
+    if (input === '/api/instance') {
+      if (instanceFailures > 0) {
+        instanceFailures -= 1
+        throw new TypeError('síť nedostupná')
+      }
+      return json(instance)
+    }
     if (method === 'PUT' && input === '/api/settings/ibkr_on_server') {
       // Služba Gateway na zápis souboru stroje zastaví nebo spustí kontejner (#1850)
       const on = (body as { value: boolean }).value
@@ -123,6 +132,8 @@ test('bez gateway_state (PC) se sekce neukáže a stav se dál nečte', async ()
   instance = { ...instance, gateway_state: null, last_request: null }
   render(<IbkrServerSettings hasToken />)
   await waitFor(() => expect(instanceGets()).toBe(1))
+  // Odpověď (`null` Gateway) musí dojít do stavu, jinak by čtení do první odpovědi běželo dál
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
   expect(screen.queryByRole('region', { name: 'IBKR na serveru' })).toBeNull()
   expect(screen.queryByRole('checkbox', { name: 'IBKR na serveru' })).toBeNull()
   act(() => vi.advanceTimersByTime(INSTANCE_POLL_MS * 3))
@@ -311,6 +322,16 @@ test('na serveru se stav čte každých 5 s, dokud jsou Settings otevřené', as
   view.unmount()
   act(() => vi.advanceTimersByTime(INSTANCE_POLL_MS * 3))
   expect(instanceGets()).toBe(2)
+})
+
+test('první čtení selže: sekce se ukáže s dalším pokusem po 5 s, ne až po novém otevření', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  instanceFailures = 1
+  render(<IbkrServerSettings hasToken />)
+  await waitFor(() => expect(instanceGets()).toBe(1))
+  expect(screen.queryByTestId('gateway-state')).toBeNull()
+  act(() => vi.advanceTimersByTime(INSTANCE_POLL_MS))
+  expect((await screen.findByTestId('gateway-state')).textContent).toContain('běží, přihlášená')
 })
 
 test('v prohlížení je sekce použitelná: přepínač mimo WriteGuard, přihlášení čeká na roli', async () => {

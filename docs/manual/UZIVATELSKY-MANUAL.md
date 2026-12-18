@@ -1685,7 +1685,7 @@ Druhy alertů (sloupec **Telegram** = přepínač v Settings → Notifikace a je
 | Alert | Kdy | Telegram |
 |---|---|---|
 | **Cena u úrovně** | Cena se přiblíží k flipu / call zdi / put zdi na ≤ 1 krok striků (ES ±5 b). Anti-spam: úroveň po vystřelení mlčí 15 min **a** znovu hlásí až poté, co cena od úrovně odešla (2× práh) — konsolidace u zdi tak pípne jednou, ne každou minutu | Cena u GEX úrovně (vyp.) |
-| **Výpadek spojení** | TWS/Gateway nedostupné — hlásí se **při přechodu** do odpojeného stavu (od v1.13 se skutečně vyhodnocuje, #949; dřív byl alert mrtvý kód). Trvá-li výpadek přes 5 min, přijde navíc **„IBKR spojení chybí už X min — sběr dat stojí"**, nebo **„IBKR nedostupné už X min — data jedou ze zálohy tastytrade"**, když data sbírá záloha; připomene se po 15 min, po 1 h a pak jednou za 4 h, po obnovení přijde **„IBKR spojení je zpět"** (v1.31, #1317; dřív à 5 min, #770); stejná doba je v Settings → Stav enginu jako „bez spojení X min". Při vypnutém přepínači Settings → IBKR na serveru se výpadek nehlásí: Gateway stojí záměrně (#1977) | Výpadek spojení s IBKR (zap.) |
+| **Výpadek spojení** | TWS/Gateway nedostupné — hlásí se **při přechodu** do odpojeného stavu (od v1.13 se skutečně vyhodnocuje, #949; dřív byl alert mrtvý kód). Trvá-li výpadek přes 5 min, přijde navíc **„IBKR spojení chybí už X min — sběr dat stojí"**, nebo **„IBKR nedostupné už X min — data jedou ze zálohy tastytrade"**, když data sbírá záloha; připomene se po 15 min, po 1 h a pak jednou za 4 h, po obnovení přijde **„IBKR spojení je zpět"** (v1.31, #1317; dřív à 5 min, #770); stejná doba je v Settings → Stav enginu jako „bez spojení X min". Při vypnutém přepínači Settings → IBKR na serveru se přechod do výpadku nehlásí, protože Gateway stojí záměrně (#1977); opakované hlášení „IBKR nedostupné už X min“ zatím chodí dál (engine přepínač nečte, #2052) | Výpadek spojení s IBKR (zap.) |
 | **Disk limit** | Obsazení dat překročilo limit ze Settings → Engine (hranově, jednou za překročení, #949). Nezaměňovat s alertem **disk_space** (volné místo disku pod 15 / 5 GB + výpis největších tabulek) | Dochází místo na disku (zap.) |
 | **OI nedorazilo** | IBKR nedodalo Open Interest — GEX vrstvy jedou dočasně z volume (viz Řešení potíží) | Chybí OI (zap.) |
 | **Křídla OI z tasty neobnovena** (#1611) | Ani hodinu po publikaci CME (07:00 CT) se OI striků mimo obálku IBKR z tastytrade neliší od předchozího obchodního dne — OI zdi, Max Pain a P/C nesou z poloviny předchozí publikaci (typicky výpadek tastytrade přes noc, kdy tastytrade novou publikaci přebírá). Jednou za den, jen v obchodní den při otevřeném trhu | Chybí OI (zap.) |
@@ -2035,7 +2035,7 @@ velikost proher. Tooltip dlaždice i karty nese celý dosazený výpočet.
 | `Lines NN %` | Vytížení market data lines účtu | < 100 % |
 | `Disk X / Y` | Obsazení disku daty / limit | X < Y |
 | `IBKR: connected :7496` | Stav spojení + port | connected |
-| `IBKR: vypnuto` | Na serveru je vypnutý přepínač Settings → IBKR na serveru: Gateway stojí záměrně, server jede přes tasty a upozornění na výpadek IBKR nechodí (#1977) | jen když jsi IBKR vypnul |
+| `IBKR: vypnuto` | Na serveru je vypnutý přepínač Settings → IBKR na serveru: Gateway stojí záměrně, server jede přes tasty a upozornění „Výpadek spojení s IBKR“ nechodí (#1977). Lišta se přepne s dalším stavem z enginu, nejpozději do minuty | jen když jsi IBKR vypnul |
 | `● Live HH:MM` / `Stale` / `Prohlížení` | Čas posledních dat; `Prohlížení` = stroj v roli prohlížení nesbírá (kap. 3, `IBKR: —`) | ● Live, čas se hýbe |
 
 ---
