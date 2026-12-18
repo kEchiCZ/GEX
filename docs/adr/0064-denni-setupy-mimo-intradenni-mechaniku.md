@@ -113,10 +113,11 @@ zvolit. Audit na 586 (ES) a 585 (NQ) úplných seancích společných s měřeno
 Doporučení B, přesně:
 
 - Bar obchodního dne D (`is_trading_session(D)`) tvoří všechny uložené minuty s
-  `začátek(D) ≤ ts_min < session_bounds(D)[1]`. Konec je 18:00 ET dne D, takže do baru patří
-  i hodinová pauza po 17:00 ET, kdy se neobchoduje (v datech auditu v ní jsou 3 uložené minuty ES
-  s objemem 0). Začátek je `session_bounds(D)[0]` (18:00 ET předchozího dne, ADR-0023 bod 3), po
-  sváteční seanci dřív (bod 4).
+  `začátek(D) ≤ ts_min < konec(D)`. Konec je konec obchodování dne D na Globexu: 17:00 ET, ve
+  zkrácené seanci 13:15 ET (rozvrh `compute/marketclock.py`). Minuty uložené v denní pauze do baru
+  nepatří, takže bar složený naživo a bar dopočtený zpětně jsou stejné. Začátek je
+  `session_bounds(D)[0]` (18:00 ET předchozího dne, ADR-0023 bod 3), po sváteční seanci dřív
+  (bod 4).
 - **open** = open první uložené minuty baru; **maximum** a **minimum** ze všech jeho minut;
   **závěr** = close poslední minuty s `ts_min < settle_ts(D)` (16:00 ET, zkrácená seance 13:00 ET).
 - Bar se skládá a rozhodnutí o dni D se dělá nejdřív 15 minut po konci obchodování seance
@@ -152,17 +153,20 @@ měřené řady se stavbou B na 16 seancích hned po sváteční seanci:
 |---|---|---|---|---|
 | A sváteční seance do žádného baru | 4 z 16 | 62 % / 75 % | nejjednodušší | měřené pravidlo po svátku plnilo vstup na open sváteční seance a počítalo její rozpětí do IBS, ATR i stopu; tady by vstup byl o seanci později |
 | B k baru nejbližšího dalšího obchodního dne, vždy | 11 z 16 | 88 % / 88 % | jedno pravidlo bez výjimky | po svátku v pátek (4 z 16) měřená řada sváteční seanci k pondělí nepočítala |
-| **C k baru dalšího obchodního dne, když mezi nimi není víkend (doporučeno)** | 15 z 16 | 94 % / 94 % | stejné jako měřená řada (šestnáctý případ je bar expirace 20. 6. 2025, který měření dopočítávalo z indexu) | sváteční seance před víkendem nepatří do žádného baru |
+| **C k baru dalšího obchodního dne, když mezi nimi není víkend (doporučeno)** | 15 z 16 | 94 % / 94 % | stejné jako měřená řada (šestnáctý případ, den expirace 20. 6. 2025, se liší jen o mezeru rollu: měřená řada držela do expirace starý kontrakt, bary aplikace už nový) | sváteční seance před víkendem nepatří do žádného baru |
 
-Stav IBS < 0,2 těchto 16 seancí vychází ve všech třech variantách stejně (3 signály ES, 2 NQ).
+Mezi 16 svátky je 9 pondělků, 3 čtvrtky a 4 pátky. Svátek v úterý nebo ve středu v datech auditu
+není; pravidlo pro ně je analogie čtvrtku. Stav IBS < 0,2 těchto 16 seancí vychází ve všech třech
+variantách stejně (3 signály ES, 2 NQ).
 Liší se cena vstupu a rozpětí pro stop a ATR. Přes všechny seance se s variantou C shoda stavů ani
 počty signálů z bodu 3 nemění; podíl seancí s |rozdílem IBS| > 0,1 klesne z 0,7 % na 0,5 % (ES)
 a z 0,3 % na 0,2 % (NQ).
 
 Doporučení C, přesně:
 
-- Je-li den před obchodním dnem D svátek v pondělí až čtvrtek se seancí Globexu, začíná bar dne D
-  začátkem té sváteční seance. Jinak začíná v `session_bounds(D)[0]`.
+- Je-li den před obchodním dnem D svátek v pondělí až čtvrtek, začíná bar dne D začátkem jeho
+  seance (`session_bounds` svátku). Jinak začíná v `session_bounds(D)[0]`. O svátku, kdy Globex
+  neobchoduje vůbec (Vánoce, Nový rok), minuty nejsou a bar je stejný.
 - Vstup i výstup pravidlem nebo časem se plní na první uložené minutě baru dalšího obchodního
   dne. Po svátku v pondělí až čtvrtek je to open sváteční seance, po svátku v pátek open nedělní
   seance.
@@ -305,8 +309,8 @@ Doporučení A, přesně:
 | **B úloha na pozadí: po skončení seance vždy, a dokud je obchod otevřený, nejvýš jednou za 5 minut (doporučeno)** | stav bloku je starý nejvýš minuty; táž čistá funkce nad novými minutami | čtení partice barů každých 5 minut, jen když obchod běží |
 | C v minutovém cyklu | okamžitě | práce navíc v cyklu, který nesmí čekat (#1337) |
 
-- Úloha běží přes `background.BackgroundJob`, mimo minutový cyklus. Čte nejvýš dvě partice barů
-  na seanci a symbol. Minutový cyklus +0 ms, nové market data lines 0, RAM beze změny.
+- Úloha běží přes `background.BackgroundJob`, mimo minutový cyklus. Čte nejvýš tři partice barů
+  na obchodní den a symbol (bar po svátku sahá přes tři dny UTC). Minutový cyklus +0 ms, nové market data lines 0, RAM beze změny.
 - Blok vždy ukazuje čas poslední vyhodnocené minuty.
 - Úloha není hlídač dat: při zavřeném trhu ani při chybějících barech nic neposílá.
 

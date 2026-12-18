@@ -149,7 +149,7 @@ a rozpětí sváteční seance se proti stopu netestuje.
 Opraveno 18. 12. 2026 v #2045: poslední věta platí jen pro svátek v pátek. Po svátku v pondělí až
 čtvrtek začíná bar Yahoo dalšího obchodního dne openem sváteční seance (audit
 `scripts/audit_session_bar_2045.py`: sedí 15 ze 16 seancí po svátku z období 29. 7. 2024 až
-25. 11. 2026, šestnáctá je dopočtený bar expirace). Vstup po takovém svátku se tedy plnil na open
+25. 11. 2026; šestnáctá, den expirace 20. 6. 2025, se liší jen o mezeru rollu). Vstup po takovém svátku se tedy plnil na open
 sváteční seance a její rozpětí vstupovalo do IBS, ATR i testu stopu. Výsledky měření se nemění;
 skript četl řadu tak, jak je.
 

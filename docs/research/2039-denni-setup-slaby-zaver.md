@@ -39,7 +39,7 @@ Bar obchodního dne D tvoří všechny uložené minuty z `data/derived/{symbol}
 `začátek(D) ≤ ts_min < konec(D)`:
 
 ```
-konec(D)   = session_bounds(D)[1]            18:00 ET dne D
+konec(D)   = konec obchodování dne D        17:00 ET, zkrácená seance 13:15 ET
 začátek(D) = session_bounds(D)[0]            18:00 ET předchozího dne
            = session_bounds(S)[0]            když těsně před D leží sváteční dny pondělí až čtvrtek;
                                              S je první z nich
@@ -53,7 +53,8 @@ začátek(D) = session_bounds(D)[0]            18:00 ET předchozího dne
 
 - Minuta se štítkem `ts_min` pokrývá `[ts_min, ts_min + 1 min)`, takže poslední minuta před settle
   končí přesně v settle.
-- Do baru patří i hodina po settle a hodinová pauza 17:00 až 18:00 ET (běžně bez minut).
+- Do baru patří i hodina po settle. Minuty uložené v denní pauze (17:00 až 18:00 ET) do baru
+  nepatří.
 - **Sváteční seance Globexu** v pondělí až čtvrtek patří k baru následujícího obchodního dne, jako
   v měřené řadě. Sváteční seance před víkendem (svátek v pátek) nepatří do žádného baru (ADR-0064
   bod 4).
@@ -61,7 +62,9 @@ začátek(D) = session_bounds(D)[0]            18:00 ET předchozího dne
 - Bar se skládá nejdřív 15 minut po konci obchodování dne D (17:15 ET, zkrácená seance 13:30 ET)
   a čte jen minuty baru D.
 - Den bez jediné minuty před settle bar nemá a zapíše se jako mezera dat. Den, kterému chybí první
-  minuta nebo poslední minuta před settle, bar má a nese příznak „neúplný“.
+  minuta vlastní seance (18:00 ET předchozího dne) nebo poslední minuta před settle, bar má a nese
+  příznak „neúplný“. Stejný příznak nese bar po svátku, ve kterém chybí minuty sváteční seance,
+  ačkoli Globex podle rozvrhu obchodoval (`is_globex_closed_holiday` je nepravda).
 
 **Další bar** po dni D je bar nejbližšího dalšího obchodního dne D⁺. Jeho **první minuta** je první
 uložená minuta s `ts_min ≥ začátek(D⁺)`. Platí `začátek(D⁺) ≥ konec(D)`, takže rozhodnutí o dni D
@@ -71,8 +74,9 @@ nikdy nečte minutu, na které se plní.
 |---|---|
 | běžný den | týž večer v 18:00 ET |
 | pátek | v neděli v 18:00 ET |
-| den před svátkem v pondělí až čtvrtek | týž večer v 18:00 ET (open sváteční seance) |
-| čtvrtek před svátkem v pátek | v neděli v 18:00 ET |
+| den před svátkem v úterý až čtvrtek | týž večer v 18:00 ET (open sváteční seance) |
+| pátek před svátkem v pondělí | v neděli v 18:00 ET (open sváteční seance) |
+| čtvrtek před svátkem v pátek | v neděli v 18:00 ET (sváteční seance se přeskočí) |
 
 ### Ceny přes roll
 
@@ -120,8 +124,8 @@ se zapíše jako neprovedený. Den vstupu je obchodní den, do jehož baru minut
 
 **Stop:** každá uložená minuta od `m` včetně, v pořadí času, dokud je obchod otevřený: je-li
 `low′ ≤ stop′`, obchod končí za `min(stop′, open′)` té minuty. Platí pro všechny uložené minuty, tedy
-i pro hodinu po settle, první minutu po pauze a po víkendu a pro sváteční seanci, včetně té, která
-do žádného baru nepatří.
+i pro hodinu po settle, minuty v pauze, první minutu po pauze a po víkendu a pro sváteční seanci,
+včetně té, která do žádného baru nepatří.
 
 **Pořadí na jedné minutě:** výstup pravidlem nebo časem na open → vstup na open → test stopu minimem
 minuty. Výstup pravidlem nebo časem má před stopem na témže open přednost; cena je stejná.
