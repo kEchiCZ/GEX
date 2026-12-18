@@ -104,8 +104,8 @@ všechny vstupy podmínky.
 
 Společné pro všechny: signál v1 se vezme, jen když podmínka platí. Když vstup podmínky chybí nebo
 je starší než 15 minut, v2 signál nevezme a zapíše důvod „bez dat positioningu“. V týdnu rollu
-tak v2 většinou neobchoduje. Snímek všech tří vstupů se ukládá u každé seance (ADR-0064 bod 2),
-takže po čase půjde popsat i kandidáty, kteří zvoleni nebyli.
+tak v2 většinou neobchoduje. Stav všech tří vstupů se ukládá u každého signálu v1 (#2039; ADR-0064
+bod 2, návrh), takže po čase půjde popsat i kandidáty, kteří zvoleni nebyli.
 
 Odhad obchodů ročně počítá s 37 signály v1 na instrument a s tím, že podmínka na slabém závěru
 nezávisí (horní odhad pro A a B, viz výše).
