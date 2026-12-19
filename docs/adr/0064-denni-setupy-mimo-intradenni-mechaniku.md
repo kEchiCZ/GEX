@@ -1,0 +1,524 @@
+# ADR-0064: Denní setupy mimo intradenní mechaniku — vlastní záznam, bar seance, roll a zpětný dopočet
+
+- **Stav:** **přijato 19. 12. 2026.** Body rozhodl vlastník v session; volby jsou v sekci
+  Rozhodnuto v #2039 a u každého bodu níže. U bodu 5 rozhodl vlastník „automaticky“; variantu
+  B před C vybrala session. K bodu 5 je otevřená jedna podotázka (co s minutami jiného kontraktu:
+  zastavit záznam, nebo je nepoužít); čeká na vlastníka v #2039 a do odpovědi platí zapsané znění.
+  - 17. 12. 2026, bod 1: „A, s vlastní knihovnou kde uvidím všechny tyto obchody?“ (#2039
+    issuecomment-7823504869).
+  - 18. 12. 2026, sváteční seance v bodě 4: „Svátek je také většinou obchodní den, ale zkrácený.
+    Neměl by se k tomu tedy tak přistupovat? Pokud to nedává smysl tak udělej variantu C.“
+    Stavbu baru v bodě 3 zvolil ten den A („1. A“) a 19. 12. ji změnil.
+  - 19. 12. 2026, body 1 (tři pravidla v2), 2, 3, 4 (stop), 6, 8 a 9: „…předchozí 1A na 1.B …
+    B) Maximum a minimum z celé seance, závěr před settle, rozhodnutí po 17:00 ET. … 3. D · 4a. A,
+    pokud se tím blížíme konzistentnějším ziskovým výsledkům. · 4b. B · … · 4d. B · … · 4f. A ·
+    4g. B · 4h. A“ (#2039 issuecomment-7874345999; 3 je pravidlo v2, 4h podoba verdiktu
+    v definici v1).
+  - 19. 12. 2026, body 5 a 7: „4c. Chci aby se to dělo automaticky. Nemůžu to co 3 měsíce hlídat
+    a úkolovat session. Tohle musí aplikace dělat sama automaticky. 4e. A“ (#2039
+    issuecomment-7874637252).
+- **Datum:** 2026-12-18, přijato 2026-12-19
+- **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
+  (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
+  ADR-0023, ADR-0030, ADR-0038, ADR-0040, ADR-0046, ADR-0063
+- **Definice pravidla v1:** `docs/research/2039-denni-setup-slaby-zaver.md` (tento dokument říká,
+  kde a jak denní setup v aplikaci žije; pravidlo, metriky a meze verdiktu jsou tam)
+
+## Kontext
+
+Vlastník chce v aplikaci dva setupy „Slabý závěr“ (#2039): v1 přesně podle měření #2029 a v2
+navíc s daty positioningu. Pravidlo rozhoduje jednou za seanci z denního baru, drží pozici jednu
+až dvě seance, nemá cíl a stop má 2,5× denní ATR(20).
+
+Do stávajících setupů se nevejde:
+
+| Vlastnost | Intradenní setup (ADR-0004) | Denní setup |
+|---|---|---|
+| Cíl | povinný (`storage/setups_store.py:133`, `target NOT NULL`) | žádný; výstup podle dalšího baru nebo času |
+| Konec života | settle vlastní expirace (`setups_store.py:184-186`) | po jedné až dvou seancích, přes pauzu i víkend |
+| Výsledek | cíl, stop nebo timeout | stop, výstup pravidlem, výstup časem |
+| Plnění stopu | přesně na stopu (`compute/setups.py:1479`, `evaluate_bar`) | na open, když trh otevře pod stopem |
+| Detekce | každou minutu nad 1min ATR | jednou po skončení seance nad denním barem |
+| Stop | v rozpočtu do 10 b ES a 25 b NQ (ADR-0038) | medián 172 b ES a 768 b NQ (#2029, 2020–2026) |
+
+Vstupy, stav a výstupy denního setupu bez ohledu na stávající kód:
+
+- **Vstupy:** minutové bary podkladu (`data/derived/{symbol}/bars`), kalendář seancí
+  (`compute/settle.py`), hranice rollů kontraktu (bod 5: kontrakt běžící pipeline a minutová
+  historie obou kontraktů z IBKR), náklad mikra (`setup_summary.round_trip_cost_usd`).
+- **Stav** jedné varianty na jednom instrumentu: bez pozice → čeká na vstup → v pozici → bez pozice.
+- **Přechody:** po skončení každé obchodní seance (rozhodnutí) a na každé minutě, dokud je pozice
+  otevřená (stop).
+- **Výstupy:** denní bar seance, řádek obchodu a denní řada hodnoty 1 mikra.
+
+Tvrdá data k bodům 3, 4 a 5 dává `scripts/audit_session_bar_2045.py` (jen čte, seance 29. 7. 2024 až
+25. 11. 2026, žádný obchod ani výnos). Z dat po 25. 11. 2026 se pro tento dokument nic nepočítalo.
+
+## Rozhodnutí
+
+### 1. Kde denní setup žije (rozhodnuto 17. 12. 2026)
+
+Vlastní tabulky v PG a vlastní blok „Denní setupy“ na stránce Setupy s vlastní knihovnou.
+
+| Varianta | + | − |
+|---|---|---|
+| **A vlastní tabulky a blok (zvoleno)** | intradenní mechanika (povinný cíl, konec v settle, brzdy, brána, replay) zůstane beze změny; dolarové součty se nemíchají | druhý druh setupu vedle šablon; Knihovna šablon, kouč a deník ho nepokryjí |
+| B šablony T10 a T11 ve stávajících setupech | jeden seznam | zásah do jádra (cíl volitelný = migrace tabulky `setups`, nový druh výstupu, život přes seance, vazba na brzdy); riziko pro setupy, které běží dnes |
+| C jen měřicí skript | bez změny produkce | v aplikaci není nic vidět |
+
+Co z toho plyne:
+
+- **Engine:** čisté funkce v `compute/` (bar seance, IBS, denní ATR, rozhodnutí, plnění, denní řada)
+  a úloha na pozadí (bod 9). Šablona to není: žádný záznam v `TEMPLATE_REGISTRY`, žádná confidence,
+  žádné stádium Auto / Stín / Zkouška.
+- **Úložiště:** tři tabulky bez delete API (bod 7).
+- **API:** čtecí endpoint bloku, žádný zápis: přepnutí kontraktu a hranici rollu zapisuje engine
+  sám (bod 5). Endpointy `/setups*` se nemění. Součty výkonové karty počítá při čtení čistá funkce
+  z `compute/`, stejně jako `GET /setups/summary` (ADR-0030, dodatek 2026-09-28). Je to výjimka
+  z pravidla „API nepočítá“ (AGENTS.md): uložené součty by se musely přepisovat při každém
+  vyhodnocení a vzorec zůstává na jednom místě. Výčet výjimek v AGENTS.md se doplní s fází 3, kdy
+  endpoint vznikne.
+- **Stránka Setupy:** třetí záložka „Denní setupy“ vedle Přehledu a Knihovny
+  (`frontend/src/components/SetupsView.tsx:187-211`). Obsah: seznam všech obchodů v1 i v2 pro ES
+  a NQ (signál, vstup, stop, výstup, důvod, R, USD na 1 mikro, stav positioningu u v2) a výkonová
+  karta každé varianty × instrument (počet, úspěšnost, ΣR, USD, největší propad, měřítko držení
+  1 mikra za stejné období, čas poslední vyhodnocené minuty).
+- **v2 má tři pravidla vedle sebe** (volba D z 19. 12. 2026, audit #2046,
+  `docs/research/2039-v2-audit-positioningu.md`): kladný gamma režim řetězu dalšího dne, závěr nad
+  put wall dne, max pain dalšího dne nad závěrem. Každé je vlastní varianta s vlastní kartou, takže
+  blok má na instrument čtyři karty: v1 a tři pravidla v2. U každého signálu v1 se ukládají stavy
+  všech tří podmínek. Pravidla zapíše do `main` fáze 4b před prvním výpočtem.
+
+### 2. Životní cyklus
+
+```
+bez pozice ──(obchodní den skončil, IBS < 0,2)──► čeká na vstup
+čeká na vstup ──(open první minuty dalšího baru > stop)──► v pozici
+čeká na vstup ──(open ≤ stop)──► neproveden (zapsaný s důvodem)
+v pozici ──(minuta s minimem ≤ stop)──► uzavřen: stop
+v pozici ──(obchodní den skončil s IBS > 0,5)──► uzavřen na open dalšího baru: pravidlo
+v pozici ──(skončil druhý obchodní den v pozici)──► uzavřen na open dalšího baru: čas
+```
+
+- Na instrument je nejvýš jeden obchod v1. Dokud obchod čeká nebo běží, nový signál nevznikne
+  (stejně jako v měření).
+- Když platí výstup pravidlem i časem zároveň, důvod je pravidlo.
+- Konstanty pravidla (0,2; 0,5; 20; 2,5; 2 seance) jsou konstanty kódu. Do `setup_params`
+  (ADR-0033) nepatří: jejich změna je jiné pravidlo, tedy nová verze definice (bod 7).
+
+Vztah v2 k v1 (tři pravidla volby D zapíše fáze 4b; platí pro každé z nich):
+
+| Varianta | + | − |
+|---|---|---|
+| **A v2 je výběr z obchodů v1 (zvoleno 19. 12.)**: vezme signál v1, jen když platí podmínka positioningu | odpovídá zadání #2039 („tentýž signál a k němu podmínka“); obchody jdou porovnat jeden k jednomu (vzala × vynechala); stav positioningu se ukládá jen u signálů v1 | v2 není samostatná strategie: když signál vynechá, nekoupí slabý závěr, který přijde, dokud obchod v1 běží |
+| B v2 je vlastní stavový automat nad stejnými bary | v2 jde obchodovat i bez v1 | obchody v2 nejsou podmnožina obchodů v1, srovnání není jeden k jednomu; stav positioningu je potřeba u každé seance |
+
+Vlastník zvolil A s podmínkou „pokud se tím blížíme konzistentnějším ziskovým výsledkům“. Session
+k tomu odpověděla, že A výsledek sama nezlepší ani nezhorší: dává srovnání vzatých a vynechaných
+obchodů na týchž obchodech v1, takže se nejdřív pozná, které pravidlo má lepší čisté R.
+
+### 3. Bar seance z minutových barů
+
+Pravidlo se měřilo na denní řadě Yahoo: maximum a minimum z celé seance Globexu (18:00 → 17:00 ET),
+závěr je vypořádací cena kolem 16:00 ET. Aplikace má minutové bary, takže stavbu baru je potřeba
+zvolit. Audit na 586 (ES) a 585 (NQ) úplných seancích společných s měřenou řadou:
+
+| Stavba | Maximum a minimum na tick (ES) | Seancí s \|rozdílem IBS\| > 0,1 (ES / NQ) | Shoda stavu IBS < 0,2 (ES / NQ) | Signálů: měřená řada / stavba / společných (ES · NQ) |
+|---|---|---|---|---|
+| A vše do settle (16:00 ET) | 89 % | 5,3 % / 6,2 % | 96,2 % / 98,1 % | 83 / 87 / 74 · 89 / 90 / 84 |
+| **B maximum a minimum z celé seance, závěr před settle (zvoleno 19. 12.)** | 97 % | 0,7 % / 0,3 % | 97,8 % / 98,8 % | 83 / 78 / 74 · 89 / 84 / 83 |
+| C vše z celé seance, závěr v 17:00 ET | 97 % | 23,0 % / 24,4 % | 90,8 % / 94,0 % | 83 / 93 / 61 · 89 / 96 / 75 |
+
+| Varianta | + | − |
+|---|---|---|
+| A vše do settle | rozhodnutí už v 16:00 ET; závěr se čte stejně jako u T6 (`ts < settle`) | v 16 % (ES) a 18 % (NQ) seancí padne maximum nebo minimum až po settle; 13 z 87 signálů ES (15 %) a 6 z 90 NQ (7 %) by měřené pravidlo nevzalo; 9 z 83 (ES) a 5 z 89 (NQ) signálů měřené řady nevezme |
+| **B maximum a minimum z celé seance, závěr před settle** | nejblíž měřené řadě; navíc proti ní jen 4 ze 78 signálů ES (5 %) a 1 z 84 NQ (1 %) | rozhodnutí až po skončení seance v 17:00 ET; čte i hodinu po settle; 9 z 83 (ES) a 6 z 89 (NQ) signálů měřené řady nevezme (závěr z minut není vypořádací cena) |
+| C závěr v 17:00 ET | bar je prostá seance | závěr není vypořádací cena; čtvrtina seancí má IBS jinde než měřená řada |
+
+Vlastník 18. 12. zvolil A a 19. 12. volbu změnil na B. Zvoleno B, přesně:
+
+- Bar obchodního dne D (`is_trading_session(D)`) tvoří všechny uložené minuty s
+  `začátek(D) ≤ ts_min < konec(D)`. Konec je konec obchodování dne D na Globexu: 17:00 ET, ve
+  zkrácené seanci 13:15 ET (rozvrh `compute/marketclock.py`). Minuty uložené v denní pauze do baru
+  nepatří, takže bar složený naživo a bar dopočtený zpětně jsou stejné. Začátek je
+  `session_bounds(D)[0]` (18:00 ET předchozího dne, ADR-0023 bod 3), po sváteční seanci dřív
+  (bod 4).
+- **open** = open první uložené minuty baru; **maximum** a **minimum** ze všech jeho minut;
+  **závěr** = close poslední minuty s `ts_min < settle_ts(D)` (16:00 ET, zkrácená seance 13:00 ET).
+- Bar se skládá a rozhodnutí o dni D se dělá nejdřív 15 minut po konci obchodování seance
+  (17:15 ET, zkrácená seance 13:30 ET), aby byly poslední minuty zapsané; stejnou rezervu má
+  verdikt dne (`SETTLE_GRACE_MINUTES`). Čte jen minuty baru D. Vstup se plní na první uložené
+  minutě baru dalšího obchodního dne, která leží nejdřív v `session_bounds(D)[1]`. Rozhodnutí tak
+  nikdy nečte bar, na kterém se plní.
+- Text Návrhu a akceptační kritérium v #2039 jsou na stavbu B upravené revizí těla z 19. 12. 2026
+  (předchozí znění je v #2039 issuecomment-7874345999); rozsah a kritérium v #2045 stejně.
+- Minuty ze dvou kontraktů se před složením baru převádějí na ceny jednoho kontraktu (bod 5).
+- Neúplná data: řádek baru nese počet minut a první a poslední minutu před settle. V auditu chyběla
+  první minuta v 1 seanci z 587 (NQ, 3. 4. 2025) a poslední minuta před settle v 1 seanci
+  (9. 1. 2025, burza zavřela v 9:30 ET, den státního smutku). Rozhodnutí se z takového baru udělá
+  a bar se označí jako neúplný; označené seance jsou výhrada verdiktu. Seance bez jediné minuty
+  před settle bar nemá a v řadě chybí stejně jako svátek, s viditelným důvodem „mezera dat“.
+- Denní ATR(20) v enginu není. Je to nová čistá funkce: prostý průměr 20 true range, jako
+  v měření. Intradenní 1min ATR setupů se nemění.
+
+### 4. Sváteční a zkrácené seance
+
+- **Zkrácená seance** (`is_early_close`) je obchodní den. Obchoduje se do 13:15 ET a závěr je
+  poslední minuta před settle ve 13:00 ET (`settle_ts`, ADR-0046 bod 2). V auditu jich je 5
+  a všechny mají poslední minutu před settle.
+- **Sváteční seance Globexu** je den mimo `is_trading_session`, ve kterém Globex obchoduje (běžně
+  do 13:00 ET). Settle nemá, takže v ní žádné rozhodnutí nevzniká. V auditu jich je 16 z 603
+  seancí s bary.
+
+Kam patří minuty sváteční seance. Zápis #2029 tvrdil, že je měřená řada neobsahuje. Audit ukázal
+opak: po svátku v pondělí až čtvrtek začíná bar měřené řady openem sváteční seance. Shoda baru
+měřené řady se stavbou B na 16 seancích hned po sváteční seanci:
+
+| Varianta | Open na tick | Maximum / minimum na tick (ES) | + | − |
+|---|---|---|---|---|
+| A sváteční seance do žádného baru | 4 z 16 | 62 % / 75 % | nejjednodušší | měřené pravidlo po svátku plnilo vstup na open sváteční seance a počítalo její rozpětí do IBS, ATR i stopu; tady by vstup byl o seanci později |
+| B k baru nejbližšího dalšího obchodního dne, vždy | 11 z 16 | 88 % / 88 % | jedno pravidlo bez výjimky | po svátku v pátek (4 z 16) měřená řada sváteční seanci k pondělí nepočítala |
+| **C k baru dalšího obchodního dne, když mezi nimi není víkend (zvoleno 18. 12.)** | 15 z 16 | 94 % / 94 % | stejné jako měřená řada (šestnáctý případ, den expirace 20. 6. 2025, se liší jen o mezeru rollu: měřená řada držela do expirace starý kontrakt, bary aplikace už nový) | sváteční seance před víkendem nepatří do žádného baru |
+
+Mezi 16 svátky je 9 pondělků, 3 čtvrtky a 4 pátky. Svátek v úterý nebo ve středu v datech auditu
+není; pravidlo pro ně je analogie čtvrtku. Stav IBS < 0,2 těchto 16 seancí vychází ve všech třech
+variantách stejně (3 signály ES, 2 NQ).
+Liší se cena vstupu a rozpětí pro stop a ATR. Přes všechny seance se s variantou C shoda stavů ani
+počty signálů z bodu 3 nemění; podíl seancí s |rozdílem IBS| > 0,1 klesne z 0,7 % na 0,5 % (ES)
+a z 0,3 % na 0,2 % (NQ).
+
+Zvoleno C, přesně:
+
+- Je-li den před obchodním dnem D svátek v pondělí až čtvrtek, začíná bar dne D začátkem jeho
+  seance (`session_bounds` svátku). Jinak začíná v `session_bounds(D)[0]`. O svátku, kdy Globex
+  neobchoduje vůbec (Vánoce, Nový rok), minuty nejsou a bar je stejný.
+- Vstup i výstup pravidlem nebo časem se plní na první uložené minutě baru dalšího obchodního
+  dne. Po svátku v pondělí až čtvrtek je to open sváteční seance, po svátku v pátek open nedělní
+  seance.
+- Sváteční seance před víkendem (svátek v pátek) do žádného baru nepatří: nevstupuje do IBS, ATR
+  ani do doby držení.
+- Není to filtr signálů podle svátku: pravidlo rozhoduje jen na konci dne, který má settle.
+  Otevřený obchod zůstává vidět a hlídá se.
+
+Stop v minutách, které nepatří do žádného baru (sváteční seance před víkendem):
+
+| Varianta | + | − |
+|---|---|---|
+| A netestuje se, jako v měření | přesná kopie měření | skutečný stop by v té seanci platil |
+| **B testuje se na každé uložené minutě (zvoleno 19. 12.)** | odpovídá skutečné pozici; žádná minuta s otevřenou pozicí není bez dozoru | odchylka od měření u obchodu drženého přes svátek v pátek (v auditu 4 takové seance za 2,3 roku) |
+
+### 5. Roll kontraktu
+
+Bary nenesou kontrakt. Engine přepíná front kontrakt při založení pipeline, jakmile má kontrakt
+do posledního obchodního dne (údaj IBKR) 8 dnů nebo méně (`front_roll_days = 8`, #1189): běžně
+minutu po settle ve čtvrtek před týdnem expirace (#1331), při restartu ten den dřív. Doplnění barů
+po rollu může navíc zapsat nový kontrakt do starší partice (#1997: první hodina seance 30. 11. 2026
+nese bary březnového kontraktu, cena je o 0,9 % a 1,1 % výš).
+
+Skok se velikostí poznat nedá. V barech ES je za období auditu 39 skoků ≥ 0,4 % mezi sousedními
+uloženými minutami, všechny na první minutě seance. Devět jsou rolly (+0,83 až +1,24 %), třicet
+jsou běžné mezery přes pauzu a víkend (−1,76 až +1,35 %).
+
+| Varianta | + | − |
+|---|---|---|
+| A hranici deklaruje session a potvrzuje vlastník | postup existuje pro výzkumná měření (#1901, #1913: řádek logu „Front future“ a skok v barech); bez zásahu do enginu | krok session čtyřikrát ročně s potvrzením vlastníka; do deklarace záznam stojí; mezera je odhad ze sousedních minut |
+| **B engine zjistí přepnutí sám a hranici s mezerou změří (zvoleno 19. 12.: vlastník „automaticky“, session B před C)** | žádný krok člověka ani session; hranice i mezera jsou měření | zásah do enginu, fáze 2 je větší; při rollu čtení historie dvou kontraktů z IBKR |
+| C bary ponesou kontrakt | hranice plyne z dat, i pro #1901 | změna schématu barů a všech zapisovatelů (živý zápis, tasty, backfill); mimo rozsah #2039, souvisí s #1349 |
+| D odhad hranice ze skoku v barech | bez vstupu | skok rollu se velikostí neliší od běžné mezery (čísla výše) |
+
+Vlastník 19. 12. odmítl pravidelný krok („Tohle musí aplikace dělat sama automaticky.“). Tomu
+vyhovují B i C. Mezi nimi vybrala session B: nemění schéma barů ani jejich zapisovatele a C jde
+přidat později beze změny výsledků, protože obě varianty plní stejný řádek (hranice a mezera).
+Varianta B, přesně:
+
+**Zjištění přepnutí**
+
+- Úloha denního setupu (bod 9) při každém průchodu hlavní smyčky enginu porovná v paměti kontrakt,
+  který sleduje běžící pipeline symbolu (`InstrumentPipeline.front_expiry`), s posledním kontraktem
+  symbolu v tabulce přepnutí (bod 7). Kontrakt se pozná podle kontraktního měsíce (rok a měsíc
+  expirace); den expirace z definic tastytrade a z IBKR se shodovat nemusí. Novější měsíc je
+  přepnutí: úloha zapíše řádek se symbolem, starým a novým kontraktem a časem zjištění. Dokud
+  řádek není zapsaný, symbol nevyhodnocuje.
+- Řádek vzniká jednou (klíč symbol × nový kontrakt). Restart na tomtéž kontraktu nezapíše nic.
+  První řádek symbolu je výchozí stav bez starého kontraktu, ne přepnutí. Dny před ním úloha
+  zpětně nedopočítává: neví, který kontrakt se tehdy měřil.
+- **Start bez IBKR:** `front_expiry` nastaví založení pipeline stejně, ať kontrakt určí IBKR
+  (`_resolve_front_future`), cache discovery nebo definice tastytrade (`_fallback_discovery`).
+  Všechny tři cesty stojí na pravidle `front_contract_eligible`. Přepnutí se tedy zjistí i bez
+  IBKR; ověření na IBKR počká.
+- **Restart v den rollu:** pipeline založená po 00:00 UTC dne rollu vezme nový kontrakt dřív než
+  v settle. Úloha to zjistí v nejbližším průchodu smyčky.
+- **Engine vypnutý přes roll:** přepnutí se zjistí po startu. Kde nový kontrakt v uložených
+  minutách opravdu začíná, určí ověření, ne čas zjištění.
+- Dokud pipeline symbolu neběží, úloha symbol nevyhodnocuje: neví, který kontrakt se měří.
+- Kontrakt se mění jen dopředu. Sleduje-li pipeline starší kontrakt než poslední zapsaný (změna
+  `front_roll_days`), záznam symbolu stojí s důvodem.
+- Proč ne jinde: `discovery_cache.json` se přepisuje jen po úspěšném IBKR discovery řetězu, takže
+  po startu bez IBKR drží starý kontrakt. Jednorázový zápis uvnitř zakládání pipeline by se při
+  výpadku PG ztratil a úloha by o přepnutí nevěděla. Porovnání před každým použitím minut se
+  obejít nedá.
+
+**Hranice a mezera jsou měření**
+
+- Úloha přečte z IBKR minutovou historii starého i nového kontraktu (`reqHistoricalData`, 1 min,
+  `TRADES`; klient `IbHistoricalClient` jako u doplnění barů, kontrakt po expiraci
+  s `includeExpired` jako `scripts/backfill_bars.py`).
+- Uložená minuta **sedí na kontrakt**, když se její close liší od close téže minuty v historii
+  kontraktu nejvýš o 0,3 % close z historie (`BACKFILL_CONTRACT_TOLERANCE`). Stejnou toleranci má
+  stráž doplnění #1232 a stejný test jedné minuty oprava `--replace-wrong-contract`
+  (`deepbars._wrong_contract_deviation`). Porovnává se táž minuta, takže se do rozdílu nedostane
+  pohyb trhu. Počítá se každý bar historie, i bez obchodu: IBKR ho vrací s poslední cenou
+  a nulovým objemem, stejně jako vypadá uložená minuta bez obchodu (v partici `2026-11-29` jich je
+  18 z 60 u ES a 30 z 60 u NQ). Sedí-li minuta na oba, platí bližší close; při stejné vzdálenosti
+  se nepřiřazuje. Minuta, která nesedí na žádný kontrakt a aspoň jedna historie pro ni žádný bar
+  nemá, se nepřiřazuje.
+- **Hranice** je první uložená minuta ověřovaných dnů, která sedí na nový kontrakt. Čas zjištění
+  ji neurčuje:
+  10. 12. 2026 vznikla pipeline NQ ve 21:01:17 UTC, minutu 21:01 ale dodala tasty ještě ze starého
+  kontraktu (#1991) a první minuta nového je 21:02.
+- **Mezera** je medián rozdílů close nového a starého kontraktu ve stejných minutách, přes
+  posledních 60 minut před hranicí, ve kterých se obchodovaly oba kontrakty (bar s nenulovým
+  objemem). Hledá se nejvýš 96 hodin před hranicí; najde-li se jich méně než 60, berou se
+  všechny, a méně než 5 znamená, že mezeru změřit nejde a záznam symbolu stojí s důvodem. Obě ceny
+  jsou z historie IBKR. Mezera tak nezávisí na tom, které minuty engine uložil, a platí i po jeho
+  výpadku.
+- Rozdíl sousedních uložených minut (deklarace #1913: +63,50 b u ES a +276,75 b u NQ) je proti
+  tomu odhad: nese pohyb trhu mezi oběma minutami a po výpadku enginu mezi nimi leží hodiny.
+  Řádově sedí: v první hodině po přepnutí 10. 12. 2026 se close obou kontraktů ve stejné minutě
+  lišil nejvýš o 64,5 b (ES) a 283,5 b (NQ; hodinová maxima shody barů IBKR × tasty v logu enginu,
+  tasty tehdy zůstala na starém kontraktu, #1991). Měření odhad zpřesní, řád nezmění.
+
+**Co a kdy se ověřuje**
+
+- Jiný kontrakt, než který engine v tu minutu sledoval, se do uložených minut dostane třemi
+  cestami:
+  - Startovní doplnění barů stahuje `bars_backfill_days` dnů (výchozí 14) z kontraktu, který
+    pipeline sleduje při doplnění, a den bez měřených minut zapíše bez porovnání (#1997).
+  - Pipeline založená v den rollu v první části dne UTC (restart): nový kontrakt má pak v partici
+    dne většinu měřených minut, stráž #1232 rozhoduje mediánem přes celý den, a pozdější doplnění
+    proto přepíše nezměřené minuty z doby před přepnutím barem nového kontraktu.
+  - Krátce po přepnutí může minutu dodat zdroj, který ještě drží starý kontrakt (NQ výše).
+- Po zjištění přepnutí proto úloha každý obchodní den, který ještě nemá uložený bar, před použitím
+  jeho minut ověří: přiřadí každou uloženou minutu kontraktu. Minuty mimo bary (denní pauza,
+  sváteční seance před víkendem), na kterých se testuje stop, se ověřují s nejbližším dalším
+  obchodním dnem. Ověřování přepnutí končí prvním obchodním dnem, který skončil po zjištění a ve
+  kterém nebo před kterým leží hranice.
+- Předpoklad pro dny po konci ověřování: minuty zapisují jen zdroje na novém kontraktu. U IBKR to
+  plyne z konstrukce (stream i historie jsou vázané na kontrakt pipeline). Tasty přepíná vlastním
+  pravidlem při založení pipeline (#1991, PR #2005) a první minutu po každém založení pipeline
+  dodává bez stráže kontraktu. Kdyby zůstala na starém kontraktu, hlásí to engine (`WARNING`
+  o neshodě expirace front kontraktu a hlídač objemu barů `bar_volume_mismatch`, #1919) a před
+  kontrolním bodem kontrola skoků (`scripts/scan_bar_jumps.py`); ověření rollu to už nezachytí.
+- Dny složené před zjištěním mají uložený bar a znovu se nečtou (bod 7): vznikly, dokud pipeline
+  sledovala starý kontrakt a doplnění z nového do nich ještě nemohlo zapsat. Naživo se tak ověřuje
+  jen den přepnutí, při zpětném dopočtu všechny dopočítávané dny do přepnutí.
+- Od zjištění do konce ověřování se obchodní den vyhodnotí až po svém skončení, spolu
+  s ověřením. Platí to i pro stop otevřeného obchodu. Při přepnutí v settle (16:01 ET) jde
+  o hodinu do 17:00 ET a rozhodnutí v 17:15 ET se nezpozdí.
+- **Ověření projde**, když přiřazené minuty jdou v čase po sobě takto: nejdřív jen starý kontrakt,
+  od hranice jen nový.
+- **Ověření neprojde**, když minuta nového kontraktu leží před minutou starého (#1997), nebo když
+  minuta nesedí na žádný kontrakt, ačkoli oba v té minutě bar mají. Záznam symbolu se zastaví na
+  prvním obchodním dni s takovou minutou: nevznikne bar, rozhodnutí ani test stopu. Blok ukáže
+  stav „stojí“ s důvodem a rozsahem minut a do logu jde `WARNING`; push ani alert ne (bod 8).
+- Zastavení je vada dat, ne pravidelný krok. Po opravě partic (zápis do dat produkce, jen se
+  svolením vlastníka) úloha při dalším běhu ověří znovu a dny dopočítá z uložených minut (bod 7).
+  Bez opravy záznam stojí dál.
+- Opravu dnešní nástroje neumějí. `scripts/backfill_bars.py` odmítne den bez měřených minut
+  (`fetch_verified_day`), přepis bloku chce měřenou minutu téže seance po obou stranách
+  (`deepbars._reject_reason`) a den s přepnutím uprostřed ověří mediánem jako kontrakt, který má
+  v dni většinu měřených minut. Úprava stráže doplnění i opravného nástroje patří k #1997
+  (rozsah doplněn v issuecomment-7876015909). Je proto podmínkou prvního výpočtu a do té doby by
+  zastavený záznam nešel odblokovat.
+- **Ověření čeká**, když IBKR historii nevydá (odpojení, výpadek farmy). Úloha to při dalších
+  bězích zkouší sama a blok ukazuje „čeká na ověření rollu“.
+
+Otevřená podotázka (session 19. 12. 2026, čeká na vlastníka v #2039; rozhodne se před stavbou
+zjištění přepnutí a ověření hranice ve fázi 2, tedy před prvním výpočtem). Rozhodnutí z 19. 12.
+říká „záznam stojí“; že oprava nemá nástroj a že k zastavení stačí restart v první části dne
+rollu, se ukázalo až při ověřování tohoto bodu. Do odpovědi platí A.
+
+| Varianta | + | − |
+|---|---|---|
+| A záznam stojí, dokud se minuty neopraví (zapsáno výše) | po opravě je záznam přesný; z vadných minut se nic nepočítá | oprava nemá nástroj a čeká na #1997 (podmínka prvního výpočtu); po každém zastavení krok session se svolením vlastníka; zastavení hlásí jen blok a log; nastane při prvním nasazení a po restartu v první části dne rollu |
+| B minuty jiného kontraktu se nepoužijí a bar ponese příznak (doporučení session) | žádný krok a žádná závislost na #1997; záznam běží dál | jiné pravidlo hranice a ověření: hranice by byla místo s nejmenším počtem minut na špatné straně a ty by se vyřadily, stejně jako minuta, která nesedí na žádný kontrakt; vyřazené minuty chybí (hodina z #1997 je minuta prvního možného vstupu: plnil by se o hodinu později a stop by se v ní netestoval); příznak „neúplný“ by nově znamenal i vyřazené minuty; pozdější oprava dat záznam nezmění |
+
+V obou variantách záznam stojí, když nejde změřit mezera nebo když pipeline sleduje starší
+kontrakt než poslední zapsaný.
+
+- Mez testu: kontrakty rozezná, dokud je mezera zřetelně větší než rozdíl téže minuty mezi dvěma
+  zdroji téhož kontraktu. Ten byl 10. 12. 2026 před přepnutím v každé hodině nejvýš 4,75 b u NQ
+  (0,02 % ceny) a 0,75 b u ES (hodinová maxima shody barů IBKR × tasty v logu enginu). Za 9 rollů
+  auditu byla mezera +0,83 až +1,24 % ceny (ES). Při mezeře v řádu bodů by ověření neprošlo
+  a záznam by stál; pak se tento bod doplní.
+
+**Ceny přes roll**
+
+- **Ceny různých kontraktů** se srovnávají až po posunu o mezery, jako v měření („cena − součet
+  mezer rollů“): ATR, stop i výsledek obchodu. Skok na rollu tak není zisk ani ztráta.
+- **Otevřený obchod** přes hranici běží dál: stop se posune o mezeru a obchod zaplatí jeden náklad
+  navíc (v měření „pozice držená přes roll zaplatí jeden round-trip navíc“). Signál z doby před
+  hranicí se vstupem po ní má stop posunutý stejně.
+
+**Prosincové přepnutí 2026**
+
+- Přepnutí z 10. 12. 2026 úloha nezjistila, ještě neexistovala. Nasazení fáze 2 proto do tabulky
+  jednorázově doplní dva řádky přepnutí z logu enginu (#1901 issuecomment-7679313659): ES
+  z prosincového na březnový kontrakt ve 21:01:10 UTC, NQ ve 21:01:17 UTC. Hranici a mezeru
+  k nim změří stejné ověření jako u každého dalšího rollu, na každém stroji nad jeho bary.
+  Protože řádky nesou starý kontrakt, smí zpětný dopočet před ně až k začátku řady.
+- Kontrola prvního běhu na produkci: hranice má vyjít ES 2026-12-10T21:01 UTC a NQ
+  2026-12-10T21:02 UTC jako v deklaraci #1913. Mezera se od jejích +63,50 b a +276,75 b liší
+  o pohyb trhu v minutě hranice. Jiná hranice je nález.
+- Zpětný dopočet od 29. 10. 2026 ověří všechny dny do 10. 12. 2026. Hodinu březnového kontraktu
+  z #1997 tak najde sám, a dokud partice nejsou opravené, záznam stojí na 30. 11. 2026. Oprava
+  čeká na #1997 (výše).
+- Přepnutí ze září 2026 leží před začátkem historie pro ATR (29. 10. 2026) a v1 ho nepotřebuje.
+
+**Cena**
+
+- Minutový cyklus +0 ms: porovnání kontraktu je v paměti; zápis řádku, čtení historie i výpočet
+  běží mimo cyklus (bod 9).
+- Nové market data lines 0: `reqHistoricalData` linky nečerpá. Dotazy jdou pod sdíleným
+  `PacingGuard` (60 dotazů za 10 minut) jako samostatná úloha asyncio, stejnou cestou jako
+  startovní doplnění barů, a s nižší prioritou než ono.
+- Pravidlo AGENTS.md „čtení z IBKR po dávkách do zbytku minuty, nikdy souběžně se sweepem“
+  (#1646) hlídá market data lines: týká se čtení přes `reqMktData` (archiv OI). Historické dotazy
+  linky nečerpají a startovní doplnění barů tak běží už dnes (`initial_backfill` jako úloha).
+- Naživo 4 až 6 dotazů na symbol a roll (dva kontrakty × dva až tři dny UTC, do kterých bar
+  sahá). Zpětný dopočet při nasazení (29. 10. až 10. 12. 2026) je jednorázově asi 150 dotazů
+  za oba symboly, tedy zhruba půl hodiny.
+
+### 6. Plnění vstupu, stopu a výstupu
+
+| Varianta plnění stopu | + | − |
+|---|---|---|
+| A přesně na stopu jako `evaluate_bar` | stejné jako intradenní setupy | přes pauzu, víkend a svátek trh otevírá pod stopem; výsledek by byl lepší než skutečnost |
+| **B na stopu, a když minuta otevře pod ním, na jejím open (zvoleno 19. 12.)** | stejné jako v měření; mezera přes pauzu a víkend se započte celá | — |
+| C na stopu minus 1 tick jako paper účet (ADR-0040) | přísnější | skluz 1 tick na stranu už je v nákladu obchodu, počítal by se dvakrát |
+
+Zvoleno B, přesně:
+
+- **Vstup:** open první uložené minuty baru dalšího obchodního dne (bod 4). Je-li ten open na
+  stopu nebo pod ním, obchod nevznikne a signál se zapíše jako neprovedený; do počtu obchodů,
+  úspěšnosti ani součtů se nepočítá.
+- **Stop:** každá uložená minuta od minuty vstupu včetně. Má-li minimum ≤ stop, obchod končí za
+  cenu min(stop, open té minuty). Platí i v hodině po settle, po pauze, po víkendu a ve sváteční
+  seanci (bod 4).
+- **Výstup pravidlem a časem:** open první uložené minuty baru dalšího obchodního dne. Je-li ten
+  open pod stopem, cena je stejná a důvod zůstává pravidlo nebo čas.
+- **Velikost a jednotky:** 1 mikro (ES → MES 5 $ za bod, NQ → MNQ 2 $ za bod), USD skutečné, ne
+  ×10 jako účet setupů (ADR-0038 bod 1). Blok to u čísel říká.
+- **Náklad:** `setup_summary.round_trip_cost_usd` se skluzem na stranu a s poplatkem mikra z verze
+  parametrů platné v čase vstupu (ADR-0033; dnes MES 3,72 $ a MNQ 2,22 $, stejně jako v měření).
+  Strhne se při vstupu, uloží se k obchodu a později se nepřepisuje. Při rollu jednou navíc.
+  Pevná konstanta v pravidle by byla druhý zdroj téhož čísla vedle Nastavení.
+- **R:** výsledek po nákladech dělený vzdáleností stopu při vstupu (`compute/setups.r_result`
+  dává hrubé R).
+
+### 7. Záznam, zpětný dopočet a opakovatelnost
+
+| Varianta | + | − |
+|---|---|---|
+| **A uložený záznam, doplňuje se jen to, co chybí (zvoleno 19. 12.)** | záznam ukazuje, z čeho se rozhodnutí spočítalo, a kdy; opakovaný běh nic nezdvojí ani nepřepíše | oprava barů po vyhodnocení se v záznamu neprojeví (hlásí ji kontrola) |
+| B počítat při každém čtení z minut | žádné tabulky | výsledky se mění s každou opravou barů; čtení partic je na bind mountu pomalé (~20 ms na soubor) |
+| C přepočítat a přepsat při každém běhu | vždy podle dnešních barů | minulé obchody se mohou změnit pod rukama; nejde poznat proč |
+
+Vlastník 19. 12. nejdřív odpověděl B a týž den volbu změnil na A: B nejde dohromady s úlohou na
+pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno A, přesně:
+
+- **Tabulky** (názvy a sloupce upřesní sub-issue fáze 2, tady jen k čemu jsou):
+  - denní bary: symbol, obchodní den, open, maximum, minimum, závěr, mezera rollu před barem, počet
+    minut, první a poslední minuta před settle a čas výpočtu. Slouží pravidlu, měřítku držení
+    a denní řadě.
+  - obchody: varianta, verze definice, symbol, den signálu, stav, stop, čas a cena vstupu, čas
+    a cena výstupu, důvod, mezery rollů uvnitř obchodu, náklad, kontext (IBS, ATR, stav positioningu
+    u signálu pro v2) a čas výpočtu.
+  - přepnutí kontraktu: symbol, starý a nový kontrakt, čas zjištění a výsledek ověření: hranice
+    (první minuta nového kontraktu), mezera a čas ověření, nebo důvod, proč záznam stojí (bod 5).
+- **Klíče:** bar = symbol × obchodní den; obchod = varianta × verze definice × symbol × den signálu;
+  přepnutí = symbol × nový kontrakt. Zápis jen když řádek chybí. Uzavřený obchod se nemění,
+  otevřený jen dopředu (výstup). Řádek přepnutí nese do úspěšného ověření důvod, proč záznam čeká
+  nebo stojí; změřená hranice a mezera se už nemění.
+- **Zpětný dopočet:** úloha zpracuje po řadě všechny skončené obchodní dny, které bar ještě nemají.
+  První den s rozhodnutím je 27. 11. 2026, bez pozice. Dvacet dnů před ním (29. 10. až
+  25. 11. 2026) slouží jen jako historie ATR.
+- U zpětně dopočtených dnů (27. 11. 2026 až nasazení a po každém výpadku úlohy) bar ukazuje minuty
+  uložené v době výpočtu, ne v době rozhodnutí. Pozná se to podle času výpočtu.
+- **Oprava barů po vyhodnocení** záznam nepřepíše. Rozdíl mezi uloženým denním barem a barem
+  složeným z dnešních minut hlásí kontrola při vyhodnocení kontrolního bodu.
+- **Verze definice** je celé číslo od 1 (obdoba `SETUP_MECHANICS_VERSION`, #311). Změna definice
+  = nové číslo a nová řada od svého začátku; staré řádky zůstávají a nemíchají se.
+- **Dva stroje:** závazný je záznam produkce, tedy do migrace #1809 PC a potom aktivní stroj
+  (ADR-0063 bod 2). Přepnutí zjišťuje a hranici měří každý stroj nad vlastními bary, výhrady
+  k datům patří k barům téhož stroje. Server do migrace
+  počítá jen zkušebně ze svých barů a jeho záznam se může lišit; při migraci přebírá DB i `data/`
+  z produkce (ADR-0063 bod 4), tedy i tento záznam. Nové tabulky jdou do zálohy a synchronizace
+  bez další práce (celá DB).
+
+### 8. Vztah k ADR-0004, ADR-0038, ADR-0040 a ADR-0030
+
+- **ADR-0004:** denní setup není šablona. Nemá cíl, confidence, ruční hodnocení ani alert. Platí
+  pro něj dvě zásady ADR-0004: aplikace neobchoduje sama a tabulka nemá delete API.
+- **ADR-0038:** stop je vždy nad rozpočtem (medián 861 $ na 1 MES a 1 536 $ na 1 MNQ proti 50 $)
+  i nad stropem 2 %. Denní setup je proto jen měřený: bez pushe, mimo bilanci účtu, nepočítá se do
+  brzd (−3 R seance, −6 R týden, 2 stopy šablony) a nemá stádia ani bránu. Blok to říká nahoře.
+- **ADR-0040:** paper účet se nemění. Zůstává ruční a v settle vše zavírá, takže denní obchod
+  na něm zopakovat nejde. Denní setup příkazy na paper účtu nezakládá.
+- **ADR-0030:** statistiky jsou zvlášť. Do `GET /setups/summary`, Knihovny šablon ani do Sharpe
+  setupů se denní obchody nepočítají. Denní řada má jinou konvenci:
+
+| Varianta denní řady | + | − |
+|---|---|---|
+| **A všechny obchodní seance, otevřená pozice oceněná závěrem každé seance (zvoleno 19. 12.)** | stejné jako v měření (#2029, #1901), takže čísla jdou srovnat; propad vidí i ztrátu uvnitř obchodu | Sharpe nejde srovnat se Sharpe setupů z ADR-0030 |
+| B jako ADR-0030: jen seance s uzavřeným obchodem | jedna konvence v aplikaci | obchod držený přes dvě seance se objeví až při uzavření; dny bez pozice chybí, i když pravidlo je v trhu jen pětinu času |
+
+### 9. Kdy se počítá a co to stojí
+
+| Varianta | + | − |
+|---|---|---|
+| A jen po skončení seance | nejjednodušší | obchod zastavený dopoledne by blok ukazoval jako otevřený až do večera |
+| **B úloha na pozadí: po skončení seance vždy, a dokud je obchod otevřený, nejvýš jednou za 5 minut (zvoleno 19. 12.)** | stav bloku je starý nejvýš minuty; táž čistá funkce nad novými minutami | čtení partice barů každých 5 minut, jen když obchod běží |
+| C v minutovém cyklu | okamžitě | práce navíc v cyklu, který nesmí čekat (#1337) |
+
+- Úloha běží přes `background.BackgroundJob`, mimo minutový cyklus. Čte nejvýš tři partice barů
+  na obchodní den a symbol (bar po svátku sahá přes tři dny UTC). Minutový cyklus +0 ms, nové
+  market data lines 0, RAM beze změny.
+- `BackgroundJob` běží ve vlákně a IBKR nevolá. Minutovou historii kontraktů k ověření rollu
+  (bod 5) proto čte samostatná úloha asyncio pod sdíleným `PacingGuard`, stejně jako startovní
+  doplnění barů; výpočet nad uloženými minutami dostane historii jako vstup. Od zjištění přepnutí
+  kontraktu do konce ověřování se den vyhodnotí až po svém skončení; pětiminutový krok v té době
+  neplatí.
+- Blok vždy ukazuje čas poslední vyhodnocené minuty.
+- Úloha není hlídač dat: při zavřeném trhu ani při chybějících barech nic neposílá.
+
+## Důsledky
+
+- Na stránce Setupy přibude třetí záložka. Stávající setupy, brzdy, brána, paper účet, kouč
+  a deník se nemění.
+- Záznam od 27. 11. 2026 engine dopočítá po nasazení. První výpočet čeká na #1997: úpravu stráže
+  doplnění barů a nástroj, který opraví partice `2026-11-29` (bod 5; při volbě B v podotázce bodu 5
+  tato podmínka odpadá). Prosincové přepnutí doplní nasazení jednorázově a hranici s mezerou změří
+  engine.
+- Roll kontraktu nechce žádný pravidelný krok člověka ani session. Připomínka #1998 platí dál jen
+  pro výzkumná měření #1901 a #1909, jejichž zmrazené skripty berou hranici jako vstup.
+- Fáze 2 je proti původnímu odhadu větší o zjištění přepnutí a ověření hranice; když se nevejde do
+  jedné session, jde tato část do vlastního sub-issue.
+- Testy fáze 2: shoda se zmrazeným skriptem #2029 na stejných denních barech; rozhodnutí v bodě
+  v minulosti nečte pozdější minuty; víkend, pondělí proti pátku, svátek před obchodním dnem
+  a svátek před víkendem, zkrácená seance; stop přes pauzu a víkend; opakovaný běh úlohy nic
+  nezdvojí. Týden rollu (historie kontraktů z mock vrstvy, IBKR se v testech nevolá): zjištění
+  přepnutí z kontraktu pipeline, první minuta po přepnutí ze starého kontraktu, hranice a mezera
+  z historie obou kontraktů, hodina nového kontraktu před hranicí zastaví záznam, nedostupná
+  historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
+- SPEC kap. 11 má řádek modulu už teď (zatím jen rozhodnutí a definice v1). Manuál (#628) přijde
+  s fází 3, kdy vznikne záložka.
+
+## Zamítnuto a mimo rozsah (YAGNI)
+
+- push a alert denního setupu, značky v grafu, replay, WS kanál;
+- napojení na kouče, deník a paper účet; automatické příkazy;
+- confidence, ruční hodnocení, stádia a brána;
+- deklarace rollu session nebo vlastníkem a zápisový endpoint pro ni (bod 5, zamítnuto 19. 12.);
+- sloupec kontraktu v barech (bod 5, varianta C): jde přidat později;
+- verze s těsným stopem podle ADR-0038 (jiná strategie bez měření).
