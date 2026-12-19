@@ -2,7 +2,8 @@
 
 - **Stav:** **přijato 19. 12. 2026.** Body rozhodl vlastník v session; volby jsou v sekci
   Rozhodnuto v #2039 a u každého bodu níže. U bodu 5 rozhodl vlastník „automaticky“; variantu
-  B před C vybrala session.
+  B před C vybrala session. K bodu 5 je otevřená jedna podotázka (co s minutami jiného kontraktu:
+  zastavit záznam, nebo je nepoužít); čeká na vlastníka v #2039 a do odpovědi platí zapsané znění.
   - 17. 12. 2026, bod 1: „A, s vlastní knihovnou kde uvidím všechny tyto obchody?“ (#2039
     issuecomment-7823504869).
   - 18. 12. 2026, sváteční seance v bodě 4: „Svátek je také většinou obchodní den, ale zkrácený.
@@ -266,18 +267,21 @@ Varianta B, přesně:
   kontraktu nejvýš o 0,3 % close z historie (`BACKFILL_CONTRACT_TOLERANCE`). Stejnou toleranci má
   stráž doplnění #1232 a stejný test jedné minuty oprava `--replace-wrong-contract`
   (`deepbars._wrong_contract_deviation`). Porovnává se táž minuta, takže se do rozdílu nedostane
-  pohyb trhu. Bar historie s nulovým objemem se nepočítá. Sedí-li minuta na oba, platí bližší
-  close; při stejné vzdálenosti se nepřiřazuje. Minuta, která nesedí na žádný kontrakt a aspoň
-  jedna historie pro ni bar nemá (kontrakt se v té minutě neobchodoval), se nepřiřazuje.
+  pohyb trhu. Počítá se každý bar historie, i bez obchodu: IBKR ho vrací s poslední cenou
+  a nulovým objemem, stejně jako vypadá uložená minuta bez obchodu (v partici `2026-11-29` jich je
+  18 z 60 u ES a 30 z 60 u NQ). Sedí-li minuta na oba, platí bližší close; při stejné vzdálenosti
+  se nepřiřazuje. Minuta, která nesedí na žádný kontrakt a aspoň jedna historie pro ni žádný bar
+  nemá, se nepřiřazuje.
 - **Hranice** je první uložená minuta ověřovaných dnů, která sedí na nový kontrakt. Čas zjištění
   ji neurčuje:
   10. 12. 2026 vznikla pipeline NQ ve 21:01:17 UTC, minutu 21:01 ale dodala tasty ještě ze starého
   kontraktu (#1991) a první minuta nového je 21:02.
 - **Mezera** je medián rozdílů close nového a starého kontraktu ve stejných minutách, přes
-  posledních 60 minut před hranicí, ve kterých mají bar oba kontrakty. Hledají se nejvýš čtyři
-  kalendářní dny zpět; najde-li se jich méně než 60, berou se všechny, a méně než 5 znamená, že
-  mezeru změřit nejde a záznam symbolu stojí s důvodem. Obě ceny jsou z historie IBKR. Mezera tak
-  nezávisí na tom, které minuty engine uložil, a platí i po jeho výpadku.
+  posledních 60 minut před hranicí, ve kterých se obchodovaly oba kontrakty (bar s nenulovým
+  objemem). Hledá se nejvýš 96 hodin před hranicí; najde-li se jich méně než 60, berou se
+  všechny, a méně než 5 znamená, že mezeru změřit nejde a záznam symbolu stojí s důvodem. Obě ceny
+  jsou z historie IBKR. Mezera tak nezávisí na tom, které minuty engine uložil, a platí i po jeho
+  výpadku.
 - Rozdíl sousedních uložených minut (deklarace #1913: +63,50 b u ES a +276,75 b u NQ) je proti
   tomu odhad: nese pohyb trhu mezi oběma minutami a po výpadku enginu mezi nimi leží hodiny.
   Řádově sedí: v první hodině po přepnutí 10. 12. 2026 se close obou kontraktů ve stejné minutě
@@ -322,14 +326,26 @@ Varianta B, přesně:
   Bez opravy záznam stojí dál.
 - Opravu dnešní nástroje neumějí. `scripts/backfill_bars.py` odmítne den bez měřených minut
   (`fetch_verified_day`), přepis bloku chce měřenou minutu téže seance po obou stranách
-  (`deepbars._reject_reason`) a den s přepnutím uprostřed ověří mediánem jako nový kontrakt.
-  Úpravu stráže doplnění i opravného nástroje řeší #1997. Je proto podmínkou prvního výpočtu
-  a do té doby by zastavený záznam nešel odblokovat.
-- **Otevřená podotázka (session 19. 12., čeká na vlastníka v #2039, před fází 2c):** zda minuty
-  jiného kontraktu záznam zastaví (znění výše, podle Rozhodnuto z 19. 12.), nebo se jen nepoužijí
-  a bar ponese příznak „neúplný“ jako při chybějící minutě. Do odpovědi platí znění výše.
+  (`deepbars._reject_reason`) a den s přepnutím uprostřed ověří mediánem jako kontrakt, který má
+  v dni většinu měřených minut. Úprava stráže doplnění i opravného nástroje patří k #1997
+  (rozsah doplněn v issuecomment-7876015909). Je proto podmínkou prvního výpočtu a do té doby by
+  zastavený záznam nešel odblokovat.
 - **Ověření čeká**, když IBKR historii nevydá (odpojení, výpadek farmy). Úloha to při dalších
   bězích zkouší sama a blok ukazuje „čeká na ověření rollu“.
+
+Otevřená podotázka (session 19. 12. 2026, čeká na vlastníka v #2039; rozhodne se před stavbou
+zjištění přepnutí a ověření hranice ve fázi 2, tedy před prvním výpočtem). Rozhodnutí z 19. 12.
+říká „záznam stojí“; že oprava nemá nástroj a že k zastavení stačí restart v den rollu, se
+ukázalo až při ověřování tohoto bodu. Do odpovědi platí A.
+
+| Varianta | + | − |
+|---|---|---|
+| A záznam stojí, dokud se minuty neopraví (zapsáno výše) | po opravě je záznam přesný; z vadných minut se nic nepočítá | oprava nemá nástroj a čeká na #1997 (podmínka prvního výpočtu); po každém zastavení krok session se svolením vlastníka; zastavení hlásí jen blok a log; nastane při prvním nasazení a po restartu v první části dne rollu |
+| B minuty jiného kontraktu se nepoužijí a bar ponese příznak (doporučení session) | žádný krok a žádná závislost na #1997; záznam běží dál | jiné pravidlo hranice a ověření: hranice by byla místo s nejmenším počtem minut na špatné straně a ty by se vyřadily, stejně jako minuta, která nesedí na žádný kontrakt; vyřazené minuty chybí (hodina z #1997 je minuta prvního možného vstupu: plnil by se o hodinu později a stop by se v ní netestoval); příznak „neúplný“ by nově znamenal i vyřazené minuty; pozdější oprava dat záznam nezmění |
+
+V obou variantách záznam stojí, když nejde změřit mezera nebo když pipeline sleduje starší
+kontrakt než poslední zapsaný.
+
 - Mez testu: kontrakty rozezná, dokud je mezera zřetelně větší než rozdíl téže minuty mezi dvěma
   zdroji téhož kontraktu. Ten byl 10. 12. 2026 před přepnutím v každé hodině nejvýš 4,75 b u NQ
   (0,02 % ceny) a 0,75 b u ES (hodinová maxima shody barů IBKR × tasty v logu enginu). Za 9 rollů
@@ -481,8 +497,9 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
 - Na stránce Setupy přibude třetí záložka. Stávající setupy, brzdy, brána, paper účet, kouč
   a deník se nemění.
 - Záznam od 27. 11. 2026 engine dopočítá po nasazení. První výpočet čeká na #1997: úpravu stráže
-  doplnění barů a nástroj, který opraví partice `2026-11-29` (bod 5). Prosincové přepnutí doplní
-  nasazení jednorázově a hranici s mezerou změří engine.
+  doplnění barů a nástroj, který opraví partice `2026-11-29` (bod 5; při volbě B v podotázce bodu 5
+  tato podmínka odpadá). Prosincové přepnutí doplní nasazení jednorázově a hranici s mezerou změří
+  engine.
 - Roll kontraktu nechce žádný pravidelný krok člověka ani session. Připomínka #1998 platí dál jen
   pro výzkumná měření #1901 a #1909, jejichž zmrazené skripty berou hranici jako vstup.
 - Fáze 2 je proti původnímu odhadu větší o zjištění přepnutí a ověření hranice; když se nevejde do

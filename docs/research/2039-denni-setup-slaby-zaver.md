@@ -26,7 +26,9 @@
 ## Označení
 
 - Setup `slaby_zaver`, varianta `v1`, **verze definice 1**. Změna čehokoli v tomto zápisu je nová verze
-  definice s vlastní řadou od svého začátku (ADR-0064 bod 7).
+  definice s vlastní řadou od svého začátku (ADR-0064 bod 7). Jediná výjimka je podotázka k ověření
+  rollu (oddíl Ceny přes roll): rozhodne se před prvním výpočtem a zápis se podle ní upraví ještě ve
+  verzi 1.
 - Instrumenty: ES (obchod 1 MES, 5 $ za bod) a NQ (1 MNQ, 2 $ za bod), každý zvlášť.
 - Časy jsou v ET. Obchodování seance končí v 17:00 ET = 23:00 SEČ, další začíná v 18:00 ET = 0:00 SEČ
   (v týdnech, kdy mají USA letní čas a Evropa ne, o hodinu dřív).
@@ -90,10 +92,11 @@ starého kontraktu na nový:
    s nejbližším dalším obchodním dnem. Ověřování končí prvním obchodním dnem, který skončil po
    zjištění a ve kterém nebo před kterým leží hranice.
 2. **Přiřazení minuty.** Uložená minuta sedí na kontrakt, když jeho historie má pro tutéž minutu
-   bar s nenulovým objemem a `|close uložené − close z historie| / close z historie ≤ 0,003`.
-   Sedí-li na oba kontrakty, patří tomu s bližším close; při stejné vzdálenosti se nepřiřazuje.
-   Nesedí-li na žádný a aspoň jedna historie pro ni bar nemá, nepřiřazuje se. Nepřiřazená minuta
-   se používá dál a v ověření nehraje roli.
+   bar a `|close uložené − close z historie| / close z historie ≤ 0,003`. Barem historie je každý
+   bar, který IBKR vrátí, i bez obchodu (nulový objem, poslední cena). Sedí-li minuta na oba
+   kontrakty, patří tomu s bližším close; při stejné vzdálenosti se nepřiřazuje. Nesedí-li na
+   žádný a aspoň jedna historie pro ni bar nemá, nepřiřazuje se. Nepřiřazená minuta se používá dál
+   a v ověření nehraje roli.
 3. **Hranice rollu** je první uložená minuta ověřovaných dnů přiřazená novému kontraktu.
 4. **Ověření projde**, když přiřazené minuty jdou v čase po sobě takto: nejdřív jen starý kontrakt,
    od hranice jen nový. **Neprojde**, když minuta nového kontraktu leží před minutou starého
@@ -101,16 +104,17 @@ starého kontraktu na nový:
    na kterém ověření neprošlo, a dny po něm se nevyhodnocují (bar, rozhodnutí ani test stopu)
    a záznam symbolu stojí, dokud se minuty neopraví.
 5. **Mezera rollu** je medián rozdílů `close nového − close starého kontraktu` přes posledních 60
-   minut před hranicí, ve kterých mají oba kontrakty bar s nenulovým objemem. Hledají se nejvýš
-   čtyři kalendářní dny před hranicí; najde-li se jich méně než 60, berou se všechny, a méně než
-   5 znamená, že mezeru změřit nejde a záznam symbolu stojí. Nezaokrouhluje se.
+   minut před hranicí, ve kterých mají oba kontrakty bar s nenulovým objemem. Hledá se nejvýš
+   96 hodin před hranicí; najde-li se jich méně než 60, berou se všechny, a méně než 5 znamená,
+   že mezeru změřit nejde a záznam symbolu stojí. Nezaokrouhluje se.
 6. **Čekání.** Dokud IBKR historii nevydá, dny se nevyhodnocují a engine to zkouší znovu. Od
    zjištění do konce ověřování se den vyhodnocuje až po svém skončení, i stop otevřeného obchodu.
 
-Bod 4 má otevřenou podotázku (session 19. 12., čeká na vlastníka v #2039): zda minuty jiného
-kontraktu záznam zastaví (znění výše), nebo se jen nepoužijí a bar ponese příznak „neúplný“.
-Rozhodne se před fází 2c, tedy před prvním výpočtem; z dat po 25. 11. 2026 se do té doby nic
-nepočítá a zápis se podle odpovědi upraví ještě jako verze 1.
+Kroky 3 a 4 mají otevřenou podotázku (session 19. 12. 2026, čeká na vlastníka v #2039; varianty
+jsou v ADR-0064 bodě 5): zda minuty jiného kontraktu záznam zastaví (znění výše), nebo se jen
+nepoužijí a bar ponese příznak. Druhá varianta by změnila pravidlo hranice i ověření a zrušila by
+podmínku prvního výpočtu z oddílu Výhrady k datům. Rozhodne se před stavbou této části enginu,
+tedy před prvním výpočtem; z dat po 25. 11. 2026 se do té doby nic nepočítá.
 
 Pro každý čas `t`:
 
