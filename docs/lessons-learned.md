@@ -1370,6 +1370,24 @@ chyb**, hlavně diagnostických a provozních.
   závěru platí jen v 5 ze 16: signál (cena spadla) a podmínka (cena nad podporou) spolu souvisejí.
   → Když podmínka filtruje signál, počítat její četnost na dnech signálu (na už změřených datech,
   bez výsledků obchodů) a u odhadu z malého počtu uvést interval.
+- **Číslo z issue vyložené jinak, než ho kód počítá** (#2045, 19. 12. 2026): do ADR-0064 jsem
+  z #1991 převzal „open se liší o 282–286 b“ jako rozdíl dvou kontraktů v jedné minutě a postavil
+  na tom tvrzení, že odhad mezery rollu je o 5 b vedle. Jsou to hodinová maxima shody barů IBKR ×
+  tasty (`compute/futures_bars.BarAgreement`); v první hodině po přepnutí byl rozdíl close nejvýš
+  283,5 b a odhad řádově seděl. Našel to nezávislý ověřovatel v logu enginu.
+  → Než z čísla v issue udělám argument, dohledat v kódu, co přesně měří (maximum, medián, okno).
+- **Oprava po nálezu vnesla nový blokující nález** (#2045, 19. 12. 2026): při doplňování pravidla
+  pro přiřazení minuty kontraktu jsem bez pohledu do dat vyřadil bary historie s nulovým objemem.
+  Minuty bez obchodu jsou přitom běžné (partice `2026-11-29`: 18 z 60 u ES, 30 z 60 u NQ), takže by
+  ověření rollu NQ neprošlo při každém rollu. Odhalilo to až další kolo ověřovatele.
+  → Po zapracování nálezů pustit ověřovatele znovu nad samotnou opravou; nové pravidlo nad daty
+  nejdřív zkusit na skutečné partici (stačí počty podle `source` a `volume`).
+- **Varianta s chybovým stavem bez cesty ven** (#2039, 19.–20. 12. 2026): vlastníkovi jsem nabídl
+  „při vadě dat záznam stojí“ a neověřil, čím se zastavený záznam odblokuje. Opravný skript den bez
+  měřených minut odmítne a k zastavení stačil restart enginu v první části dne rollu. Vlastník
+  musel rozhodovat podruhé (zvolil vyřazení minut místo zastavení).
+  → U každé varianty, která má stav „stojí“ nebo „čeká na opravu“, předem ověřit nástroj, kterým
+  se z něj dostane, kdo ho spustí a jak často se to může stát.
 
 ## 4. Co funguje (vzory k opakování)
 
