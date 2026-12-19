@@ -335,8 +335,8 @@ Varianta B, přesně:
 
 Otevřená podotázka (session 19. 12. 2026, čeká na vlastníka v #2039; rozhodne se před stavbou
 zjištění přepnutí a ověření hranice ve fázi 2, tedy před prvním výpočtem). Rozhodnutí z 19. 12.
-říká „záznam stojí“; že oprava nemá nástroj a že k zastavení stačí restart v den rollu, se
-ukázalo až při ověřování tohoto bodu. Do odpovědi platí A.
+říká „záznam stojí“; že oprava nemá nástroj a že k zastavení stačí restart v první části dne
+rollu, se ukázalo až při ověřování tohoto bodu. Do odpovědi platí A.
 
 | Varianta | + | − |
 |---|---|---|
