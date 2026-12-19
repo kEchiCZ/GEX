@@ -3,7 +3,8 @@
 > Zápis předem (#2045), 18. 12. 2026. Pravidlo se měřilo na denní řadě Yahoo do 25. 11. 2026 (#2029,
 > zpráva #2040). Tady je jeho přepis nad minutovými bary aplikace: co přesně engine počítá, čím se měří
 > a podle čeho se po čase řekne, jestli pravidlo drží. Kde a jak denní setup v aplikaci žije, říká
-> ADR-0064; zápis počítá s jeho doporučenými variantami a slučuje se až po rozhodnutí vlastníka.
+> ADR-0064 (přijato 19. 12. 2026). Zápis odpovídá variantám, které vlastník zvolil 17. až
+> 19. 12. 2026.
 > Z dat po 25. 11. 2026 se do sloučení tohoto zápisu nepočítá žádný stav ani výsledek pravidla.
 > **Podle tohoto pravidla se neobchoduje:** stop je mimo rozpočet ADR-0038, setup je jen měřený.
 
@@ -80,8 +81,17 @@ nikdy nečte minutu, na které se plní.
 
 ### Ceny přes roll
 
-Bary nenesou kontrakt. Hranice rollu (první minuta nového kontraktu) je deklarovaný vstup; mezera
-rollu je open této minuty − close předchozí uložené minuty (ADR-0064 bod 5). Pro každý čas `t`:
+Bary nenesou kontrakt. Přepnutí kontraktu zjišťuje engine sám a hranici s mezerou měří z minutové
+historie obou kontraktů v IBKR (1 min, `TRADES`; ADR-0064 bod 5):
+
+- Uložená minuta **sedí na kontrakt**, když se její close liší od close téže minuty v historii
+  kontraktu nejvýš o 0,3 %. Sedí-li na oba, platí bližší close.
+- **Hranice rollu** je první uložená minuta, která sedí na nový kontrakt.
+- **Mezera rollu** je medián rozdílů `close nového − close starého kontraktu` ve stejných minutách,
+  přes posledních 60 minut před hranicí, ve kterých mají bar oba kontrakty (hledají se nejvýš
+  čtyři kalendářní dny zpět). Nezaokrouhluje se.
+
+Pro každý čas `t`:
 
 ```
 G(t)  = součet mezer všech hranic s časem ≤ t
@@ -92,11 +102,17 @@ Všechno, co srovnává ceny z různých časů (denní bar, ATR, stop, výslede
 v upravených cenách. Bar se skládá z upravených minut. Skutečná cena stopu v běžícím kontraktu je
 `stop′ + G(teď)`.
 
-Deklarované hranice k 18. 12. 2026: ES 2026-12-10T21:01 UTC (+63,50 b), NQ 2026-12-10T21:02 UTC
-(+276,75 b). Mezi začátkem historie pro ATR (29. 10. 2026) a touto hranicí jiný roll není.
+Řada čte jedno přepnutí z doby před nasazením: 10. 12. 2026 z prosincového na březnový kontrakt.
+Jeho hranici a mezeru změří první běh enginu stejným postupem. Deklarace výzkumné linie (#1913)
+k němu dává pro kontrolu hranici ES 2026-12-10T21:01 UTC a NQ 2026-12-10T21:02 UTC a odhad mezery
+ze sousedních minut +63,50 b a +276,75 b. Mezi začátkem historie pro ATR (29. 10. 2026) a touto
+hranicí jiný roll není.
 
-Od dne rollu do deklarace jeho hranice se nevyhodnocuje nic, ani stop. Po deklaraci se dny
-dopočítají z uložených minut stejným postupem.
+Po zjištění přepnutí engine ověří každý den, který ještě nemá bar: každou uloženou minutu přiřadí
+kontraktu. Den, jehož minuty na ověření čekají (IBKR historii nevydal) nebo jím neprošly (minuta
+nového kontraktu před minutou starého, #1997), se nevyhodnocuje: nevznikne bar, rozhodnutí ani
+test stopu, a záznam symbolu na něm stojí. Jakmile ověření projde, dny se dopočítají z uložených
+minut stejným postupem. Od zjištění do konce ověřování se den vyhodnocuje až po svém skončení.
 
 ## Pravidlo
 
@@ -232,11 +248,11 @@ Totéž v jednotkách pozorovaného Sharpe:
 - Verdikt platí, až má každá výhrada k datům zapsanou příčinu (oddíl Výhrady k datům).
 - Žádný verdikt není svolení obchodovat. To je rozhodnutí vlastníka nad samostatným posouzením rizika.
 
-Zvažované podoby verdiktu:
+Zvažované podoby verdiktu (vlastník 19. 12. 2026 zvolil A):
 
 | Varianta | + | − |
 |---|---|---|
-| **A tři stavy: doloženo, zamítnuto proti měření, otevřené (zapsáno výše)** | pravidlo bez hrany jde zamítnout (po roce ve 23 % případů, po třech letech ve 48 %) | „zamítnuto“ stojí na jednom čísle z měření (Sharpe let 2020–2026) |
+| **A tři stavy: doloženo, zamítnuto proti měření, otevřené (zvoleno 19. 12., zapsáno výše)** | pravidlo bez hrany jde zamítnout (po roce ve 23 % případů, po třech letech ve 48 %) | „zamítnuto“ stojí na jednom čísle z měření (Sharpe let 2020–2026) |
 | B jen kolaps a „kladná hrana doložena“ jako v #1901 | jednodušší; stejné jako u nohou | pravidlo bez hrany se prakticky nezamítne (kolaps v 2,5 % případů) a zůstane „otevřené“ |
 | C kritérium na průměru R obchodu | čte se přímo z knihovny obchodů | asi 37 obchodů ročně, síla stejná; druhá řada vedle denní |
 
@@ -260,8 +276,8 @@ Pravděpodobnost výsledku jednoho pohledu podle toho, jaký Sharpe má pravidlo
 - Řady jsou dvě a silně spolu souvisí (ES a NQ dávají signál často ve stejný den). Každý závazný
   pohled má 5 % planých „doloženo“ při skutečném Sharpe 0 a 5 % planých „zamítnuto“ při skutečném
   Sharpe `S`; tři pohledy dávají na řadu nejvýš 15 %.
-- Varianta v2 dostane vlastní zápis před svým prvním výpočtem (fáze 4b v #2039). Rozdíl v2 proti v1
-  se za rok průkazně neukáže a bude jen popisný.
+- Tři pravidla v2 (volba D z 19. 12. 2026) dostanou vlastní zápis před svým prvním výpočtem (fáze
+  4b v #2039). Rozdíl v2 proti v1 se za rok průkazně neukáže a bude jen popisný.
 
 ## Čím se v1 liší od měření
 
@@ -271,7 +287,7 @@ Pravděpodobnost výsledku jednoho pohledu podle toho, jaký Sharpe má pravidlo
 | Stop | proti rozpětí denního baru | proti každé minutě | přesnější čas; mezera mezi minutami se plní na open minuty |
 | Sváteční seance v pondělí až čtvrtek | součást baru dalšího obchodního dne | stejně | — |
 | Sváteční seance před víkendem | v řadě není, stop se v ní netestuje | bar nemá, stop se testuje | skutečný stop by platil (ADR-0064 bod 4) |
-| Mezera rollu | odhad z báze proti indexu | open první minuty nového kontraktu − close předchozí minuty | aplikace index nemá; obojí je odhad |
+| Mezera rollu | odhad z báze proti indexu | medián rozdílu close obou kontraktů ve stejných minutách (60 minut před hranicí, historie IBKR) | aplikace index nemá, má historii obou kontraktů; mezera je měření, ne odhad |
 | Vstup na open pod stopem | u příkazu se zastropovanou velikostí obchod vznikl a hned skončil (výsledek = −náklad) | obchod nevznikne | jedno chování pro všechny signály; rozdíl je nejvýš náklad jednoho obchodu |
 | Náklad | pevně 0,744 b (ES) a 1,11 b (NQ) | z parametrů platných v čase vstupu, dnes stejná čísla | jeden zdroj poplatku v aplikaci |
 | Velikost | účet soutěže a pohled 1 mikro | jen 1 mikro | účet soutěže je mimo ADR-0038 |
@@ -310,18 +326,21 @@ nezmění, když se přidají minuty od `konec(D)` dál.
 - **Podmínka prvního výpočtu:** partice `2026-11-29` (ES i NQ) nesou v první hodině seance 30. 11.
   2026 bary březnového kontraktu (#1997). Je to minuta prvního možného vstupu. Před prvním výpočtem
   se partice opraví (`scripts/backfill_bars.py`, zápis do dat produkce, jen se svolením vlastníka).
+  Bez opravy ověření hranice neprojde a záznam stojí na 30. 11. 2026.
 - Před každým kontrolním bodem se nad obdobím pustí `scripts/scan_bar_jumps.py`. Nález třídy „špatný
   kontrakt“ nebo „díra v datech“, neúplný bar a rozdíl mezi uloženým denním barem a barem složeným
   z dnešních minut jsou výhrady; každá dostane v #2039 příčinu.
-- Roll se deklaruje do týdne po přepnutí (log „Front future“ a skok v barech, postup #1901). Do
-  deklarace se dny od dne rollu nevyhodnocují a blok to ukazuje.
-- Závazný je záznam produkce (do migrace #1809 PC). Hranice rollu i výhrady patří k jejím barům.
+- Přepnutí kontraktu, hranici a mezeru rollu zapisuje engine sám (ADR-0064 bod 5); žádná deklarace
+  se nedělá. Když ověření hranice neprojde, záznam symbolu stojí a blok ukáže důvod. Je to vada dat
+  k opravě, ne pravidelný krok; do #2039 se zapíše jako výhrada s příčinou.
+- Závazný je záznam produkce (do migrace #1809 PC). Hranice rollu i výhrady patří k jejím barům;
+  každý stroj je měří nad vlastními bary.
 
 ## Co se nesmí
 
 - Počítat stav nebo výsledek pravidla z dat po 25. 11. 2026 dřív, než je tento zápis v `main`.
 - Měnit pravidlo podle dopředných výsledků. Úprava je nová verze definice s vlastní řadou.
-- Počítat výnos podmíněný rysem positioningu dřív, než je zvolené pravidlo v2 zapsané v `main`.
+- Počítat výnos podmíněný rysem positioningu dřív, než jsou tři pravidla v2 zapsaná v `main`.
 - Měnit zmrazený skript `scripts/measure_ai_contest_2029.py`.
 
 ## Reprodukce
@@ -351,4 +370,4 @@ def sharpe_error(sharpe: float, sessions: int) -> float:
   „Gemini“), převod na futures a měření `docs/research/2029-soutez-ai-strategie-futures.md`, zpráva
   `docs/research/2040-nakup-slabeho-zaveru-zprava.md`.
 - Chyba Sharpe: A. W. Lo, The Statistics of Sharpe Ratios, Financial Analysts Journal 58 (4), 2002.
-- Kontrolní body a postup rollu: `docs/research/1901-dopredne-mereni-noh.md`.
+- Kontrolní body: `docs/research/1901-dopredne-mereni-noh.md`.
