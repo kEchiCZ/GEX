@@ -4,8 +4,9 @@
 > podmínku z opčního positioningu. Tady je audit: jaká data o řetězu dalšího obchodního dne jsou ve
 > chvíli rozhodnutí k dispozici, jak často by která podmínka platila a kolik slabých závěrů by
 > nechala. **Žádný obchod a žádný výnos.** Stav „slabý závěr“ (IBS < 0,2) se počítá jen do
-> 25. 11. 2026, tedy na datech, na kterých se v1 už měřila, a jen k počtu. Výnos podmíněný
-> positioningem se spočítá až po volbě vlastníka a zápisu pravidla do `main` (fáze 4b).
+> 25. 11. 2026, tedy na datech, na kterých se v1 už měřila, a jen k počtu. Vlastník 19. 12. 2026
+> zvolil variantu D (tři pravidla vedle sebe). Výnos podmíněný positioningem se spočítá až po
+> zápisu těchto pravidel do `main` (fáze 4b).
 
 ## Shrnutí
 
@@ -24,20 +25,22 @@
 - **Data jsou.** Platný řádek `levels` řetězu dalšího dne je k rozhodnutí v 96 ze 107 dnů v settle
   a v 94 (ES) a 92 (NQ) na konci seance. Max pain má dva zdroje: log `features` (jen konec seance,
   souvisle od 7. 10. 2026) a archiv OI (103 ze 107 dnů).
-- **Doporučení:** varianta D, tři předem zapsaná pravidla vedle sebe místo jednoho. Je to odchylka
-  od zadání #2039 a rozhoduje o ní vlastník. Varianty jsou v oddíle Kandidáti.
+- **Zvoleno (vlastník 19. 12. 2026): varianta D**, tři předem zapsaná pravidla vedle sebe místo
+  jednoho. Původní zadání #2039 mluvilo o dvou setupech; v2 má teď tři podoby a tělo #2039 je na to
+  upravené revizí z 19. 12. Varianty jsou v oddíle Kandidáti.
 - **Odchylka od zadání #2046:** skript počítá i stav slabého závěru (jen do 25. 11. 2026, jen
   k počtu). Zadání chtělo četnost přes všechny dny; ta se ukázala jako zavádějící (77 % proti
-  5 ze 16). Čeká na potvrzení vlastníka v PR.
+  5 ze 16). Vlastník odchylku potvrdil 18. 12. 2026 („5. A“, Rozhodnuto v #2039).
 
 ## Co se měřilo
 
 - Období: obchodní dny 20. 7. až 17. 12. 2026 (107 dnů podle `is_trading_session`), ES a NQ.
 - Pro den D je „řetěz dalšího dne“ expirace v nejbližším dalším obchodním dni.
-- Dvě zvažované chvíle rozhodnutí (ADR-0064 bod 3, návrh v PR k #2045, čeká na volbu vlastníka):
-  **settle** (16:00 ET, zkrácená seance 13:00 ET) a **konec** obchodování seance (17:00 ET,
-  zkrácená seance 13:15 ET). Návrh ADR rozhoduje nejdřív v 17:15 ET; čte se stav ke konci
-  obchodování a stáří řádku se měří k němu.
+- Audit měřil dvě chvíle rozhodnutí: **settle** (16:00 ET, zkrácená seance 13:00 ET) a **konec**
+  obchodování seance (17:00 ET, zkrácená seance 13:15 ET). Vlastník 19. 12. 2026 zvolil rozhodnutí
+  po konci obchodování (ADR-0064 bod 3, stavba baru B), takže platí čísla pro konec; čísla pro
+  settle zůstávají pro srovnání. Rozhoduje se nejdřív v 17:15 ET; čte se stav ke konci obchodování
+  a stáří řádku se měří k němu.
 - K rozhodnutí v čase T se čte poslední řádek se štítkem minuty ≤ T − 1 minuta; stáří je
   T − (štítek + 1 minuta). Od #1713 (27. 10. 2026) začíná cyklus enginu se štítkem M asi 10 sekund
   po začátku minuty M; dřív jeho fáze klouzala.
@@ -168,7 +171,7 @@ Když se signál bez platných dat nebere, vyjdou odhady o jeden až dva obchody
 | A kladný gamma režim řetězu dalšího dne | vezme signál v1 jen v kladné gammě (dealeři pohyb tlumí) | 2 (0–11) · 5 (1–14) | jediná definice režimu, kterou aplikace má; data v settle i na konci seance | skoro žádné obchody; běh K1 v #1909 přínos gamma režimu nedoložil |
 | B závěr nad put wall dne | vezme signál v1 jen po dni, který zavřel nad put wall svého řetězu (strike pod cenou s nejzápornějším čistým GEX, stav při US openu) | 12 (5–21) · 4 (1–12) | čitelný mechanismus (výprodej zastavený na podpoře); nezávisí na chvíli rozhodnutí; data od 20. 7. 2026 | u NQ skoro žádné obchody; podmínka hlavně říká „den nespadl od rána o víc než zhruba půl procenta“, vyřadí tedy velké poklesy, po kterých může být návrat největší |
 | C dva ze tří: gamma režim, put wall dne, max pain nad závěrem | shoda aspoň dvou čtení | 8 (3–18) · 7 (3–17) | jeden chybný vstup pravidlo nepřeklopí | tři vstupy a tři způsoby, jak data chybí; u NQ skoro totéž co B |
-| **D všechna tři pravidla vedle sebe (doporučeno)** | fáze 4b zapíše předem tři pravidla (gamma režim, put wall dne, max pain nad závěrem); u každého signálu v1 se uloží tři stavy a knihovna ukáže u každého pravidla obchody, které vzalo a které vynechalo | jako A, B a max pain: 2 · 5, 12 · 4, 30 · 37; vynechané obchody jsou vidět také | žádný vstup se nezahodí a vidět je i opačná strana každého pravidla; pravidla jsou zapsaná před prvním výpočtem, takže to není výběr z výsledků; proti v1 přibudou tři hodnoty u obchodu a jedna tabulka | místo jedné karty v2 jsou tři malé; šest skupin obchodů na instrument znamená víc šancí na planý rozdíl; odchylka od zadání #2039 („dva setupy“) |
+| **D všechna tři pravidla vedle sebe (zvoleno 19. 12.)** | fáze 4b zapíše předem tři pravidla (gamma režim, put wall dne, max pain nad závěrem); u každého signálu v1 se uloží tři stavy a knihovna ukáže u každého pravidla obchody, které vzalo a které vynechalo | jako A, B a max pain: 2 · 5, 12 · 4, 30 · 37; vynechané obchody jsou vidět také | žádný vstup se nezahodí a vidět je i opačná strana každého pravidla; pravidla jsou zapsaná před prvním výpočtem, takže to není výběr z výsledků; proti v1 přibudou tři hodnoty u obchodu a jedna tabulka | místo jedné karty v2 jsou tři malé; šest skupin obchodů na instrument znamená víc šancí na planý rozdíl; odchylka od zadání #2039 („dva setupy“) |
 | E závěr pod put wall dne (opačný směr než B) | vezme signál v1 jen po dni, který zavřel pod put wall svého řetězu (nákup po průrazu podpory) | 25 (16–32) · 33 (25–36) | dost obchodů; odpovídá úvaze „ve stresu je odměna za nákup slabosti největší“ (#2039) | opačná hypotéza, než se kterou zadání počítalo; na NQ skoro celá v1 |
 
 Proč D:
@@ -180,25 +183,26 @@ Proč D:
 - **Jednoduchost:** tři stavy jsou tři hodnoty v kontextu obchodu v1; pravidla jsou filtry nad
   týmiž obchody, ne tři další stavové automaty.
 
-Co D mění na zadání a na pravidlech linie (rozhoduje vlastník):
+Co D mění na zadání a na pravidlech linie:
 
-- Zadání #2039 (Rozhodnuto 17. 12.) mluví o dvou setupech, v1 a v2. S D má v2 tři předem zapsané
-  podoby. ADR-0064 bod 1 by místo jedné karty v2 popsal tabulku tří pravidel.
+- Zadání #2039 (Rozhodnuto 17. 12.) mluvilo o dvou setupech, v1 a v2. S D má v2 tři předem zapsané
+  podoby a ADR-0064 bod 1 popisuje kartu pro každé pravidlo.
 - Pravidlo „žádný výnos podmíněný positioningem před zápisem pravidla v2“ zůstává: všechna tři
   pravidla se zapíšou do `main` ve fázi 4b před prvním výpočtem.
 - Žádné z pravidel nebude mít za rok dost obchodů na verdikt; rozdíly budou jen popis. Kdyby
   z nich později vzešel jeden filtr, je to nové rozhodnutí s vlastním dopředným měřením.
 
-Kdo chce jednu kartu v2, volí B (z A až C má nejvíc obchodů na ES) s vědomím, že na NQ to budou
-asi čtyři obchody ročně, nebo E.
+Jedna karta v2 by znamenala B (z A až C má nejvíc obchodů na ES, na NQ asi čtyři ročně) nebo E.
+Vlastník 19. 12. 2026 zvolil D; jednu kartu podle A, B nebo C ani variantu E nezvolil.
 
 Otevřené detaily pro fázi 4b (zapíšou se před prvním výpočtem):
 
 - **Chybějící data.** Když vstup chybí nebo je neplatný: (a) pravidlo signál nevezme a zapíše
   důvod, nebo (b) vezme ho jako v1. V týdnu rollu chybí řetěz dalšího dne 4 až 5 dnů a put wall
   dne 5 dnů.
-- **Chvíle rozhodnutí.** Gamma režim a put wall dne jdou číst v settle i na konci seance. Max pain
-  z logu jen na konci seance, z archivu OI v obou chvílích.
+- **Zdroj max pain.** Rozhoduje se po konci obchodování (ADR-0064 bod 3). Max pain řetězu dalšího
+  dne má v tu chvíli dva zdroje, log `features` a archiv OI; který se čte a ke které minutě, zapíše
+  fáze 4b.
 - **Put wall dne:** přesná minuta čtení (US open, nebo stav z rozhodnutí předchozího dne) a ostrá
   nebo neostrá nerovnost.
 
