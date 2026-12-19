@@ -82,14 +82,35 @@ nikdy nečte minutu, na které se plní.
 ### Ceny přes roll
 
 Bary nenesou kontrakt. Přepnutí kontraktu zjišťuje engine sám a hranici s mezerou měří z minutové
-historie obou kontraktů v IBKR (1 min, `TRADES`; ADR-0064 bod 5):
+historie obou kontraktů v IBKR (1 min, `TRADES`; ADR-0064 bod 5). Postup pro jedno přepnutí ze
+starého kontraktu na nový:
 
-- Uložená minuta **sedí na kontrakt**, když se její close liší od close téže minuty v historii
-  kontraktu nejvýš o 0,3 %. Sedí-li na oba, platí bližší close.
-- **Hranice rollu** je první uložená minuta, která sedí na nový kontrakt.
-- **Mezera rollu** je medián rozdílů `close nového − close starého kontraktu` ve stejných minutách,
-  přes posledních 60 minut před hranicí, ve kterých mají bar oba kontrakty (hledají se nejvýš
-  čtyři kalendářní dny zpět). Nezaokrouhluje se.
+1. **Co se ověřuje.** Od zjištění přepnutí každý obchodní den, který ještě nemá bar, a to před
+   použitím jeho minut. Minuty mimo bary (denní pauza, sváteční seance před víkendem) se ověřují
+   s nejbližším dalším obchodním dnem. Ověřování končí prvním obchodním dnem, který skončil po
+   zjištění a ve kterém nebo před kterým leží hranice.
+2. **Přiřazení minuty.** Uložená minuta sedí na kontrakt, když jeho historie má pro tutéž minutu
+   bar s nenulovým objemem a `|close uložené − close z historie| / close z historie ≤ 0,003`.
+   Sedí-li na oba kontrakty, patří tomu s bližším close; při stejné vzdálenosti se nepřiřazuje.
+   Nesedí-li na žádný a aspoň jedna historie pro ni bar nemá, nepřiřazuje se. Nepřiřazená minuta
+   se používá dál a v ověření nehraje roli.
+3. **Hranice rollu** je první uložená minuta ověřovaných dnů přiřazená novému kontraktu.
+4. **Ověření projde**, když přiřazené minuty jdou v čase po sobě takto: nejdřív jen starý kontrakt,
+   od hranice jen nový. **Neprojde**, když minuta nového kontraktu leží před minutou starého
+   (#1997), nebo když minuta nesedí na žádný kontrakt, ačkoli obě historie pro ni bar mají. Den,
+   na kterém ověření neprošlo, a dny po něm se nevyhodnocují (bar, rozhodnutí ani test stopu)
+   a záznam symbolu stojí, dokud se minuty neopraví.
+5. **Mezera rollu** je medián rozdílů `close nového − close starého kontraktu` přes posledních 60
+   minut před hranicí, ve kterých mají oba kontrakty bar s nenulovým objemem. Hledají se nejvýš
+   čtyři kalendářní dny před hranicí; najde-li se jich méně než 60, berou se všechny, a méně než
+   5 znamená, že mezeru změřit nejde a záznam symbolu stojí. Nezaokrouhluje se.
+6. **Čekání.** Dokud IBKR historii nevydá, dny se nevyhodnocují a engine to zkouší znovu. Od
+   zjištění do konce ověřování se den vyhodnocuje až po svém skončení, i stop otevřeného obchodu.
+
+Bod 4 má otevřenou podotázku (session 19. 12., čeká na vlastníka v #2039): zda minuty jiného
+kontraktu záznam zastaví (znění výše), nebo se jen nepoužijí a bar ponese příznak „neúplný“.
+Rozhodne se před fází 2c, tedy před prvním výpočtem; z dat po 25. 11. 2026 se do té doby nic
+nepočítá a zápis se podle odpovědi upraví ještě jako verze 1.
 
 Pro každý čas `t`:
 
@@ -108,11 +129,7 @@ k němu dává pro kontrolu hranici ES 2026-12-10T21:01 UTC a NQ 2026-12-10T21:0
 ze sousedních minut +63,50 b a +276,75 b. Mezi začátkem historie pro ATR (29. 10. 2026) a touto
 hranicí jiný roll není.
 
-Po zjištění přepnutí engine ověří každý den, který ještě nemá bar: každou uloženou minutu přiřadí
-kontraktu. Den, jehož minuty na ověření čekají (IBKR historii nevydal) nebo jím neprošly (minuta
-nového kontraktu před minutou starého, #1997), se nevyhodnocuje: nevznikne bar, rozhodnutí ani
-test stopu, a záznam symbolu na něm stojí. Jakmile ověření projde, dny se dopočítají z uložených
-minut stejným postupem. Od zjištění do konce ověřování se den vyhodnocuje až po svém skončení.
+Jakmile ověření projde, dny se dopočítají z uložených minut stejným postupem jako naživo.
 
 ## Pravidlo
 
@@ -325,8 +342,10 @@ nezmění, když se přidají minuty od `konec(D)` dál.
 
 - **Podmínka prvního výpočtu:** partice `2026-11-29` (ES i NQ) nesou v první hodině seance 30. 11.
   2026 bary březnového kontraktu (#1997). Je to minuta prvního možného vstupu. Před prvním výpočtem
-  se partice opraví (`scripts/backfill_bars.py`, zápis do dat produkce, jen se svolením vlastníka).
-  Bez opravy ověření hranice neprojde a záznam stojí na 30. 11. 2026.
+  se partice opraví (zápis do dat produkce, jen se svolením vlastníka). Dnešní
+  `scripts/backfill_bars.py` to neumí: den bez měřených minut odmítne. Nástroj i úpravu stráže
+  doplnění barů řeší #1997, a ta je proto podmínkou prvního výpočtu. Bez opravy ověření hranice
+  neprojde a záznam stojí na 30. 11. 2026.
 - Před každým kontrolním bodem se nad obdobím pustí `scripts/scan_bar_jumps.py`. Nález třídy „špatný
   kontrakt“ nebo „díra v datech“, neúplný bar a rozdíl mezi uloženým denním barem a barem složeným
   z dnešních minut jsou výhrady; každá dostane v #2039 příčinu.
