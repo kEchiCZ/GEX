@@ -326,17 +326,20 @@ Varianta B, přesně:
 - **Minuty jiného kontraktu se nepoužijí.** Minuta na špatné straně dělení (i ve dni, kdy hranice
   ještě nenastala) a minuta, která nesedí na žádný kontrakt, ačkoli oba v té minutě bar mají, se
   vyřadí. Bere se, jako by uložená nebyla: nevstupuje do baru, neplní se na ní vstup ani výstup
-  a netestuje se na ní stop (platí i pro body 4 a 6). Bar, ze kterého se vyřazovalo, nese počet vyřazených minut a příznak „neúplný“;
-  je to výhrada k datům. Do logu jde `WARNING` s rozsahem minut; push ani alert ne (bod 8). Záznam
-  běží dál.
+  a netestuje se na ní stop (platí i pro body 4 a 6). Bar, ze kterého se vyřazovalo, nese počet
+  vyřazených minut a příznak „neúplný“; je to výhrada k datům. Do logu jde `WARNING` s rozsahem
+  minut; push ani alert ne (bod 8). Záznam běží dál.
 - **Ověření čeká**, když IBKR historii nevydá (odpojení, výpadek farmy). Úloha to při dalších
   bězích zkouší sama a blok ukazuje „čeká na ověření rollu“.
 - **Záznam stojí** jen ve dvou případech, pokaždé s důvodem v bloku: mezeru nejde změřit (méně než
   5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný.
-- Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Kdyby na začátku ověřovaných dnů
-  převládaly minuty jiného kontraktu (například dva celé cizí dny před dny starého kontraktu),
-  vyřadí i platné minuty následujících dnů a takový den bar nemá. U prvního výpočtu to nenastane
-  (jediný cizí blok je hodina z #1997); fáze 2 na to má test.
+- Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Když za souvislým blokem minut
+  jiného kontraktu přibylo do konce vyhodnocovaného dne méně minut starého kontraktu, než má blok
+  (dva celé cizí dny před dny starého kontraktu, nebo cizí hodina ve dni s výpadkem, po které
+  zbylo jen 40 vlastních minut), posadí prozatímní hranici na začátek bloku a vyřadí platné minuty
+  za ním; den, kterému tak nezbude minuta před settle, bar nemá. U prvního výpočtu to nenastane:
+  jediný cizí blok je hodina z #1997 a za ní je celý den starého kontraktu. Fáze 2 na to dostane
+  test.
 - Vyřazení není oprava dat. Chybu, která minuty jiného kontraktu do partic zapisuje, a opravu
   partic řeší #1997 (issuecomment-7876015909). Denní setup na ní nestojí.
 
@@ -516,7 +519,8 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
   nezdvojí. Týden rollu (historie kontraktů z mock vrstvy, IBKR se v testech nevolá): zjištění
   přepnutí z kontraktu pipeline, první minuta po přepnutí ze starého kontraktu, hranice a mezera
   z historie obou kontraktů, hodina nového kontraktu před hranicí se vyřadí a bar nese příznak,
-  minuta starého kontraktu za hranicí se vyřadí, nedostupná
+  minuta starého kontraktu za hranicí se vyřadí, velký blok minut jiného kontraktu (známé omezení
+  z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď (zatím jen rozhodnutí a definice v1). Manuál (#628) přijde
   s fází 3, kdy vznikne záložka.

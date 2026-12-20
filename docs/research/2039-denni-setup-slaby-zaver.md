@@ -126,11 +126,13 @@ Kroky 3 a 4 jsou ve znění volby vlastníka z 20. 12. 2026 (ADR-0064 bod 5): mi
 záznam nezastaví, jen se nepoužijí. Záznam symbolu stojí jen tehdy, když nejde změřit mezera (krok 5)
 nebo když engine sleduje starší kontrakt než poslední zapsaný.
 
-Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Kdyby na začátku ověřovaných dnů
-převládaly minuty jiného kontraktu (například dva celé cizí dny před dny starého kontraktu), posadí
-prozatímní hranici na jejich začátek a vyřadí i platné minuty následujících dnů; takový den pak bar
-nemá. U prvního výpočtu to nenastane, jediný cizí blok je hodina z #1997. Každý bar s vyřazenými
-minutami je výhrada.
+Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Když za souvislým blokem minut jiného
+kontraktu přibylo do konce vyhodnocovaného dne méně minut starého kontraktu, než má blok (dva celé
+cizí dny před dny starého kontraktu, nebo cizí hodina ve dni s výpadkem, po které zbylo jen 40
+vlastních minut), posadí prozatímní hranici na začátek bloku a vyřadí platné minuty za ním; den,
+kterému tak nezbude minuta před settle, bar nemá. U prvního výpočtu to nenastane: jediný cizí blok
+je hodina z #1997 a za ní je celý den starého kontraktu. Každý bar s vyřazenými minutami je
+výhrada.
 
 Pro každý čas `t`:
 

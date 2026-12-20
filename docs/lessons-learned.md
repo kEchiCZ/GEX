@@ -599,6 +599,20 @@ chyb**, hlavně diagnostických a provozních.
   → Po zapracování nálezů pustit ověřovatele znovu nad samotnou opravou; nové pravidlo nad daty
   nejdřív zkusit na skutečné partici (stačí počty podle `source` a `volume`).
 
+- **2026-12-18 — tvrzení o cizí datové řadě převzaté z vlastního dřívějšího zápisu (#2045).** Návrh
+  ADR-0064 převzal ze zápisu #2029 větu „sváteční seance v denní řadě Yahoo nejsou“. Nezávislý
+  ověřovatel porovnal bary po 16 svátcích s minutami aplikace: po svátku v pondělí až čtvrtek začíná
+  bar Yahoo openem sváteční seance. Věta přežila tři PR, protože audit #2029 měřil shodu přes
+  všechny seance, kde se 16 dnů ztratí.
+  → Vlastnost cizí řady (hranice baru, svátky, roll) ověřit na okrajových dnech zvlášť, ne jen
+  souhrnnou shodou. Větu z dřívějšího dokumentu brát jako hypotézu, dokud ji neověří data.
+
+- **2026-12-18 — četnost přes všechny dny jako odhad pro dny po signálu (#2046).** První verze
+  auditu doporučila filtr „závěr nad put wall dne“, protože platí v 77 % všech dnů ES. Po slabém
+  závěru platí jen v 5 ze 16: signál (cena spadla) a podmínka (cena nad podporou) spolu souvisejí.
+  → Když podmínka filtruje signál, počítat její četnost na dnech signálu (na už změřených datech,
+  bez výsledků obchodů) a u odhadu z malého počtu uvést interval.
+
 - **2026-12-14 — záloha pro start bez IBKR selhala přesně v rollu (#1986).** Cache discovery nesla
   jeden front kontrakt a jeho řetěz. Od roll date ji pravidlo ADR-0039 správně zahodilo a nic jiného
   nezbylo, takže server bez IBKR 10. 12. po settle nezaložil pipeline. Předpoklad „záznam před
@@ -1378,19 +1392,6 @@ chyb**, hlavně diagnostických a provozních.
   → Zapamatovat `id` (a payload) záznamů, které vytvořím, po testu mazat výhradně ta. Nikdy hromadný
   DELETE nad kolekcí, kterou jsem celou nevytvořil. Persistovaný stav UI (localStorage) po testu
   vrátit a říct to.
-
-- **Tvrzení o cizí datové řadě převzaté z vlastního dřívějšího zápisu** (#2045, 18. 12. 2026): návrh
-  ADR-0064 převzal ze zápisu #2029 větu „sváteční seance v denní řadě Yahoo nejsou“. Nezávislý
-  ověřovatel porovnal bary po 16 svátcích s minutami aplikace: po svátku v pondělí až čtvrtek začíná
-  bar Yahoo openem sváteční seance. Věta přežila tři PR, protože audit #2029 měřil shodu přes
-  všechny seance, kde se 16 dnů ztratí.
-  → Vlastnost cizí řady (hranice baru, svátky, roll) ověřit na okrajových dnech zvlášť, ne jen
-  souhrnnou shodou. Větu z dřívějšího dokumentu brát jako hypotézu, dokud ji neověří data.
-- **Četnost přes všechny dny jako odhad pro dny po signálu** (#2046, 18. 12. 2026): první verze
-  auditu doporučila filtr „závěr nad put wall dne“, protože platí v 77 % všech dnů ES. Po slabém
-  závěru platí jen v 5 ze 16: signál (cena spadla) a podmínka (cena nad podporou) spolu souvisejí.
-  → Když podmínka filtruje signál, počítat její četnost na dnech signálu (na už změřených datech,
-  bez výsledků obchodů) a u odhadu z malého počtu uvést interval.
 
 ## 4. Co funguje (vzory k opakování)
 
