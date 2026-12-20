@@ -27,7 +27,8 @@
 
 - Setup `slaby_zaver`, varianta `v1`, **verze definice 1**. Změna čehokoli v tomto zápisu je nová verze
   definice s vlastní řadou od svého začátku (ADR-0064 bod 7). Před prvním výpočtem byl zápis jednou
-  upraven: 20. 12. 2026 kroky 3 a 4 oddílu Ceny přes roll podle volby vlastníka. Z dat po
+  upraven: 20. 12. 2026 oddíl Ceny přes roll (kroky 3 a 4) a s ním příznak „neúplný“, pravidlo stopu
+  a Výhrady k datům, podle volby vlastníka. Z dat po
   25. 11. 2026 se do té doby nic nepočítalo, proto je to stále verze 1.
 - Instrumenty: ES (obchod 1 MES, 5 $ za bod) a NQ (1 MNQ, 2 $ za bod), každý zvlášť.
 - Časy jsou v ET. Obchodování seance končí v 17:00 ET = 23:00 SEČ, další začíná v 18:00 ET = 0:00 SEČ
@@ -100,16 +101,20 @@ starého kontraktu na nový:
    žádný a aspoň jedna historie pro ni bar nemá, nepřiřazuje se. Nepřiřazená minuta se používá dál
    a v ověření nehraje roli.
 3. **Hranice rollu.** Po skončení každého ověřovaného dne se mezi přiřazenými minutami všech
-   ověřovaných dnů až po ten den hledá dělení v čase, při kterém je nejméně minut na špatné straně:
+   ověřovaných dnů až po ten den (i těch, které při tomto ověřování už bar dostaly) hledá dělení
+   v čase, při kterém je nejméně minut na špatné straně:
    minut přiřazených novému kontraktu před ním a minut přiřazených starému kontraktu od něj dál.
    Při shodě počtu platí nejdřívější dělení. Hranice je první přiřazená minuta za dělením; je vždy
    na novém kontraktu. Když za dělením žádná přiřazená minuta není, hranice ještě nenastala
-   a ověřuje se i další den. Zpětný dopočet postupuje stejně, den po dni.
-4. **Vyřazené minuty.** Minuta na špatné straně hranice a minuta, která nesedí na žádný kontrakt,
-   ačkoli obě historie pro ni bar mají, se nepoužije: nevstupuje do baru, do plnění ani do testu
-   stopu. „První uložená minuta“ a „poslední minuta před settle“ v tomto zápisu znamenají první
-   a poslední nevyřazenou. Bar, ze kterého se vyřazovalo, nese počet vyřazených minut a příznak
-   „neúplný“. Záznam běží dál.
+   a ověřuje se i další den. Do konce ověřování je hranice prozatímní a s dalším dnem se může
+   posunout. Zpětný dopočet postupuje stejně, den po dni.
+4. **Vyřazené minuty.** Minuta na špatné straně dělení (i ve dni, kdy hranice ještě nenastala)
+   a minuta, která nesedí na žádný kontrakt, ačkoli obě historie pro ni bar mají, se nepoužije.
+   V celém tomto zápisu se bere, jako by uložená nebyla: nevstupuje do baru, neplní se na ní vstup
+   ani výstup a netestuje se na ní stop. „První uložená minuta“ a „poslední minuta před settle“
+   znamenají první a poslední nevyřazenou. Bar, ze kterého se vyřazovalo, nese počet vyřazených
+   minut a příznak „neúplný“; vyřazená minuta mimo bary se počítá k baru nejbližšího dalšího
+   obchodního dne. Záznam běží dál.
 5. **Mezera rollu** je medián rozdílů `close nového − close starého kontraktu` přes posledních 60
    minut před hranicí, ve kterých mají oba kontrakty bar s nenulovým objemem. Hledá se nejvýš
    96 hodin před hranicí; najde-li se jich méně než 60, berou se všechny, a méně než 5 znamená,
@@ -120,6 +125,12 @@ starého kontraktu na nový:
 Kroky 3 a 4 jsou ve znění volby vlastníka z 20. 12. 2026 (ADR-0064 bod 5): minuty jiného kontraktu
 záznam nezastaví, jen se nepoužijí. Záznam symbolu stojí jen tehdy, když nejde změřit mezera (krok 5)
 nebo když engine sleduje starší kontrakt než poslední zapsaný.
+
+Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Kdyby na začátku ověřovaných dnů
+převládaly minuty jiného kontraktu (například dva celé cizí dny před dny starého kontraktu), posadí
+prozatímní hranici na jejich začátek a vyřadí i platné minuty následujících dnů; takový den pak bar
+nemá. U prvního výpočtu to nenastane, jediný cizí blok je hodina z #1997. Každý bar s vyřazenými
+minutami je výhrada.
 
 Pro každý čas `t`:
 
@@ -138,7 +149,7 @@ k němu dává pro kontrolu hranici ES 2026-12-10T21:01 UTC a NQ 2026-12-10T21:0
 ze sousedních minut +63,50 b a +276,75 b. Mezi začátkem historie pro ATR (29. 10. 2026) a touto
 hranicí jiný roll není.
 
-Jakmile je hranice změřená, dny se dopočítají z uložených minut stejným postupem jako naživo.
+Zpětný dopočet skládá dny z uložených minut den po dni, stejným postupem jako naživo.
 
 ## Pravidlo
 
@@ -167,7 +178,8 @@ se zapíše jako neprovedený. Den vstupu je obchodní den, do jehož baru minut
 **Stop:** každá uložená minuta od `m` včetně, v pořadí času, dokud je obchod otevřený: je-li
 `low′ ≤ stop′`, obchod končí za `min(stop′, open′)` té minuty. Platí pro všechny uložené minuty, tedy
 i pro hodinu po settle, minuty v pauze, první minutu po pauze a po víkendu a pro sváteční seanci,
-včetně té, která do žádného baru nepatří.
+včetně té, která do žádného baru nepatří. Výjimkou je minuta vyřazená při ověření rollu (oddíl Ceny
+přes roll, krok 4): bere se, jako by uložená nebyla.
 
 **Pořadí na jedné minutě:** výstup pravidlem nebo časem na open → vstup na open → test stopu minimem
 minuty. Výstup pravidlem nebo časem má před stopem na témže open přednost; cena je stejná.
@@ -225,7 +237,8 @@ t      = Sharpe × √(n / 252)
 - První den s rozhodnutím je **27. 11. 2026** (zkrácená seance po Dni díkůvzdání). Jeho bar začíná
   sváteční seancí 26. 11. (středa 25. 11. v 18:00 ET). Řada začíná bez pozice. Bary 29. 10. až
   25. 11. 2026 slouží jen jako historie ATR.
-- První možný vstup je open baru 30. 11. 2026 (neděle 29. 11. v 18:00 ET).
+- První možný vstup je open baru 30. 11. 2026 (neděle 29. 11. v 18:00 ET). Bez opravy partic
+  z #1997 se první hodina vyřadí a je to 19:00 ET (oddíl Výhrady k datům).
 - Počítají se obchodní dny podle kalendáře: včetně zkrácených seancí a dnů, kde by bary chyběly.
   Závazné je datum bodu.
 

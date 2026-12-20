@@ -3,7 +3,8 @@
 - **Stav:** **přijato 19. 12. 2026.** Body rozhodl vlastník v session; volby jsou v sekci
   Rozhodnuto v #2039 a u každého bodu níže. U bodu 5 rozhodl vlastník „automaticky“; variantu
   B před C vybrala session. Podotázku k bodu 5 (co s minutami jiného kontraktu) rozhodl vlastník
-  20. 12. 2026: „B“, nepoužijí se a bar ponese příznak (#2039 issuecomment-7876030916).
+  20. 12. 2026: „B“, nepoužijí se a bar ponese příznak (otázka v #2039 issuecomment-7876030916,
+  odpověď v Rozhodnuto v #2039).
   - 17. 12. 2026, bod 1: „A, s vlastní knihovnou kde uvidím všechny tyto obchody?“ (#2039
     issuecomment-7823504869).
   - 18. 12. 2026, sváteční seance v bodě 4: „Svátek je také většinou obchodní den, ale zkrácený.
@@ -205,7 +206,7 @@ Stop v minutách, které nepatří do žádného baru (sváteční seance před 
 | Varianta | + | − |
 |---|---|---|
 | A netestuje se, jako v měření | přesná kopie měření | skutečný stop by v té seanci platil |
-| **B testuje se na každé uložené minutě (zvoleno 19. 12.)** | odpovídá skutečné pozici; žádná minuta s otevřenou pozicí není bez dozoru | odchylka od měření u obchodu drženého přes svátek v pátek (v auditu 4 takové seance za 2,3 roku) |
+| **B testuje se na každé uložené minutě (zvoleno 19. 12.)** | odpovídá skutečné pozici; žádná minuta s otevřenou pozicí není bez dozoru (kromě minut vyřazených při ověření rollu, bod 5) | odchylka od měření u obchodu drženého přes svátek v pátek (v auditu 4 takové seance za 2,3 roku) |
 
 ### 5. Roll kontraktu
 
@@ -320,23 +321,30 @@ Varianta B, přesně:
   nejméně minut na špatné straně: minut nového kontraktu před ním a minut starého kontraktu od něj
   dál. Při shodě počtu platí nejdřívější dělení. Hranice je první přiřazená minuta za dělením.
   V běžném případě (nejdřív jen starý kontrakt, potom jen nový) je to první uložená minuta, která
-  sedí na nový kontrakt. Zpětný dopočet postupuje stejně, den po dni.
-- **Minuty jiného kontraktu se nepoužijí.** Minuta na špatné straně hranice a minuta, která nesedí
-  na žádný kontrakt, ačkoli oba v té minutě bar mají, se vyřadí: nevstupuje do baru, do plnění ani
-  do testu stopu. Bar, ze kterého se vyřazovalo, nese počet vyřazených minut a příznak „neúplný“;
+  sedí na nový kontrakt. Do konce ověřování je hranice prozatímní a s dalším dnem se může posunout.
+  Zpětný dopočet postupuje stejně, den po dni.
+- **Minuty jiného kontraktu se nepoužijí.** Minuta na špatné straně dělení (i ve dni, kdy hranice
+  ještě nenastala) a minuta, která nesedí na žádný kontrakt, ačkoli oba v té minutě bar mají, se
+  vyřadí. Bere se, jako by uložená nebyla: nevstupuje do baru, neplní se na ní vstup ani výstup
+  a netestuje se na ní stop (platí i pro body 4 a 6). Bar, ze kterého se vyřazovalo, nese počet vyřazených minut a příznak „neúplný“;
   je to výhrada k datům. Do logu jde `WARNING` s rozsahem minut; push ani alert ne (bod 8). Záznam
   běží dál.
 - **Ověření čeká**, když IBKR historii nevydá (odpojení, výpadek farmy). Úloha to při dalších
   bězích zkouší sama a blok ukazuje „čeká na ověření rollu“.
 - **Záznam stojí** jen ve dvou případech, pokaždé s důvodem v bloku: mezeru nejde změřit (méně než
   5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný.
+- Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Kdyby na začátku ověřovaných dnů
+  převládaly minuty jiného kontraktu (například dva celé cizí dny před dny starého kontraktu),
+  vyřadí i platné minuty následujících dnů a takový den bar nemá. U prvního výpočtu to nenastane
+  (jediný cizí blok je hodina z #1997); fáze 2 na to má test.
 - Vyřazení není oprava dat. Chybu, která minuty jiného kontraktu do partic zapisuje, a opravu
   partic řeší #1997 (issuecomment-7876015909). Denní setup na ní nestojí.
 
 Jak se k tomu došlo. Zápis z 19. 12. říkal „při vadě dat záznam stojí“. Při ověřování tohoto bodu
 se ukázalo, že oprava partic nemá nástroj (`scripts/backfill_bars.py` odmítne den bez měřených
 minut, `fetch_verified_day`) a že k zastavení stačí restart v první části dne rollu. Vlastník
-proto 20. 12. 2026 rozhodl znovu (#2039 issuecomment-7876030916: „B“):
+proto 20. 12. 2026 rozhodl znovu („B“ na otázku z #2039 issuecomment-7876030916, zápis
+v Rozhodnuto v #2039):
 
 | Varianta | + | − |
 |---|---|---|
@@ -399,7 +407,8 @@ Zvoleno B, přesně:
 - **Vstup:** open první uložené minuty baru dalšího obchodního dne (bod 4). Je-li ten open na
   stopu nebo pod ním, obchod nevznikne a signál se zapíše jako neprovedený; do počtu obchodů,
   úspěšnosti ani součtů se nepočítá.
-- **Stop:** každá uložená minuta od minuty vstupu včetně. Má-li minimum ≤ stop, obchod končí za
+- **Stop:** každá uložená minuta od minuty vstupu včetně (vyřazená minuta se nepočítá, bod 5).
+  Má-li minimum ≤ stop, obchod končí za
   cenu min(stop, open té minuty). Platí i v hodině po settle, po pauze, po víkendu a ve sváteční
   seanci (bod 4).
 - **Výstup pravidlem a časem:** open první uložené minuty baru dalšího obchodního dne. Je-li ten
@@ -435,8 +444,8 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
     (první minuta nového kontraktu), mezera a čas ověření, nebo důvod, proč záznam stojí (bod 5).
 - **Klíče:** bar = symbol × obchodní den; obchod = varianta × verze definice × symbol × den signálu;
   přepnutí = symbol × nový kontrakt. Zápis jen když řádek chybí. Uzavřený obchod se nemění,
-  otevřený jen dopředu (výstup). Řádek přepnutí nese do úspěšného ověření důvod, proč záznam čeká
-  nebo stojí; změřená hranice a mezera se už nemění.
+  otevřený jen dopředu (výstup). Řádek přepnutí nese do konce ověřování stav (čeká, nebo stojí
+  s důvodem) a prozatímní hranici; po jeho konci se hranice a mezera nemění.
 - **Zpětný dopočet:** úloha zpracuje po řadě všechny skončené obchodní dny, které bar ještě nemají.
   První den s rozhodnutím je 27. 11. 2026, bez pozice. Dvacet dnů před ním (29. 10. až
   25. 11. 2026) slouží jen jako historie ATR.
