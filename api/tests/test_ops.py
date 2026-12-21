@@ -519,6 +519,30 @@ def test_peer_check_cte_repo_bez_zamku(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all("--no-lock" in args and args[2:4] == ["-o", "sftp.args=-i k"] for args in seen)
 
 
+def test_peer_restic_rucni_prikaz_s_volbami_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> Any:
+        seen.append((args, kwargs))
+        return _completed(3)
+
+    monkeypatch.setattr("gexlens_api.ops.subprocess.run", fake_run)
+    restic = ops.Restic({"RESTIC_REPOSITORY": "sftp://r"}, options=("-o", "sftp.args=-i k"))
+    assert restic.interactive(["init", "--copy-chunker-params"]) == 3
+    args, kwargs = seen[0]
+    assert args == ["restic", "--insecure-no-password", "-o", "sftp.args=-i k", "init"] + [
+        "--copy-chunker-params"
+    ]
+    # výstup jde do konzole, ne do capture
+    assert "capture_output" not in kwargs and kwargs["env"]["RESTIC_REPOSITORY"] == "sftp://r"
+
+
+@pytest.mark.parametrize("argv", [["peer-restic"], ["nightly", "init"], ["peer-check", "x"]])
+def test_argumenty_restic_jen_k_peer_restic(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        ops.main(argv)
+
+
 # ── compose: repo jen přes override, ops se nestaví ani nespouští s up ──
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

@@ -100,7 +100,7 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
 | api | **8010** (kontejner 8000) | FastAPI, OpenAPI na `/docs`; loopback jen pro nástroje na hostiteli, prohlížeč jde přes nginx |
 | postgres | **55432** | ⚠️ záměrně ne 5432/5433 — na vývojovém PC běží nativní PostgreSQL na obou |
 | engine | — | bez portu; TWS přes `host.docker.internal:7496` |
-| ops | — | krátkodobý kontejner noční zálohy restic (#1804, kap. 14 „Noční záloha restic“): profil `ops`, `docker compose up` ho nespouští, pouští ho úloha hostitele přes `docker compose run --rm`; bez `build:`, `cpus: 1.0` |
+| ops | — | krátkodobý kontejner noční zálohy restic (#1804, kap. 14 „Noční záloha restic“): profil `ops`, `docker compose up` ho nespouští, pouští ho úloha hostitele přes `docker compose run --rm`; bez `build:`, `cpus: 1.0`. Repo serveru: na serveru `/repo` z `compose.server.yml`, z PC sftp s `compose.peer-sftp.yml` (F19a #1851, kap. 14 „Repo serveru a sftp z PC“) |
 
 ### Nasazení, pin revize image a návrat (#1393, ADR-0047 bod 1)
 
@@ -2967,7 +2967,9 @@ Kroky v konzoli a přihlášení dělá vlastník; hesla ani klíče nejdou do c
    **port 2222** v OpenSSH: `ForceCommand internal-sftp`, chroot `/srv/restic` (repo
    `/srv/restic/repo`), bez shellu a bez skupiny `docker`, jen klíč. Veřejné rozhraní port
    nepustí, v tailnetu projde. Klíč PC: bootstrap s `GEX_RESTIC_PUBKEY='<veřejný klíč>'`;
-   repo z PC `sftp://restic@gex-server:2222//repo`.
+   repo z PC `sftp://restic@gex-server:2222//repo`. Restic je ve skupině `gexlens` (gid 10001)
+   a repo má 2770 `restic:gexlens`, protože do něj zapisuje i `ops` serveru (F19a #1851,
+   níže „Repo serveru a sftp z PC“).
 7. **Ověření** (po bodech 3–6, přes `ssh gex@gex-server`):
    - `docker run --rm hello-world` vypíše `(arm64v8)`; `cat /srv/gexlens/data/local/instance.json`
      má `"role": "viewer"`;
@@ -3279,8 +3281,8 @@ s heslem záloha odmítne (tabulka výš).
    přístup ke složkám).
 2. `restic init` v image běžícího API (PowerShell v kořeni repa):
    `$img = docker inspect -f '{{.Image}}' gex-api-1; docker run --rm --mount "type=bind,src=E:\gex-restic,dst=/repo" -e RESTIC_REPOSITORY=/repo $img restic init --insecure-no-password`.
-   Repo serveru (F7b #1805, jeho heslo rozhodne F7b) se pak zakládá s `--copy-chunker-params`
-   z tohoto repa, ať `restic copy` deduplikuje.
+   Repo serveru (F19a #1851, bez hesla) se pak zakládá s `--copy-chunker-params` z tohoto
+   repa, ať `restic copy` (F7b #1805) deduplikuje; postup níže „Repo serveru a sftp z PC“.
 3. `pwsh -File scripts/register-backup-nightly-task.ps1`, zkouška
    `pwsh -NoProfile -File scripts/backup-nightly.ps1 -DryRun` (vypíše důvod a příkaz) a pak
    `Start-ScheduledTask -TaskName 'GEXLens backup-nightly'`; stav `curl -s http://127.0.0.1:8010/backup/status`.
@@ -3311,6 +3313,58 @@ Každý kontejner s `--cpus 1` a `--memory` 0,25–0,75 GiB (9. 12.: 768m restic
 
 Úloha `GEXLens backup-postgres` (#1566, 23:50) běží dál souběžně; odregistruje se až se
 souhlasem vlastníka po ověření nočních záloh (#1804).
+
+### Repo serveru a sftp z PC (F19a #1851, ADR-0063 bod 4 a 13)
+Repo restic serveru `/srv/restic/repo` je kanál synchronizace (snímek teď F19b #2067, stažení
+F19c #2068, opačný směr F19d #2069) a zdroj kopie snapshotů na T7 (F7b #1805). Je **bez
+hesla** jako repo na T7 (Rozhodnuto 22. 12. v #1094, 1 A): kdo má na serveru root nebo klíč
+uživatele `restic`, přečte zálohu, ale stejně tak už teď přímo `data/` a PG serveru.
+- **Server:** `compose.server.yml` připojí repo do `ops` jako `/repo` (`RESTIC_REPOSITORY`),
+  `ops` zapisuje jako uid 10001.
+- **PC:** čte a zapisuje přes sftp v tailnetu `sftp://restic@<host z peer_url>:2222//repo`
+  (`gexlens_api.ops.peer_restic`). Adresa serveru má jediný zdroj, nastavení stroje
+  `peer_url` (#1848). `compose.peer-sftp.yml` připojí do `ops` jen pro čtení adresář
+  `secrets/peer-sftp/` se dvěma soubory: `id_ed25519` (klíč PC pro uživatele `restic`)
+  a `known_hosts` (klíč hostitele portu 2222). Ostatní `secrets/` kontejner nevidí.
+  `ssh` běží s `BatchMode=yes` a `StrictHostKeyChecking=yes`, takže dotaz na heslo nebo
+  neznámý klíč hostitele skončí chybou místo čekání. `ServerAliveInterval=15` × 4 ukončí
+  spojení do ~1 min po výpadku sítě. Chybějící soubor nebo `peer_url` je chyba s důvodem
+  ještě před voláním ssh (Docker Desktop chybějící zdroj mountu založí jako prázdný adresář).
+- **Práva:** `ops` serveru (uid 10001 = skupina `gexlens`) a `restic` (sftp z PC) čtou
+  a zapisují soubory toho druhého. Repo má 2770 `restic:gexlens`, setgid dává novým
+  souborům skupinu repa a `restic` je ve skupině `gexlens` (bootstrap). Restic ≥ 0.14 podle
+  práv souboru `config` zakládá nové soubory čitelné pro skupinu (dokumentace restic
+  „Group accessible repositories“). `restic init` ale založí všechno jen pro sebe, proto
+  bootstrap po založení srovná skupinu a práva: adresáře g+rwx se setgid, soubory g+r.
+  Mění jen odchylky.
+
+**Založení (jednou; repo kód sám nezakládá):**
+1. **Vlastník na PC** (Git Bash v kořeni repa) vytvoří klíč bez hesla, protože synchronizace
+   běží bez obsluhy. Chrání ho `secrets/` mimo git a na serveru uživatel `restic` s chrootem,
+   bez shellu a bez přeposílání:
+   `mkdir -p secrets/peer-sftp && ssh-keygen -t ed25519 -N "" -C gex-pc-restic -f secrets/peer-sftp/id_ed25519`.
+2. **Bootstrap serveru s klíčem**, po dotazu vlastníka v pauze Globexu nebo při zavřeném
+   trhu (bootstrap dělá i `apt full-upgrade`). Spouští se z klonu `/srv/gexlens` v revizi F19a
+   nebo novější (`deploy-server.ps1` dělá `git pull`):
+   `ssh ubuntu@<host> sudo systemd-run --wait --collect --unit=gex-bootstrap -p StandardOutput=append:/var/log/gex-bootstrap.log -p StandardError=inherit -E GEX_RESTIC_PUBKEY="$(cat secrets/peer-sftp/id_ed25519.pub)" /bin/bash /srv/gexlens/scripts/server/bootstrap.sh`.
+   Výsledek je v logu `ZMĚNA: restic do skupiny gexlens` a `adresář /srv/restic/repo (2770 …)`.
+3. **`known_hosts`** se jménem hostitele přesně jako v `peer_url`:
+   `ssh-keyscan -p 2222 -t ed25519 <host> > secrets/peer-sftp/known_hosts`.
+   Otisk `ssh-keygen -lf secrets/peer-sftp/known_hosts` porovnej s otiskem čteným jiným
+   kanálem, přes Tailscale SSH: `ssh gex@<host> ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+   Nesedí-li, soubor smaž a nic dál nedělej.
+4. **`restic init` z PC.** Repo na T7 je připojené jen pro čtení (`:ro`), takže na T7 nic
+   nezapíše. Běží v image s `openssh-client` (revize F19a nebo novější); PowerShell v kořeni repa:
+   `$env:GEXLENS_OPS_IMAGE = 'ghcr.io/kechicz/gex-python:sha-<7>'; docker compose -f compose.yml -f compose.peer-sftp.yml --profile ops run --rm --no-deps -T -v "<adresář repa na T7>:/t7:ro" ops python -m gexlens_api.ops peer-restic init --from-repo /t7 --from-insecure-no-password --copy-chunker-params; Remove-Item Env:GEXLENS_OPS_IMAGE`.
+5. **Bootstrap znovu** (bez proměnné, ve stejném okně): srovná skupinu a práva založeného repa
+   (`ZMĚNA: repo restic /srv/restic/repo: skupina gexlens …`). Druhý běh = 0 změn.
+6. **Ověření:**
+   - z PC `… ops python -m gexlens_api.ops peer-check` (příkaz jako v kroku 4, bez `-v`) vypíše
+     `id`, `chunker_polynomial` a počet snímků. Polynom se musí shodovat s repem na T7
+     (`restic cat config --no-lock` nad `/t7`);
+   - zápis z obou stran: z PC `peer-restic snapshots` a na serveru
+     `docker compose -f compose.yml -f compose.server.yml --profile ops run --rm --no-deps -T ops restic --insecure-no-password snapshots`
+     (zámek, uid 10001 čte soubory od `restic`). Pak v `/srv/restic/repo/locks` nic nezůstane.
 
 ### Návrat zpět (rollback)
 

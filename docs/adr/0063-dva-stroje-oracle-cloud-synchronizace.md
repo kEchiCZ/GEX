@@ -12,7 +12,11 @@
   **Dodatek 6. 12. 2026 (bod 13, `ops` jako krátkodobý kontejner a připojení repa, F7a #1804)**
   zapisuje rozhodnutí vlastníka 6. 12. v #1094 (v chatu „1. A 2. A 3. A 4. A“ a k heslu repa
   „Chci repo bez hesla (B). T7 neztratím.“).
-- **Datum:** 2026-11-19, dodatky 2026-12-01, 2026-12-06 a 2026-12-12 (bod 11, F18b-1 #1976)
+  **Dodatek 22. 12. 2026 (bod 13, repo serveru a snímek z požadavku, F19 #1851)** zapisuje
+  rozhodnutí vlastníka 22. 12. v #1094 (v chatu „1. A 2. Asi A jestli je to lepší a efektivnější
+  řešení než B. 3. A 4. B“).
+- **Datum:** 2026-11-19, dodatky 2026-12-01, 2026-12-06, 2026-12-12 (bod 11, F18b-1 #1976)
+  a 2026-12-22 (bod 13, F19 #1851)
 - **Mění:** SPEC kap. 8 „Bezpečnost: Vše lokální; API bind na localhost“ (bod 9). Dočasně
   R5 a R1 na serveru do zaplacení subskripce druhého username (bod 8, konec po #1856).
   Dodatek 1. 12. (bod 12) mění cílový stav bodů 2, 4, 5 a 11: po migraci je server jediný
@@ -435,8 +439,9 @@ repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` bě
   `GEXLens backup-nightly` přes `docker compose run --rm` v revizi image běžícího API, na
   serveru časovač systemd (F7b #1805). O přeskočení, 72 h a chybách rozhoduje Python
   v kontejneru (`gexlens_api.ops`), stav je v `data/local/backup_status.json`
-  a `GET /backup/status`. Stálý proces `ops` a jeho verze v `/instance` přibudou s #1851, kde
-  ho API poprvé potřebuje. Zamítnuto B: stálá služba s plánovačem v procesu na serveru
+  a `GET /backup/status`. ~~Stálý proces `ops` a jeho verze v `/instance` přibudou s #1851, kde
+  ho API poprvé potřebuje.~~ Nevzniknou ani
+  s #1851 (dodatek 22. 12. níže, 2 A). Zamítnuto B: stálá služba s plánovačem v procesu na serveru
   a k tomu úloha hostitele na PC (dvě cesty k témuž, proces bez práce do #1851).
 - **Záloha serveru s F7b (2 A).** Časovač, práva repa pro uid 10001 a `restic init` na serveru
   řeší F7b #1805 spolu s rozporem cesty repa (`/srv/gexlens/restic` v #1804 × `/srv/restic/repo`
@@ -465,6 +470,42 @@ repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` bě
   `config` repa restic (zapíše ho jen `restic init` vlastníka); relativní cestu a kořen disku
   odmítne. Kontrola běží těsně před `docker compose run`, zbývá okno ~1 s pro výměnu disku.
   Kód repo nezakládá nikdy.
+
+**Dodatek 22. 12. 2026 (F19 #1851):** zapisuje rozhodnutí vlastníka 22. 12. v #1094 a mění dvě
+odrážky výše (záloha serveru s F7b, stálý proces `ops`).
+- **Repo serveru zakládá F19a #1851 bez hesla (1 A).** Jako repo na T7: `restic init
+  --insecure-no-password --from-repo <T7> --from-insecure-no-password --copy-chunker-params`
+  z PC přes sftp, T7 jen pro čtení. Spouští to ručně vlastník nebo session po dotazu
+  (`python -m gexlens_api.ops peer-restic init …`), kód repo sám nezakládá ani tady.
+  - Práva: repo `/srv/restic/repo` 2770 `restic:gexlens` (gid 10001 = kontejnery) a uživatel
+    `restic` ve skupině `gexlens`. `ops` serveru (uid 10001, `compose.server.yml`) i PC přes
+    sftp tak čtou a zapisují soubory toho druhého. Restic ≥ 0.14 podle práv souboru `config`
+    zakládá nové soubory skupinově čitelné; po `init` srovná práva bootstrap.
+  - Z PC jde do repa sftp s klíčem a `known_hosts` z `secrets/peer-sftp/`
+    (`compose.peer-sftp.yml`, `StrictHostKeyChecking=yes`, `BatchMode=yes`). Adresa je host
+    z `peer_url` nastavení stroje (bod 3), žádný druhý klíč konfigurace.
+  - F7b #1805 zbývá časovač noční zálohy serveru a kopie snapshotů na T7. Heslo repa serveru
+    tím odpadá: kdo má na serveru root nebo klíč `restic`, přečte zálohu, ale stejně tak už
+    teď přímo `data/` a PG serveru.
+  - Zamítnuto B: heslo v `secrets/` obou strojů. Bylo by to další tajemství na dvou strojích
+    a data na témže disku stejně nechrání.
+  - Zamítnuto C: celé F7b před F19. Do historie na T7 by se míchala testovací data serveru,
+    přitom data serveru se do PC neslučují.
+- **Snímek teď z požadavku, bez stálého procesu (2 A).**
+  - PC pošle s `GEXLENS_PEER_TOKEN` (hodnota `GEXLENS_API_TOKEN` serveru) stávající
+    `POST /instance/requests {kind: sync_snapshot}`.
+  - Jednotka systemd `.path` podle vzoru služby Gateway (#1850) spustí krátkodobý `ops`
+    (`cpus: 1.0`, image v revizi běžícího API) a výsledek s id snímku jde do stavu požadavku
+    (F19b #2067). Průběh obnovy ponese `GET /sync/status` (F19c #2068).
+  - Nové POST endpointy synchronizace nevzniknou. Verze `ops` v `/instance` zůstává `null`:
+    `ops` běží v image API, jeho revize je revize API.
+  - Ověřeno 22. 12. (`docker stats` na serveru): stálý Python kontejner drží ~290–330 MiB
+    (api 334 MiB, news-engine 287 MiB). Na PC by ubral z ~1,9 GiB volných ve VM Dockeru.
+    Start krátkodobého kontejneru trvá sekundy proti minutám snímku.
+  - Zamítnuto B: stálá služba `ops` s vlastním API na obou strojích. Trvale by zabírala RAM,
+    repo a klíč by byly trvale připojené a nasazovací skripty by měly službu navíc.
+- **Opačný směr PC → server jako F19d #2069 těsně před F11 #1808 (3 A).** Tvar použití
+  rozhodne F11. Obnova na PC se ověří naživo až po migraci F12 #1809, bez dev stacku (4 B).
 
 ## Důsledky
 - PC zůstává do první migrace (#1809) beze změny chování: výchozí role aktivní, stejné joby,

@@ -8,6 +8,7 @@ spustí požadavek `sync_snapshot` (F19b #2067, Rozhodnuto 22. 12. v #1094, 2 A)
     python -m gexlens_api.ops nightly     záloha, retence, úklid pojistných DB, stav
     python -m gexlens_api.ops snapshot    snímek teď (kroky 1–2) pro synchronizaci #1851
     python -m gexlens_api.ops peer-check  z PC přečte repo serveru přes sftp (F19a #1851)
+    python -m gexlens_api.ops peer-restic <příkaz restic>  ruční správa repa serveru z PC
 
 Snímek restic má kořen v rodiči `GEXLENS_DATA_DIR` (`/snapshot`) s rozložením
 balíčku F2: meta (dump, config, RESTORE.md, manifest) nahoře a `data/` pod ním.
@@ -223,6 +224,10 @@ class Restic:
 
     def check(self) -> None:
         self._run(["check", f"--read-data-subset={CHECK_SUBSET}"])
+
+    def interactive(self, args: Sequence[str]) -> int:
+        """Ruční příkaz restic s výstupem do konzole (`peer-restic`); vrací kód restic."""
+        return subprocess.run(self._argv(args), env=dict(self.environ), check=False).returncode
 
     def describe(self) -> dict[str, object]:
         """Id repa, polynom chunkeru a počet snímků; jen čtení bez zámku (F19a #1851)."""
@@ -621,8 +626,15 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m gexlens_api.ops",
         description="Noční záloha a snímek do repa restic (F7a #1804), repo serveru (F19a #1851).",
     )
-    parser.add_argument("job", choices=["nightly", "snapshot", "peer-check"])
+    parser.add_argument("job", choices=["nightly", "snapshot", "peer-check", "peer-restic"])
+    parser.add_argument(
+        "restic_args",
+        nargs=argparse.REMAINDER,
+        help="jen u peer-restic: příkaz restic nad repem serveru (init, snapshots, unlock…)",
+    )
     args = parser.parse_args(argv)
+    if bool(args.restic_args) != (args.job == "peer-restic"):
+        parser.error("argumenty restic patří jen k peer-restic a ten je potřebuje")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     from gexlens_engine.config import load_settings
@@ -634,9 +646,14 @@ def main(argv: list[str] | None = None) -> int:
     def make_meta(root: PurePosixPath) -> None:
         asyncio.run(write_meta_dir(settings.database_url, data_dir, Path(str(root)), os.environ))
 
-    if args.job == "peer-check":
+    if args.job in ("peer-check", "peer-restic"):
         try:
-            print(json.dumps(peer_restic(data_dir, os.environ).describe()))
+            peer = peer_restic(data_dir, os.environ)
+            if args.job == "peer-restic":
+                # Ruční správa repa serveru (založení `init`, `unlock`) s volbami ssh
+                # z jednoho místa; ADMIN-MANUAL kap. 14 „Repo serveru a sftp z PC“
+                return peer.interactive(args.restic_args)
+            print(json.dumps(peer.describe()))
         except (OpsError, ValueError, KeyError) as exc:
             print(f"Repo serveru nejde přečíst: {exc}", file=sys.stderr)
             return 1
