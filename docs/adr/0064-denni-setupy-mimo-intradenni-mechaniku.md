@@ -2,8 +2,9 @@
 
 - **Stav:** **přijato 19. 12. 2026.** Body rozhodl vlastník v session; volby jsou v sekci
   Rozhodnuto v #2039 a u každého bodu níže. U bodu 5 rozhodl vlastník „automaticky“; variantu
-  B před C vybrala session. K bodu 5 je otevřená jedna podotázka (co s minutami jiného kontraktu:
-  zastavit záznam, nebo je nepoužít); čeká na vlastníka v #2039 a do odpovědi platí zapsané znění.
+  B před C vybrala session. Podotázku k bodu 5 (co s minutami jiného kontraktu) rozhodl vlastník
+  20. 12. 2026: „B“, nepoužijí se a bar ponese příznak (otázka v #2039 issuecomment-7876030916,
+  odpověď v Rozhodnuto v #2039).
   - 17. 12. 2026, bod 1: „A, s vlastní knihovnou kde uvidím všechny tyto obchody?“ (#2039
     issuecomment-7823504869).
   - 18. 12. 2026, sváteční seance v bodě 4: „Svátek je také většinou obchodní den, ale zkrácený.
@@ -205,7 +206,7 @@ Stop v minutách, které nepatří do žádného baru (sváteční seance před 
 | Varianta | + | − |
 |---|---|---|
 | A netestuje se, jako v měření | přesná kopie měření | skutečný stop by v té seanci platil |
-| **B testuje se na každé uložené minutě (zvoleno 19. 12.)** | odpovídá skutečné pozici; žádná minuta s otevřenou pozicí není bez dozoru | odchylka od měření u obchodu drženého přes svátek v pátek (v auditu 4 takové seance za 2,3 roku) |
+| **B testuje se na každé uložené minutě (zvoleno 19. 12.)** | odpovídá skutečné pozici; žádná minuta s otevřenou pozicí není bez dozoru (kromě minut vyřazených při ověření rollu, bod 5) | odchylka od měření u obchodu drženého přes svátek v pátek (v auditu 4 takové seance za 2,3 roku) |
 
 ### 5. Roll kontraktu
 
@@ -272,8 +273,8 @@ Varianta B, přesně:
   18 z 60 u ES a 30 z 60 u NQ). Sedí-li minuta na oba, platí bližší close; při stejné vzdálenosti
   se nepřiřazuje. Minuta, která nesedí na žádný kontrakt a aspoň jedna historie pro ni žádný bar
   nemá, se nepřiřazuje.
-- **Hranice** je první uložená minuta ověřovaných dnů, která sedí na nový kontrakt. Čas zjištění
-  ji neurčuje:
+- **Hranice** je v běžném případě první uložená minuta ověřovaných dnů, která sedí na nový kontrakt
+  (přesné pravidlo je níže). Čas zjištění ji neurčuje:
   10. 12. 2026 vznikla pipeline NQ ve 21:01:17 UTC, minutu 21:01 ale dodala tasty ještě ze starého
   kontraktu (#1991) a první minuta nového je 21:02.
 - **Mezera** je medián rozdílů close nového a starého kontraktu ve stejných minutách, přes
@@ -315,42 +316,49 @@ Varianta B, přesně:
 - Od zjištění do konce ověřování se obchodní den vyhodnotí až po svém skončení, spolu
   s ověřením. Platí to i pro stop otevřeného obchodu. Při přepnutí v settle (16:01 ET) jde
   o hodinu do 17:00 ET a rozhodnutí v 17:15 ET se nezpozdí.
-- **Ověření projde**, když přiřazené minuty jdou v čase po sobě takto: nejdřív jen starý kontrakt,
-  od hranice jen nový.
-- **Ověření neprojde**, když minuta nového kontraktu leží před minutou starého (#1997), nebo když
-  minuta nesedí na žádný kontrakt, ačkoli oba v té minutě bar mají. Záznam symbolu se zastaví na
-  prvním obchodním dni s takovou minutou: nevznikne bar, rozhodnutí ani test stopu. Blok ukáže
-  stav „stojí“ s důvodem a rozsahem minut a do logu jde `WARNING`; push ani alert ne (bod 8).
-- Zastavení je vada dat, ne pravidelný krok. Po opravě partic (zápis do dat produkce, jen se
-  svolením vlastníka) úloha při dalším běhu ověří znovu a dny dopočítá z uložených minut (bod 7).
-  Bez opravy záznam stojí dál.
-- Opravu dnešní nástroje neumějí. `scripts/backfill_bars.py` odmítne den bez měřených minut
-  (`fetch_verified_day`), přepis bloku chce měřenou minutu téže seance po obou stranách
-  (`deepbars._reject_reason`) a den s přepnutím uprostřed ověří mediánem jako kontrakt, který má
-  v dni většinu měřených minut. Úprava stráže doplnění i opravného nástroje patří k #1997
-  (rozsah doplněn v issuecomment-7876015909). Je proto podmínkou prvního výpočtu a do té doby by
-  zastavený záznam nešel odblokovat.
+- **Hranice podle nejmenšího počtu minut na špatné straně.** Po skončení každého ověřovaného dne
+  se mezi přiřazenými minutami ověřovaných dnů až po ten den hledá dělení v čase, při kterém je
+  nejméně minut na špatné straně: minut nového kontraktu před ním a minut starého kontraktu od něj
+  dál. Při shodě počtu platí nejdřívější dělení. Hranice je první přiřazená minuta za dělením.
+  V běžném případě (nejdřív jen starý kontrakt, potom jen nový) je to první uložená minuta, která
+  sedí na nový kontrakt. Do konce ověřování je hranice prozatímní a s dalším dnem se může posunout.
+  Zpětný dopočet postupuje stejně, den po dni.
+- **Minuty jiného kontraktu se nepoužijí.** Minuta na špatné straně dělení (i ve dni, kdy hranice
+  ještě nenastala) a minuta, která nesedí na žádný kontrakt, ačkoli oba v té minutě bar mají, se
+  vyřadí. Bere se, jako by uložená nebyla: nevstupuje do baru, neplní se na ní vstup ani výstup
+  a netestuje se na ní stop (platí i pro body 4 a 6). Bar, ze kterého se vyřazovalo, nese počet
+  vyřazených minut a příznak „neúplný“; je to výhrada k datům. Do logu jde `WARNING` s rozsahem
+  minut; push ani alert ne (bod 8). Záznam běží dál.
 - **Ověření čeká**, když IBKR historii nevydá (odpojení, výpadek farmy). Úloha to při dalších
   bězích zkouší sama a blok ukazuje „čeká na ověření rollu“.
+- **Záznam stojí** jen ve dvou případech, pokaždé s důvodem v bloku: mezeru nejde změřit (méně než
+  5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný.
+- Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Když za souvislým blokem minut
+  jiného kontraktu přibylo do konce vyhodnocovaného dne méně minut starého kontraktu, než má blok
+  (dva celé cizí dny před dny starého kontraktu, nebo cizí hodina ve dni s výpadkem, po které
+  zbylo jen 40 vlastních minut), posadí prozatímní hranici na začátek bloku a vyřadí platné minuty
+  za ním; den, kterému tak nezbude minuta před settle, bar nemá. U prvního výpočtu to nenastane:
+  jediný cizí blok je hodina z #1997 a za ní je celý den starého kontraktu. Fáze 2 na to dostane
+  test.
+- Vyřazení není oprava dat. Chybu, která minuty jiného kontraktu do partic zapisuje, a opravu
+  partic řeší #1997 (issuecomment-7876015909). Denní setup na ní nestojí.
 
-Otevřená podotázka (session 19. 12. 2026, čeká na vlastníka v #2039; rozhodne se před stavbou
-zjištění přepnutí a ověření hranice ve fázi 2, tedy před prvním výpočtem). Rozhodnutí z 19. 12.
-říká „záznam stojí“; že oprava nemá nástroj a že k zastavení stačí restart v první části dne
-rollu, se ukázalo až při ověřování tohoto bodu. Do odpovědi platí A.
+Jak se k tomu došlo. Zápis z 19. 12. říkal „při vadě dat záznam stojí“. Při ověřování tohoto bodu
+se ukázalo, že oprava partic nemá nástroj (`scripts/backfill_bars.py` odmítne den bez měřených
+minut, `fetch_verified_day`) a že k zastavení stačí restart v první části dne rollu. Vlastník
+proto 20. 12. 2026 rozhodl znovu („B“ na otázku z #2039 issuecomment-7876030916, zápis
+v Rozhodnuto v #2039):
 
 | Varianta | + | − |
 |---|---|---|
-| A záznam stojí, dokud se minuty neopraví (zapsáno výše) | po opravě je záznam přesný; z vadných minut se nic nepočítá | oprava nemá nástroj a čeká na #1997 (podmínka prvního výpočtu); po každém zastavení krok session se svolením vlastníka; zastavení hlásí jen blok a log; nastane při prvním nasazení a po restartu v první části dne rollu |
-| B minuty jiného kontraktu se nepoužijí a bar ponese příznak (doporučení session) | žádný krok a žádná závislost na #1997; záznam běží dál | jiné pravidlo hranice a ověření: hranice by byla místo s nejmenším počtem minut na špatné straně a ty by se vyřadily, stejně jako minuta, která nesedí na žádný kontrakt; vyřazené minuty chybí (hodina z #1997 je minuta prvního možného vstupu: plnil by se o hodinu později a stop by se v ní netestoval); příznak „neúplný“ by nově znamenal i vyřazené minuty; pozdější oprava dat záznam nezmění |
-
-V obou variantách záznam stojí, když nejde změřit mezera nebo když pipeline sleduje starší
-kontrakt než poslední zapsaný.
+| A záznam stojí, dokud se minuty neopraví | po opravě je záznam přesný; z vadných minut se nic nepočítá | oprava nemá nástroj a čeká na #1997; po každém zastavení krok session se svolením vlastníka; zastavení hlásí jen blok a log; nastane při prvním nasazení a po restartu v první části dne rollu |
+| **B minuty jiného kontraktu se nepoužijí a bar ponese příznak (zvoleno 20. 12.)** | žádný krok a žádná závislost na #1997; záznam běží dál | vyřazené minuty chybí (hodina z #1997 je minuta prvního možného vstupu: plní se o hodinu později a stop se v ní netestuje); pozdější oprava dat záznam nezmění |
 
 - Mez testu: kontrakty rozezná, dokud je mezera zřetelně větší než rozdíl téže minuty mezi dvěma
   zdroji téhož kontraktu. Ten byl 10. 12. 2026 před přepnutím v každé hodině nejvýš 4,75 b u NQ
   (0,02 % ceny) a 0,75 b u ES (hodinová maxima shody barů IBKR × tasty v logu enginu). Za 9 rollů
-  auditu byla mezera +0,83 až +1,24 % ceny (ES). Při mezeře v řádu bodů by ověření neprošlo
-  a záznam by stál; pak se tento bod doplní.
+  auditu byla mezera +0,83 až +1,24 % ceny (ES). Při mezeře v řádu bodů by přiřazení nebylo
+  spolehlivé; pak se tento bod doplní.
 
 **Ceny přes roll**
 
@@ -371,8 +379,8 @@ kontrakt než poslední zapsaný.
   2026-12-10T21:02 UTC jako v deklaraci #1913. Mezera se od jejích +63,50 b a +276,75 b liší
   o pohyb trhu v minutě hranice. Jiná hranice je nález.
 - Zpětný dopočet od 29. 10. 2026 ověří všechny dny do 10. 12. 2026. Hodinu březnového kontraktu
-  z #1997 tak najde sám, a dokud partice nejsou opravené, záznam stojí na 30. 11. 2026. Oprava
-  čeká na #1997 (výše).
+  z #1997 tak najde sám a vyřadí ji: bar 30. 11. 2026 pak začíná minutou 00:00 UTC místo
+  23:00 UTC a nese příznak. Když se partice opraví dřív (#1997), nevyřadí se nic.
 - Přepnutí ze září 2026 leží před začátkem historie pro ATR (29. 10. 2026) a v1 ho nepotřebuje.
 
 **Cena**
@@ -402,7 +410,8 @@ Zvoleno B, přesně:
 - **Vstup:** open první uložené minuty baru dalšího obchodního dne (bod 4). Je-li ten open na
   stopu nebo pod ním, obchod nevznikne a signál se zapíše jako neprovedený; do počtu obchodů,
   úspěšnosti ani součtů se nepočítá.
-- **Stop:** každá uložená minuta od minuty vstupu včetně. Má-li minimum ≤ stop, obchod končí za
+- **Stop:** každá uložená minuta od minuty vstupu včetně (vyřazená minuta se nepočítá, bod 5).
+  Má-li minimum ≤ stop, obchod končí za
   cenu min(stop, open té minuty). Platí i v hodině po settle, po pauze, po víkendu a ve sváteční
   seanci (bod 4).
 - **Výstup pravidlem a časem:** open první uložené minuty baru dalšího obchodního dne. Je-li ten
@@ -429,8 +438,8 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
 
 - **Tabulky** (názvy a sloupce upřesní sub-issue fáze 2, tady jen k čemu jsou):
   - denní bary: symbol, obchodní den, open, maximum, minimum, závěr, mezera rollu před barem, počet
-    minut, první a poslední minuta před settle a čas výpočtu. Slouží pravidlu, měřítku držení
-    a denní řadě.
+    minut, počet vyřazených minut (bod 5), první a poslední minuta před settle a čas výpočtu.
+    Slouží pravidlu, měřítku držení a denní řadě.
   - obchody: varianta, verze definice, symbol, den signálu, stav, stop, čas a cena vstupu, čas
     a cena výstupu, důvod, mezery rollů uvnitř obchodu, náklad, kontext (IBS, ATR, stav positioningu
     u signálu pro v2) a čas výpočtu.
@@ -438,8 +447,8 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
     (první minuta nového kontraktu), mezera a čas ověření, nebo důvod, proč záznam stojí (bod 5).
 - **Klíče:** bar = symbol × obchodní den; obchod = varianta × verze definice × symbol × den signálu;
   přepnutí = symbol × nový kontrakt. Zápis jen když řádek chybí. Uzavřený obchod se nemění,
-  otevřený jen dopředu (výstup). Řádek přepnutí nese do úspěšného ověření důvod, proč záznam čeká
-  nebo stojí; změřená hranice a mezera se už nemění.
+  otevřený jen dopředu (výstup). Řádek přepnutí nese do konce ověřování stav (čeká, nebo stojí
+  s důvodem) a prozatímní hranici; po jeho konci se hranice a mezera nemění.
 - **Zpětný dopočet:** úloha zpracuje po řadě všechny skončené obchodní dny, které bar ještě nemají.
   První den s rozhodnutím je 27. 11. 2026, bez pozice. Dvacet dnů před ním (29. 10. až
   25. 11. 2026) slouží jen jako historie ATR.
@@ -496,10 +505,10 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
 
 - Na stránce Setupy přibude třetí záložka. Stávající setupy, brzdy, brána, paper účet, kouč
   a deník se nemění.
-- Záznam od 27. 11. 2026 engine dopočítá po nasazení. První výpočet čeká na #1997: úpravu stráže
-  doplnění barů a nástroj, který opraví partice `2026-11-29` (bod 5; při volbě B v podotázce bodu 5
-  tato podmínka odpadá). Prosincové přepnutí doplní nasazení jednorázově a hranici s mezerou změří
-  engine.
+- Záznam od 27. 11. 2026 engine dopočítá po nasazení. Oprava partic `2026-11-29` (#1997) před
+  prvním výpočtem je doporučená, ne podmínka: bez ní se hodina březnového kontraktu vyřadí a bar
+  30. 11. 2026 ponese příznak (bod 5). Prosincové přepnutí doplní nasazení jednorázově a hranici
+  s mezerou změří engine.
 - Roll kontraktu nechce žádný pravidelný krok člověka ani session. Připomínka #1998 platí dál jen
   pro výzkumná měření #1901 a #1909, jejichž zmrazené skripty berou hranici jako vstup.
 - Fáze 2 je proti původnímu odhadu větší o zjištění přepnutí a ověření hranice; když se nevejde do
@@ -509,7 +518,9 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
   a svátek před víkendem, zkrácená seance; stop přes pauzu a víkend; opakovaný běh úlohy nic
   nezdvojí. Týden rollu (historie kontraktů z mock vrstvy, IBKR se v testech nevolá): zjištění
   přepnutí z kontraktu pipeline, první minuta po přepnutí ze starého kontraktu, hranice a mezera
-  z historie obou kontraktů, hodina nového kontraktu před hranicí zastaví záznam, nedostupná
+  z historie obou kontraktů, hodina nového kontraktu před hranicí se vyřadí a bar nese příznak,
+  minuta starého kontraktu za hranicí se vyřadí, velký blok minut jiného kontraktu (známé omezení
+  z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď (zatím jen rozhodnutí a definice v1). Manuál (#628) přijde
   s fází 3, kdy vznikne záložka.
