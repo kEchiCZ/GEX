@@ -89,8 +89,8 @@ def _utcnow() -> dt.datetime:
 
 #: Služby stroje, jejichž revize image nese `GET /instance` (#1807 aktualizace PC, #1851
 #: synchronizace odmítne jinou verzi). Rozhodnuto 2. 12. (1 A): služby hlásí revizi samy
-#: při startu; frontend od F10a #1807 (skript v image nginx), `ops` revizi nehlásí (`None`)
-#: do #1851 (ADR-0063): běží v image API.
+#: při startu; frontend od F10a #1807 (skript v image nginx), `ops` revizi nehlásí (`None`):
+#: běží krátkodobě v image API (dodatek ADR-0063 bod 13 z 22. 12.).
 SERVICES = ("engine", "api", "news-engine", "frontend", "ops")
 
 #: Start procesu API: `started_at` jeho revize (API ji čte z vlastního prostředí)

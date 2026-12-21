@@ -269,7 +269,10 @@ def peer_restic(
     peer_url = settings.get(PEER_URL_KEY)
     host = urlsplit(peer_url).hostname if isinstance(peer_url, str) else None
     if not host:
-        raise OpsError("chybí peer_url: adresa serveru v nastavení stroje (PUT /settings/peer_url)")
+        raise OpsError(
+            "chybí peer_url: adresa serveru v nastavení stroje"
+            " (PUT /settings/peer_url, ADMIN-MANUAL kap. 14)"
+        )
     key = sftp_dir / PEER_SFTP_KEY
     known_hosts = sftp_dir / PEER_SFTP_KNOWN_HOSTS
     for path in (key, known_hosts):

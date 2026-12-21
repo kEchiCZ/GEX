@@ -345,7 +345,7 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `instance.json` | `role` (`active` \| `viewer`), `epoch` (celé číslo ≥ 0), `changed_at` (UTC ISO 8601 se `Z`) | bootstrap serveru (kap. 14), API `PUT /instance/role` | engine, news-engine, API, CLI |
 | `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa UI druhého stroje `http(s)://…`, jeho API je pod `/api/`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API, úloha aktualizace PC (`{peer_url}/api/instance`, #2006, kap. 13.6) |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
-| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí do #1851 | `GET /instance` |
+| `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí, běží krátkodobě v image API (dodatek ADR-0063 bod 13 z 22. 12.) | `GET /instance` |
 | `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele: `update_pc` úloha GEXLens update-pc na PC (#2006, kap. 13.6), `ibkr_login` služba Gateway serveru (#1992, kap. 14); `GET /instance` |
 | `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“, u `unresponsive` „restart nepomohl“ odešlo), `liveness_at` (UTC, restart kvůli živosti, po kterém API ještě neodpovědělo; první odpověď ho vymaže, #1992), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
 | `idle.json` | stav nečinnosti (F9b #2011); tvar určí ta fáze | hlídač serveru (F9b) | `GET /instance` (přeposílá beze změny) |
@@ -431,8 +431,8 @@ Od #1848 (Rozhodnuto 2. 12. v #1094, body 1 A a 3 A):
   `versions/frontend.json` skriptem `docker/frontend-version.sh`, který image nginx spouští
   z `/docker-entrypoint.d/`; frontend k tomu má mount jen `data/local/versions` a selhání zápisu
   jeho start nezastaví. `ops` revizi nehlásí (`null`): nemá stálý proces a noční záloha ho pouští
-  v image běžícího API, takže jeho revize je revize API; stálý proces a jeho verze v `/instance`
-  přibudou s #1851 (ADR-0063).
+  v image běžícího API, takže jeho revize je revize API. Stálý proces nevznikne ani se
+  synchronizací: snímek teď spustí požadavek (dodatek ADR-0063 bod 13 z 22. 12., F19b #2067).
 
 **Dotaz na roli** pro úlohy hostitele (#1857):
 
@@ -2579,7 +2579,7 @@ nástroje na hostiteli (zálohy, sondy) — pro provoz je potřeba nemá.
 5. SSH: klíče, `PasswordAuthentication no`, root login zakázaný.
 6. IB Gateway: **VNC nikdy veřejně**, jen přes tunel.
 7. Zálohy: za aktivním strojem podle ADR-0063 bod 7 (restic, služba `ops` #1804, na serveru
-   časovač a repo s F7b #1805); do té doby `scripts/backup-postgres.ps1` (nebo cron
+   repo z F19a #1851 a časovač s F7b #1805); do té doby `scripts/backup-postgres.ps1` (nebo cron
    s `pg_dump`) mimo server, šifrovaně — dump obsahuje celý OI archiv a historii setupů.
 8. `docker compose up -d --build`, pak ověřit, že engine publikuje (`/status`
    ukazuje `engine: online`) — chybějící token se pozná tak, že UI zůstane bez
@@ -3222,7 +3222,8 @@ podle role a přepínače (#1850): server po bootstrapu je v prohlížení, Gate
 
 Aktivní stroj každou noc zálohuje přírůstkově do repa restic 0.20.0 (v image `gex-python`,
 SHA-256 obou architektur ověřený při buildu, Rozhodnuto 6. 12. 4 A v #1094). PC zálohuje do
-repa na T7; server dostane časovač a repo s F7b #1805 (do té doby „nenastaveno“).
+repa na T7; server do repa z F19a #1851 (kap. 14 „Repo serveru a sftp z PC“), časovač dostane
+s F7b #1805 (do té doby „nenastaveno“).
 
 **Průběh.** Úloha hostitele `GEXLens backup-nightly` (kap. 13.6) ve 23:15 počká na údržbu
 Dockeru a deploy a spustí krátkodobý kontejner `ops` (`gexlens_api.ops`, Rozhodnuto
@@ -3346,8 +3347,10 @@ uživatele `restic`, přečte zálohu, ale stejně tak už teď přímo `data/` 
 2. **Bootstrap serveru s klíčem**, po dotazu vlastníka v pauze Globexu nebo při zavřeném
    trhu (bootstrap dělá i `apt full-upgrade`). Spouští se z klonu `/srv/gexlens` v revizi F19a
    nebo novější (`deploy-server.ps1` dělá `git pull`):
-   `ssh ubuntu@<host> sudo systemd-run --wait --collect --unit=gex-bootstrap -p StandardOutput=append:/var/log/gex-bootstrap.log -p StandardError=inherit -E GEX_RESTIC_PUBKEY="$(cat secrets/peer-sftp/id_ed25519.pub)" /bin/bash /srv/gexlens/scripts/server/bootstrap.sh`.
-   Výsledek je v logu `ZMĚNA: restic do skupiny gexlens` a `adresář /srv/restic/repo (2770 …)`.
+   `ssh ubuntu@<host> sudo systemd-run --wait --collect --unit=gex-bootstrap -p StandardOutput=append:/var/log/gex-bootstrap.log -p StandardError=inherit -E "GEX_RESTIC_PUBKEY='$(cat secrets/peer-sftp/id_ed25519.pub)'" /bin/bash /srv/gexlens/scripts/server/bootstrap.sh`.
+   Vnější dvojité uvozovky rozbalí klíč na PC, vnitřní jednoduché ho drží jako jeden argument
+   i ve vzdáleném shellu (ssh argumenty spojí mezerami). Výsledek je v logu
+   `ZMĚNA: restic do skupiny gexlens` a `adresář /srv/restic/repo (2770 …)`.
 3. **`known_hosts`** se jménem hostitele přesně jako v `peer_url`:
    `ssh-keyscan -p 2222 -t ed25519 <host> > secrets/peer-sftp/known_hosts`.
    Otisk `ssh-keygen -lf secrets/peer-sftp/known_hosts` porovnej s otiskem čteným jiným
@@ -3364,7 +3367,11 @@ uživatele `restic`, přečte zálohu, ale stejně tak už teď přímo `data/` 
      (`restic cat config --no-lock` nad `/t7`);
    - zápis z obou stran: z PC `peer-restic snapshots` a na serveru
      `docker compose -f compose.yml -f compose.server.yml --profile ops run --rm --no-deps -T ops restic --insecure-no-password snapshots`
-     (zámek, uid 10001 čte soubory od `restic`). Pak v `/srv/restic/repo/locks` nic nezůstane.
+     (zámek, uid 10001 čte soubory od `restic`). Pak v `/srv/restic/repo/locks` nic nezůstane;
+   - nový soubor přes sftp: z PC `peer-restic key add --new-insecure-no-password` (zapíše
+     soubor do `keys/`). Na serveru má `stat -c '%G %a' /srv/restic/repo/keys/*` skupinu
+     `gexlens` a právo čtení pro skupinu, `ops … restic --insecure-no-password key list` ho
+     vypíše (uid 10001 ho přečte). Pak z PC `peer-restic key remove <id nového klíče>`.
 
 ### Návrat zpět (rollback)
 

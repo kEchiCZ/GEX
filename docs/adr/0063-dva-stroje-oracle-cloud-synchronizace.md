@@ -443,7 +443,8 @@ repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` bě
   ho API poprvé potřebuje.~~ Nevzniknou ani
   s #1851 (dodatek 22. 12. níže, 2 A). Zamítnuto B: stálá služba s plánovačem v procesu na serveru
   a k tomu úloha hostitele na PC (dvě cesty k témuž, proces bez práce do #1851).
-- **Záloha serveru s F7b (2 A).** Časovač, práva repa pro uid 10001 a `restic init` na serveru
+- **Záloha serveru s F7b (2 A).** *(Repo, práva a `restic init` přesunul dodatek 22. 12. do F19a
+  #1851, F7b zbývá časovač.)* Časovač, práva repa pro uid 10001 a `restic init` na serveru
   řeší F7b #1805 spolu s rozporem cesty repa (`/srv/gexlens/restic` v #1804 × `/srv/restic/repo`
   v ADMIN-MANUAL kap. 14). Do té doby server hlásí „nenastaveno“. Repo na T7 tak vzniká
   první, takže F7b zakládá repo serveru s `restic init --from-repo <T7> --copy-chunker-params`
@@ -454,7 +455,7 @@ repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` bě
   přečte `data/` i dump PG (deník, anotace, setupy, verdikty); tajemství v záloze nejsou
   (konfigurace F2 je bez nich, `secrets/` leží mimo `data/`). Repo založené s heslem restic
   odmítne kódem 12: chyba ve stavu a upozornění, záloha nic nezapíše. Heslo repa serveru
-  rozhodne F7b #1805; `restic copy` jde i mezi repy s různým heslem a deduplikaci drží
+  rozhodne F7b #1805 *(dodatek 22. 12.: repo serveru je bez hesla)*; `restic copy` jde i mezi repy s různým heslem a deduplikaci drží
   `--copy-chunker-params`. Zamítnuto A (doporučené): heslo v `secrets/` a ve správci hesel;
   chrání data při ztrátě T7, ale bez hesla je záloha nečitelná a restic ho obnovit neumí.
 - **Cache hashů `--meta-dir` (3 A, #1893):** podle cesty, velikosti a `mtime_ns`
@@ -471,8 +472,8 @@ repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` bě
   odmítne. Kontrola běží těsně před `docker compose run`, zbývá okno ~1 s pro výměnu disku.
   Kód repo nezakládá nikdy.
 
-**Dodatek 22. 12. 2026 (F19 #1851):** zapisuje rozhodnutí vlastníka 22. 12. v #1094 a mění dvě
-odrážky výše (záloha serveru s F7b, stálý proces `ops`).
+**Dodatek 22. 12. 2026 (F19 #1851):** zapisuje rozhodnutí vlastníka 22. 12. v #1094 a mění tři
+odrážky výše (stálý proces `ops`, záloha serveru s F7b, heslo repa serveru).
 - **Repo serveru zakládá F19a #1851 bez hesla (1 A).** Jako repo na T7: `restic init
   --insecure-no-password --from-repo <T7> --from-insecure-no-password --copy-chunker-params`
   z PC přes sftp, T7 jen pro čtení. Spouští to ručně vlastník nebo session po dotazu
