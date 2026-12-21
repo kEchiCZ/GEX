@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-21 — restart kvůli heslu PG znovu vytvořil kontejnery a s nimi zmizely jejich logy (#1896).**
+  Po výměně hesla šel restart přes `docker compose up`, který kontejnery znovu vytvořil. `docker logs`
+  patří kontejneru, takže zmizel log enginu PC od so 19. 12. 14:19 do po 21. 12. 14:57 SEČ a log
+  serveru od 18. 12. Deploy skript log před nasazením ukládá, ruční `compose up` ne. Na serveru navíc
+  rotace (`max-size 20m × 3`) drží jen ~7 h, protože většinu řádků tvoří `Error 354/10090` (#2065).
+  → Před každým `docker compose up`, který kontejner znovu vytvoří (změna `.env`, hesla, image nebo
+  compose souboru), uložit `docker logs <kontejner>` do `data/logs/<služba>-<YYYYMMDD-HHMM>-<rev>.log`.
+  Na serveru hned, starší řádky rotace přepíše.
 - **2026-12-16 — cykly NQ ≥ 45 s jen večer: buffer partic pod denní velikostí a znovunačtení přes `to_pylist` (#1782, #1786).**
   Šestý výskyt vzorce „minutový cyklus“ a třetí s GIL (po #1701 a #1695). Od ~18:45 UTC měly dnešní
   partice v Arrow víc než strop bufferu 400 MB (14. 12. celkem 510 MB). Minutové zápisy jdou
