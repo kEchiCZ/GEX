@@ -10,6 +10,8 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import re
+import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -433,6 +435,90 @@ def test_retence_drzi_pojistne_dumpy(monkeypatch: pytest.MonkeyPatch) -> None:
     assert args[args.index("--keep-daily") + 1] == "14" and "--prune" in args
 
 
+# ── Repo serveru přes sftp z PC (F19a #1851) ─────────────────────────
+
+
+def _peer_setup(data_dir: Path, tmp_path: Path, peer_url: str | None) -> Path:
+    if peer_url is not None:
+        settings = {"peer_url": peer_url}
+        (data_dir / "local" / "instance_settings.json").write_text(
+            json.dumps(settings), encoding="utf-8"
+        )
+    sftp_dir = tmp_path / "peer-sftp"
+    sftp_dir.mkdir()
+    (sftp_dir / ops.PEER_SFTP_KEY).write_text("klic\n", encoding="utf-8")
+    (sftp_dir / ops.PEER_SFTP_KNOWN_HOSTS).write_text("[server]:2222 ssh-ed25519 X\n")
+    return sftp_dir
+
+
+def test_repo_serveru_z_peer_url_a_ssh_jen_s_klicem(data_dir: Path, tmp_path: Path) -> None:
+    sftp_dir = _peer_setup(data_dir, tmp_path, "https://server.example.ts.net/")
+    restic = ops.peer_restic(data_dir, {"PATH": "/usr/bin"}, sftp_dir=sftp_dir)
+    # Host jen z peer_url; dvě lomítka = absolutní /repo v chrootu /srv/restic
+    assert restic.environ["RESTIC_REPOSITORY"] == "sftp://restic@server.example.ts.net:2222//repo"
+    assert restic.environ["PATH"] == "/usr/bin"
+    argv = restic._argv(["snapshots"])
+    assert argv[:3] == ["restic", "--insecure-no-password", "-o"]
+    assert argv[-1] == "snapshots"
+    assert argv[3].startswith("sftp.args=")
+    ssh_args = shlex.split(argv[3].removeprefix("sftp.args="))
+    assert ssh_args[ssh_args.index("-i") + 1] == str(sftp_dir / "id_ed25519")
+    options = {ssh_args[i + 1] for i, arg in enumerate(ssh_args) if arg == "-o"}
+    assert {
+        "StrictHostKeyChecking=yes",
+        "BatchMode=yes",
+        "IdentitiesOnly=yes",
+        f"UserKnownHostsFile={sftp_dir / 'known_hosts'}",
+    } <= options
+
+
+def test_repo_serveru_bez_peer_url_je_chyba(data_dir: Path, tmp_path: Path) -> None:
+    sftp_dir = _peer_setup(data_dir, tmp_path, None)
+    with pytest.raises(ops.OpsError, match="chybí peer_url"):
+        ops.peer_restic(data_dir, {}, sftp_dir=sftp_dir)
+
+
+def test_repo_serveru_neplatne_nastaveni_je_chyba(data_dir: Path, tmp_path: Path) -> None:
+    sftp_dir = _peer_setup(data_dir, tmp_path, "ftp://server")
+    with pytest.raises(ops.OpsError, match="nastavení stroje nejde přečíst"):
+        ops.peer_restic(data_dir, {}, sftp_dir=sftp_dir)
+
+
+@pytest.mark.parametrize("name", ["id_ed25519", "known_hosts"])
+@pytest.mark.parametrize("empty", [True, False])
+def test_repo_serveru_bez_klice_nebo_known_hosts_je_chyba(
+    data_dir: Path, tmp_path: Path, name: str, empty: bool
+) -> None:
+    # Docker Desktop chybějící zdroj mountu založí jako prázdný adresář: soubor pak chybí
+    sftp_dir = _peer_setup(data_dir, tmp_path, "https://server.example.ts.net")
+    target = sftp_dir / name
+    target.unlink()
+    if empty:
+        target.write_bytes(b"")
+    with pytest.raises(ops.OpsError, match=f"chybí .*{name}.*ADMIN-MANUAL kap. 14"):
+        ops.peer_restic(data_dir, {}, sftp_dir=sftp_dir)
+
+
+def test_peer_check_cte_repo_bez_zamku(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+    outputs = iter(
+        [
+            json.dumps({"version": 2, "id": "abc", "chunker_polynomial": "3dea92648f6e83"}),
+            json.dumps([{"id": "s1"}, {"id": "s2"}]),
+        ]
+    )
+
+    def fake_run(args: list[str], **_kwargs: Any) -> Any:
+        seen.append(args)
+        return _completed(0, next(outputs))
+
+    monkeypatch.setattr("gexlens_api.ops.subprocess.run", fake_run)
+    restic = ops.Restic({}, options=("-o", "sftp.args=-i k"))
+    described = restic.describe()
+    assert described == {"id": "abc", "chunker_polynomial": "3dea92648f6e83", "snapshots": 2}
+    assert all("--no-lock" in args and args[2:4] == ["-o", "sftp.args=-i k"] for args in seen)
+
+
 # ── compose: repo jen přes override, ops se nestaví ani nespouští s up ──
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -465,6 +551,29 @@ def test_override_pripojuje_jen_repo_bez_hesla() -> None:
     assert "target: /repo" in services and "create_host_path: false" in services
     assert "${GEXLENS_BACKUP_REPO:?" in services
     assert "RESTIC_PASSWORD" not in services and "secrets" not in services
+
+
+def test_sftp_override_pripojuje_jen_adresar_klice_pro_cteni() -> None:
+    # Kontejner nesmí vidět ostatní secrets/ (heslo IBKR, tokeny)
+    override = (REPO_ROOT / "compose.peer-sftp.yml").read_text(encoding="utf-8")
+    services = override[override.index("services:") :]
+    assert services.count("type: bind") == 1
+    assert "source: ./secrets/peer-sftp\n" in services
+    assert f"target: {ops.PEER_SFTP_DIR.as_posix()}\n" in services
+    assert "read_only: true" in services and "create_host_path: false" in services
+
+
+def test_ops_serveru_zapisuje_do_repa_serveru() -> None:
+    compose = (REPO_ROOT / "compose.server.yml").read_text(encoding="utf-8")
+    block = _service_block(compose, "ops")
+    assert "RESTIC_REPOSITORY: /repo" in block
+    assert "source: /srv/restic/repo" in block and "target: /repo" in block
+    assert "create_host_path: false" in block
+    # Repo serveru zakládá init z PC; bootstrap mu dá skupinu kontejnerů (uid 10001)
+    bootstrap = (REPO_ROOT / "scripts" / "server" / "bootstrap.sh").read_text(encoding="utf-8")
+    assert 'ensure_dir "$RESTIC_CHROOT/repo" 2770 "$RESTIC_USER:$APP_GROUP"' in bootstrap
+    assert 'usermod -aG "$APP_GROUP" "$RESTIC_USER"' in bootstrap
+    assert not re.search(r"^\s*restic\s", bootstrap, re.MULTILINE)
 
 
 def test_uloha_hostitele_pridava_override_jen_s_hotovym_repem() -> None:
