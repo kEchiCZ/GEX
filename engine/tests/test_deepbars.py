@@ -18,6 +18,7 @@ from gexlens_engine.ibkr.deepbars import (
     existing_days,
     front_windows,
     plan_day_refill,
+    plan_engine_backfill,
     task_is_covered,
 )
 from gexlens_engine.ibkr.underlying import Bar
@@ -25,6 +26,7 @@ from gexlens_engine.storage.parquet_store import (
     BAR_SOURCE_HISTORICAL,
     BAR_SOURCE_LIVE,
     BAR_SOURCE_RECONSTRUCTED,
+    BAR_SOURCE_TASTY_TRADES,
     StoredBar,
 )
 
@@ -468,3 +470,84 @@ def test_plan_day_refill_rewrite_counts_prior_partition_as_a_side() -> None:
         ("00:00", "00:09")
     ]
     assert (len(plan.bars), plan.filled, plan.rejected) == (10, 0, [])
+
+
+def _bars(start: dt.datetime, minutes: int, close: float) -> list[Bar]:
+    """Souvislé bary IBKR historical od `start` (UTC)."""
+    return [
+        Bar(
+            ts=start + dt.timedelta(minutes=offset),
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            volume=1,
+            source=BAR_SOURCE_HISTORICAL,
+        )
+        for offset in range(minutes)
+    ]
+
+
+#: Nedělní partice 29. 11. 2026: hodina 23:00–23:59 UTC patří seanci 30. 11. (CST)
+SUNDAY_EVENING = dt.datetime(2026, 11, 29, 23, 0, tzinfo=dt.UTC)
+#: ESH7 je podle pravidla rollu (okno 8 d) front od 10. 12. 2026
+H7_FRONT_SINCE = dt.date(2026, 12, 10)
+
+
+def test_engine_backfill_partice_bez_merenych_minut_pred_rollem_se_nezapise() -> None:
+    """#1997: po rollu 10. 12. přinesl backfill hodinu H7 do neděle 29. 11. bez měřených minut."""
+    bars, rejected = plan_engine_backfill(
+        {}, _bars(SUNDAY_EVENING, 60, 7416.0), measured={}, front_since=H7_FRONT_SINCE
+    )
+    assert bars == []
+    assert [(block.reason, block.minutes) for block in rejected] == [("no_edge", 60)]
+
+
+def test_engine_backfill_seance_bez_merenych_minut_po_rollu_se_zapise() -> None:
+    """#1997 B: start enginu uprostřed seance po výpadku přes její začátek — kontrakt je
+    podle pravidla rollu front, noc se doplní jako dřív."""
+    bars, rejected = plan_engine_backfill(
+        {}, _bars(SUNDAY_EVENING, 60, 7416.0), measured={}, front_since=dt.date(2026, 11, 20)
+    )
+    assert len(bars) == 60 and rejected == []
+    # Den rollu se nepočítá: pipeline v něm přepíná až během dne
+    _, on_roll_day = plan_engine_backfill(
+        {}, _bars(SUNDAY_EVENING, 60, 7416.0), measured={}, front_since=dt.date(2026, 11, 30)
+    )
+    assert [block.reason for block in on_roll_day] == ["no_edge"]
+    # Kontrakt bez expirace (bez rollu) rozhodují jen měřené minuty
+    assert (
+        len(
+            plan_engine_backfill({}, _bars(SUNDAY_EVENING, 3, 1.0), measured={}, front_since=None)[
+                0
+            ]
+        )
+        == 3
+    )
+
+
+def test_engine_backfill_den_rollu_s_prepnutim_rano_nezapise_novy_kontrakt_mezi_stary() -> None:
+    """#1997 druhá cesta: nový kontrakt má v partici většinu měřených minut (medián dne by
+    doplnění pustil), ale minuta z tasty a díra mezi minutami starého kontraktu ne."""
+    old, new = 7000.0, 7063.5
+    morning = dt.datetime(2026, 12, 10, 5, 0, tzinfo=dt.UTC)
+    switch = dt.datetime(2026, 12, 10, 6, 0, tzinfo=dt.UTC)
+    measured = {morning + dt.timedelta(minutes=m): old for m in (0, 1, 3)} | {
+        switch + dt.timedelta(minutes=m): new for m in range(121)
+    }
+    existing = {
+        ts: StoredBar(ts, close, close, close, close, 1, BAR_SOURCE_LIVE)
+        for ts, close in measured.items()
+    }
+    tasty = morning + dt.timedelta(minutes=2)
+    existing[tasty] = StoredBar(tasty, old, old, old, old, 1, BAR_SOURCE_TASTY_TRADES)
+
+    bars, rejected = plan_engine_backfill(
+        existing, _bars(morning, 181, new), measured=measured, front_since=H7_FRONT_SINCE
+    )
+
+    assert bars == []
+    assert [(block.reason, block.start, block.minutes) for block in rejected] == [
+        ("mismatch", tasty, 1),
+        ("mismatch", morning + dt.timedelta(minutes=4), 56),
+    ]

@@ -74,6 +74,19 @@ def roll_date(expiry: dt.date) -> dt.date:
     return expiry - dt.timedelta(days=ROLL_DAYS_BEFORE_EXPIRY)
 
 
+def front_since(expiry: dt.date, roll_days: int) -> dt.date:
+    """První den, kdy je kvartální kontrakt s expirací `expiry` front (#1997).
+
+    Tentýž předěl jako `front_contract_eligible`: předchozí kvartál přestane být
+    front, když má do expirace nejvýš `roll_days` dní (`roll_days = 0` = den po
+    jeho expiraci). ESH7 (19. 3. 2027) s oknem 8 d je front od 10. 12. 2026.
+    """
+    previous = previous_quarterly_expiry(expiry)
+    if roll_days <= 0:
+        return previous + dt.timedelta(days=1)
+    return previous - dt.timedelta(days=roll_days)
+
+
 def vix_expiry_before(monthly_expiry: dt.date) -> dt.date:
     """VIX expirace = středa 30 dní před 3. pátkem daného měsíce (CBOE)."""
     return monthly_expiry - dt.timedelta(days=30)
