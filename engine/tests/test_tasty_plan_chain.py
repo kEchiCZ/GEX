@@ -462,8 +462,41 @@ async def test_oi_z_drivejsi_seance_je_chybejici(tmp_path: Path) -> None:
     assert (snapshot.zero_dte.quoted, snapshot.zero_dte.with_oi) == (86, 0)
     assert snapshot.zero_dte.oi_missing == 86
     assert {row.oi for row in snapshot.zero_dte.rows} == {0.0}
-    assert any("OI po openu 0/86" in reason for reason in snapshot.reasons)
+    assert any("OI dne seance 0/86" in reason for reason in snapshot.reasons)
     assert pq.read_table(harness.partition("20261103")).num_rows == 86
+
+
+async def test_oi_dne_seance_z_trvaleho_odberu_se_v_9_31_pocita(tmp_path: Path) -> None:
+    """#2082: kontrakty odebírá trvale jiný účel (ad-hoc pohled QQQ), takže Summary po openu
+    nepřijde. OI ze Summary s `dayId` seance přijatého před openem nese dnešní publikaci."""
+    harness = _Harness(tmp_path, start=_start(), deliver_summary=False)
+    harness.clock.now = dt.datetime(2026, 11, 3, 9, 0, tzinfo=UTC)  # ranní publikace OI
+    for streamer in harness.chain.by_contract.values():
+        feed_summary(harness.cache, streamer, 120.0, day_id=SESSION_DAY_ID)
+    harness.clock.now = _start()
+    snapshot = await harness.snapshotter.run(SESSION, REPRICE_SLOT)
+    assert snapshot is not None and snapshot.zero_dte is not None
+    assert (snapshot.zero_dte.with_oi, snapshot.zero_dte.oi_missing) == (86, 0)
+    assert not any("OI dne seance" in reason for reason in snapshot.reasons)
+
+
+def test_oi_9_31_pred_openem_jen_s_day_id_seance() -> None:
+    """#2082: před openem rozhoduje `dayId`, po openu stačí příjem (starší tvar bez dayId)."""
+    open_ts = dt.datetime(2026, 11, 3, 14, 30, tzinfo=UTC)
+    clock = _Clock(open_ts - dt.timedelta(minutes=30))
+    cache = TastyChainCache(clock=clock)
+    rules = _AfterOpen(cache, open_ts, SESSION)
+    feed_summary(cache, ".TODAY", 10.0, day_id=SESSION_DAY_ID)
+    feed_summary(cache, ".OLDER", 10.0, day_id=SESSION_DAY_ID - 1)
+    feed_summary(cache, ".NODAY", 10.0)
+    clock.now = open_ts + dt.timedelta(seconds=1)
+    feed_summary(cache, ".AFTER", 10.0)
+    assert [rules.oi(s) for s in (".TODAY", ".OLDER", ".NODAY", ".AFTER")] == [
+        True,
+        False,
+        False,
+        True,
+    ]
 
 
 async def test_bez_kotace_qqq_pasmo_neodebira(tmp_path: Path) -> None:
@@ -694,7 +727,7 @@ def test_duvod_chybejici_kotace_9_31() -> None:
     open_ts = dt.datetime(2026, 11, 3, 14, 30, tzinfo=UTC)
     clock = _Clock(open_ts - dt.timedelta(seconds=10))
     cache = TastyChainCache(clock=clock)
-    rules = _AfterOpen(cache, open_ts)
+    rules = _AfterOpen(cache, open_ts, SESSION)
     feed_quote(cache, ".PRE", 1.00, 1.10)
     clock.now = open_ts + dt.timedelta(seconds=1)
     feed_quote(cache, ".OLD", 1.00, 1.10)

@@ -943,9 +943,13 @@ Jsou dva: **9:15 ET** pro vznik plánu se scénářem dne (F1c #1768) a **9:31 E
   Podíl kotací za celé pásmo jde jen do logu: 9. 11. v 9:15 chyběla jen ITM, kterou plán nečte.
   Snímek 9:31 přesto čeká i na 90 % kotací pásma, protože jeho partice 1DTE drží Σ profil QQQ
   do konce dne. Snímek 9:15 na ně nečeká: kotace z náběhu by mezitím stárly k limitu 90 s.
-- Kotace a OI (Summary) přijaté před US openem se nepočítají. Cache tasty stavy nemaže
-  a dnešní 0DTE byla včera 1DTE, takže OI přijaté před openem by neslo starší publikaci. Řádek ho
-  proto dostane jako chybějící.
+- Kotace přijaté před US openem se nepočítají. OI musí nést publikaci dne seance: cache tasty
+  stavy nemaže a dnešní 0DTE byla včera 1DTE, takže Summary přijaté před openem může nést starší
+  publikaci. Počítá se OI ze Summary přijatého po openu, nebo ze Summary s `dayId` = den seance
+  i před openem (#2082). Kontrakty, které trvale odebírá jiný účel (ad-hoc pohled QQQ z watchlistu,
+  extended), totiž Summary po openu nedostanou, protože OI se od rána nezměnilo; na serveru tak byl
+  snímek od 8. 12. neúplný. Jiné OI dostane řádek jako chybějící. Důvod neúplnosti zní
+  „OI dne seance n/N“ (do 22. 12. „OI po openu“).
 
 **Snímek 9:15 ET** (opce QQQ se od 19.–20. 10. obchodují i v ranní seanci 7:30–9:25 ET) má
 stejné expirace, pásmo, pravidlo úplnosti a limit 40 s. Liší se pravidly čerstvosti (Rozhodnuto 5. 11.
@@ -959,7 +963,8 @@ v #1738):
 - **9:13:30 ET** načte řetěz, odebere podklad a z první živé ceny QQQ hned i pásmo. Na aktualizace
   tak zbývá 90 s do hranice, tedy limit stáří kotace. **9:15:00 ET** vezme mid QQQ a spot NQ.
 - OI se počítá jen ze Summary s `dayId` = den seance (pole `dayId` v odběru Summary). Že nese
-  dnešní publikaci, ukáže srovnání s OI po openu v 9:31.
+  dnešní publikaci, ukázalo srovnání s OI po openu v 9:31: na PC 9. 11.–22. 12. stejná hodnota
+  u všech společných kontraktů v 55 párech snímků (#2082).
 
 Oba snímky:
 

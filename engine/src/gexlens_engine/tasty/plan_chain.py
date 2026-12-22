@@ -28,9 +28,12 @@ Průběh snímku 9:31 ET (přecenění, F1a):
    vzniknou v jednom okamžiku před zápisem, takže `stale_age` není záporné.
 
 Point-in-time v 9:31: kotace přijatá před US openem se nepočítá (před openem jsou ceny zamrzlé
-z close nebo se spreadem 4–6 %, ADR-0062 K4). Totéž platí pro OI: cache stavy nemaže a dnešní
-0DTE byla včera 1DTE, takže OI ze Summary přijatého před openem by neslo starší publikaci. Řádek
-ho proto dostane jako chybějící (0.0 + `oimissing`, #465).
+z close nebo se spreadem 4–6 %, ADR-0062 K4). OI musí nést publikaci dne seance: cache stavy
+nemaže a dnešní 0DTE byla včera 1DTE, takže Summary přijaté před openem může nést starší
+publikaci. Počítá se proto OI ze Summary přijatého po openu, nebo ze Summary s `dayId` = den
+seance i před openem (#2082). Kontrakty, které trvale odebírá jiný účel (ad-hoc pohled QQQ,
+extended), Summary po openu nedostanou, protože OI se od rána nezměnilo. Jinak řádek dostane OI
+jako chybějící (0.0 + `oimissing`, #465).
 
 Snímek 9:15 ET (vznik plánu, F1c) se liší ve třech věcech (Rozhodnuto 5. 11. v #1738, Q1 A a Q2 A):
 - **Kotace a greeks jen po aktualizaci.** Feed čas kotace nenese (`bidTime` = 0, sonda #1768)
@@ -40,8 +43,8 @@ Snímek 9:15 ET (vznik plánu, F1c) se liší ve třech věcech (Rozhodnuto 5. 1
   `quote_changes`). Greeks bez aktualizace nahradí IV z mid (#547).
 - **Pásmo už v náběhu 9:13:30 ET** z první živé ceny QQQ. Na aktualizace tak zbývá 90 s do
   hranice, tedy limit stáří kotace `MAX_AGE_S`.
-- **OI jen ze Summary s `dayId` = den seance.** Srovnání s OI po openu (9:31) ověří, že nese
-  dnešní publikaci.
+- **OI jen ze Summary s `dayId` = den seance.** Srovnání s OI po openu (9:31) potvrdilo, že
+  nese dnešní publikaci (#2082), a platí proto i pro OI v 9:31.
 
 Co se do limitu nesejde, vrátí snímek jako neúplný s důvodem (`reasons`). Naměřené řádky se
 zapíšou i tak a odhad místo nich nevzniká (K4 a). Kontrakty pásma bez řádku nese log podle
@@ -332,8 +335,23 @@ def _fresh_quote(
     return updated >= not_before and (now - updated).total_seconds() <= MAX_AGE_S
 
 
-def _fresh_oi(state: TastyContractState | None, not_before: dt.datetime) -> bool:
-    """OI ze Summary přijatého po US openu; Summary je denní agregát, stáří se dál nehlídá."""
+def _session_oi(state: TastyContractState | None, session: dt.date) -> bool:
+    """OI ze Summary s `dayId` = den seance, tedy publikace dne seance bez ohledu na čas příjmu."""
+    return (
+        state is not None
+        and state.summary.open_interest is not None
+        and state.summary.day_id == (session - _DAY_ID_EPOCH).days
+    )
+
+
+def _fresh_oi(state: TastyContractState | None, not_before: dt.datetime, session: dt.date) -> bool:
+    """OI ze Summary přijatého po US openu, nebo s `dayId` = den seance i před ním (#2082).
+
+    Summary je denní agregát, stáří se dál nehlídá. Na PC 9. 11.–22. 12. neslo OI s `dayId`
+    seance v 9:15 tutéž hodnotu jako OI po openu v 9:31 u všech kontraktů (55 párů snímků).
+    """
+    if _session_oi(state, session):
+        return True
     if state is None or state.summary.updated_at is None:
         return False
     return state.summary.open_interest is not None and state.summary.updated_at >= not_before
@@ -362,11 +380,12 @@ class _Freshness(Protocol):
 
 @dataclass
 class _AfterOpen:
-    """Snímek 9:31 ET (F1a #1740): platí, co přišlo po US openu."""
+    """Snímek 9:31 ET (F1a #1740): kotace přišlé po US openu, OI dne seance (#2082)."""
 
     cache: TastyChainCache
     not_before: dt.datetime
-    oi_label: str = "OI po openu"
+    session: dt.date
+    oi_label: str = "OI dne seance"
 
     def mark(self, streamers: Iterable[str]) -> None:
         """Příjem po openu stačí, stav při odběru se nepamatuje."""
@@ -383,7 +402,7 @@ class _AfterOpen:
         return f"starší {MAX_AGE_S:.0f} s"
 
     def oi(self, streamer: str) -> bool:
-        return _fresh_oi(self.cache.state(streamer), self.not_before)
+        return _fresh_oi(self.cache.state(streamer), self.not_before, self.session)
 
     def states(self) -> ContractStates:
         return self.cache
@@ -442,12 +461,7 @@ class _PreOpen:
         return f"starší {MAX_AGE_S:.0f} s"
 
     def oi(self, streamer: str) -> bool:
-        state = self.cache.state(streamer)
-        return (
-            state is not None
-            and state.summary.open_interest is not None
-            and state.summary.day_id == (self.session - _DAY_ID_EPOCH).days
-        )
+        return _session_oi(self.cache.state(streamer), self.session)
 
     def state(self, streamer_symbol: str) -> TastyContractState | None:
         """Pohled na cache pro řádky: kotace a greeks bez aktualizace po odběru chybí."""
@@ -527,7 +541,7 @@ class PlanChainSnapshotter:
         rules: _Freshness = (
             _PreOpen(self.cache, session)
             if slot.pre_open
-            else _AfterOpen(self.cache, us_open_ts(session))
+            else _AfterOpen(self.cache, us_open_ts(session), session)
         )
         reasons: list[str] = []
         empty = PlanChainSnapshot(
