@@ -1547,14 +1547,15 @@ function assembleDay(inputs: ReplayInputs): ReplayDay {
   const cumDelta: (number | null)[] = Array.from({ length: minutes }, () => 0)
   const cumDeltaByMinute = new Map<number, FlowInput>()
   // CVD podkladu (#829) drží stejnou logiku děr, ale null zůstává null:
-  // linka se přeruší místo aby předstírala vyrovnaný tok
+  // linka se přeruší místo aby předstírala vyrovnaný tok. Řádek s futures_cvd
+  // NULL je mezera (výpadek streamu tasty, #2077) jako u CumΔ
   const futuresCvd: (number | null)[] = Array.from({ length: minutes }, () => null)
-  const cvdByMinute = new Map<number, number>()
+  const cvdByMinute = new Map<number, number | null>()
   for (const row of inputs.flow) {
     const minuteIdx = minuteIndex.get(row.tsIso)
     if (minuteIdx !== undefined) {
       cumDeltaByMinute.set(minuteIdx, row)
-      if (row.futures_cvd != null) cvdByMinute.set(minuteIdx, row.futures_cvd)
+      cvdByMinute.set(minuteIdx, row.futures_cvd ?? null)
     }
   }
   // Zdroj znaménka per minuta (ADR-0057 bod 8): minuta před prvním řádkem
