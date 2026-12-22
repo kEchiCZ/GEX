@@ -593,6 +593,16 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-18 — v den kvartální expirace šly tisky CumΔ ES z jiné třídy, než sbírá IBKR (#2062).**
+  Mapa streamer symbolů tasty měla klíč (expirace, strike, strana) bez trading class. 18. 12. mají
+  na totéž datum dvě třídy: kvartální `ES` (SOQ, obchod končí 9:30 ET) a týdenní `EW3` (16:00 ET).
+  Vyhrála ta, kterou API vrátilo později, a pořadí se mezi dny měnilo. Po 9:30 ET univerzum zmlklo
+  a hlídač #1604 bez stropu přepojil stream 55× do rollu, takže CumΔ chybělo i NQ. Odhalil to kořen
+  streamer symbolu v `data/trades/{sym}/{den}.parquet`: 17. 12. jen `EW3`, 18. 12. jen `ES`.
+  → Klíč mapy mezi dvěma zdroji musí nést každou dimenzi, která kontrakt rozlišuje (trading class,
+  podklad), a chybějící protějšek je mezera, ne nejbližší shoda. Zásah hlídače, který příčinu
+  nevyřeší, má strop.
+
 - **2026-12-20 — varianta s chybovým stavem bez cesty ven (#2039, ADR-0064 bod 5).** Vlastníkovi
   jsem nabídl „při vadě dat záznam stojí“ a neověřil, čím se zastavený záznam odblokuje. Opravný
   skript den bez měřených minut odmítne a k zastavení stačil restart enginu v první části dne
