@@ -27,6 +27,7 @@
 #     vše z veřejného rozhraní do kontejnerů (past řetězce DOCKER před UFW, #542);
 #   - sshd bez hesel; uživatel restic jen pro sftp z PC (#1805, #1851): port 2222 jen v tailnetu
 #     (port 22 adresy tailnetu obsluhuje Tailscale SSH), chroot /srv/restic, bez shellu a docker;
+#     ve skupině gexlens kvůli repu /srv/restic/repo (2770), které sdílí s ops serveru (F19a);
 #   - PowerShell 7 a uv (tarball s ověřeným sha256, stejné verze jako PC);
 #   - /srv/gexlens: git clone, data/ pro uid 10001 (#542), .env 600 a secrets/ 700 prázdné
 #     (hodnoty vkládá vlastník), data/local/instance.json s rolí prohlížení (epocha 0);
@@ -434,13 +435,40 @@ EOF
   docker_user_live
 }
 
+# `restic init` z PC (ADMIN-MANUAL kap. 14) založí soubory a adresáře repa jen pro uživatele
+# restic. Srovná je na skupinová: adresáře g+rwx se setgid, soubory g+r. Restic ≥ 0.14 pak podle
+# práv souboru config zakládá i nové soubory čitelné pro skupinu (dokumentace restic, „Group
+# accessible repositories“). Mění jen odchylky, jako entrypoint kontejnerů (#542).
+restic_repo_group() {
+  local repo=$RESTIC_CHROOT/repo n
+  if [[ ! -f $repo/config ]]; then
+    todo "repo restic serveru: restic init z PC, pak bootstrap znovu kvůli právům (ADMIN-MANUAL kap. 14, #1851)"
+    return 0
+  fi
+  n=$(find "$repo" \( ! -group "$APP_GROUP" -o -type d ! -perm -2070 -o -type f ! -perm -040 \) -printf . | wc -c)
+  ((n)) || return 0
+  chgrp -R "$APP_GROUP" "$repo"
+  find "$repo" -type d -exec chmod g+rwxs {} +
+  find "$repo" -type f -exec chmod g+r {} +
+  changed "repo restic $repo: skupina $APP_GROUP a skupinová práva ($n položek)"
+}
+
 stage_sshd() {
   if ! id "$RESTIC_USER" >/dev/null 2>&1; then
     useradd --system --home-dir "$RESTIC_HOME" --create-home --shell /usr/sbin/nologin "$RESTIC_USER"
     changed "uživatel $RESTIC_USER (jen sftp)"
   fi
   ensure_dir "$RESTIC_CHROOT" 755 root:root # chroot musí patřit rootovi a nesmí být zapisovatelný
-  ensure_dir "$RESTIC_CHROOT/repo" 700 "$RESTIC_USER:$RESTIC_USER"
+  # Repo serveru (F19a #1851, Rozhodnuto 22. 12. v #1094, 1 A): zapisuje do něj ops serveru
+  # (uid 10001 = skupina gexlens, compose.server.yml) i PC přes sftp jako restic. Sdílená
+  # skupina a setgid: nové soubory dostanou skupinu repa, ne primární skupinu zapisujícího.
+  # bez roury do grep -q: s pipefail by SIGPIPE pro tr dal falešné „není ve skupině“ (SC2337)
+  if ! grep -qx "$APP_GROUP" < <(id -nG "$RESTIC_USER" | tr ' ' '\n'); then
+    usermod -aG "$APP_GROUP" "$RESTIC_USER"
+    changed "$RESTIC_USER do skupiny $APP_GROUP"
+  fi
+  ensure_dir "$RESTIC_CHROOT/repo" 2770 "$RESTIC_USER:$APP_GROUP"
+  restic_repo_group
   ensure_dir "$RESTIC_HOME/.ssh" 700 "$RESTIC_USER:$RESTIC_USER"
   if [[ -n ${GEX_RESTIC_PUBKEY:-} ]]; then
     [[ $GEX_RESTIC_PUBKEY =~ ^ssh-(ed25519|rsa)\ [A-Za-z0-9+/=]+( .*)?$ ]] || die "GEX_RESTIC_PUBKEY není veřejný SSH klíč"

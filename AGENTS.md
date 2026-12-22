@@ -56,8 +56,10 @@ skriptů serveru `scripts/server/*.sh` a `scripts/restore.sh`, lokálně `uvx --
   Nasazení a zápisy platí jako na PC (níže: v pauze po dotazu, jinak jen na výslovnou výzvu).
   Detail ADMIN-MANUAL kap. 14 „Claude Code a server“; adresy jen v negitovaných souborech.
   Vzdálený cíl má jen `prod.py` (a `compare_server_pc_1803.py` přes něj), nasazení `deploy-server.ps1`
-  (#1807, v pauze po dotazu) a úloha `update-pc-to-peer.ps1` (#2006, jen čte `/api/instance` serveru
-  přes `peer_url`). Ostatní skripty v `scripts/`
+  (#1807, v pauze po dotazu), úloha `update-pc-to-peer.ps1` (#2006, jen čte `/api/instance` serveru
+  přes `peer_url`) a `python -m gexlens_api.ops peer-check` / `peer-restic` v kontejneru `ops`
+  (repo restic serveru přes sftp, #1851; `peer-check` jen čte, zápis jako `init` jen po dotazu).
+  Ostatní skripty v `scripts/`
   pracují se strojem, na kterém běží: úlohy hostitele a deploy (`-Server` = compose serveru při běhu
   na serveru) a `scripts/server/`; měření a přepočty nad PG `:55432` a `data/` jen na PC.
 - **Testy jen na PC:** unit testy, lint a build lokálně a v CI, testy a měření nad reálnými daty na PC,

@@ -1,0 +1,20 @@
+# Repo restic serveru přes sftp pro službu ops na PC (F19a #1851, ADR-0063 bod 4 a 13).
+#
+# Přidává se jen k `docker compose --profile ops run` na PC (`peer-check`, synchronizace
+# F19c #2068). Kontejner vidí z secrets/ jen adresář peer-sftp/: klíč PC pro uživatele
+# restic na serveru (id_ed25519) a known_hosts s klíčem hostitele portu 2222. Oba soubory
+# zakládá vlastník podle ADMIN-MANUAL kap. 14, nikdy kód; adresu serveru bere
+# gexlens_api.ops z peer_url nastavení stroje.
+#
+# Docker Desktop chybějící zdroj bind mountu založí jako prázdný adresář i s
+# `create_host_path: false` (dodatek ADR-0063 bod 13); gexlens_api.ops pak skončí
+# chybou „chybí …“ dřív, než zavolá ssh.
+services:
+  ops:
+    volumes:
+      - type: bind
+        source: ./secrets/peer-sftp
+        target: /run/peer-sftp
+        read_only: true
+        bind:
+          create_host_path: false
