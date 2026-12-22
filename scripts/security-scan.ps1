@@ -46,7 +46,17 @@ $requirements = Join-Path $OutDir 'requirements.txt'
 # --all-packages: bez něj se vyexportují jen dev závislosti rootu, ne workspace
 uv export --format requirements-txt --all-packages --no-emit-workspace -o $requirements --quiet
 $pipReport = Join-Path $OutDir 'pip-audit.json'
-uvx pip-audit -r $requirements --no-deps -f json -o $pipReport 2>&1 | Select-Object -Last 2
+# Dočasná výjimka do 31. 1. 2027 (#2076), shodná s jobem `security` v .github/workflows/ci.yml
+$pipIgnore = @()
+if ((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') -lt '2027-02-01') {
+    $pipIgnore = @('--ignore-vuln', 'GHSA-rr9w-vmjp-9cg9')
+} else {
+    Write-Host '  ! výjimka pip-audit GHSA-rr9w-vmjp-9cg9 vypršela 31. 1. 2027 (#2076)'
+}
+if (-not (Select-String -Path $requirements -Pattern '^pillow==13\.0\.0 ' -Quiet)) {
+    Write-Host '  ! výjimka pip-audit GHSA-rr9w-vmjp-9cg9 už není potřeba — smazat (#2076)'
+}
+uvx pip-audit -r $requirements --no-deps -f json -o $pipReport @pipIgnore 2>&1 | Select-Object -Last 2
 if (Test-Path $pipReport) {
     $audit = Get-Content $pipReport -Raw | ConvertFrom-Json
     $vulnerable = @($audit.dependencies | Where-Object { $_.vulns.Count -gt 0 })
