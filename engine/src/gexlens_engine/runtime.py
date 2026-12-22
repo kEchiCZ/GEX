@@ -1249,7 +1249,8 @@ class EngineRuntime:
         flow_row = tracker.close_minute(ts_min)
         if self.futures_cvd is not None and self.futures_cvd.is_tracking(self.symbol):
             # CVD podkladu do téže minuty (#829); bez registrovaného front
-            # future zůstávají sloupce NULL a panel kreslí jen opční řadu
+            # future zůstávají sloupce NULL a panel kreslí jen opční řadu.
+            # Minuta s výpadkem streamu tasty je NULL i s trackerem (#2077)
             cvd_row = self.futures_cvd.close_minute(self.symbol, ts_min)
             flow_row = replace(
                 flow_row,

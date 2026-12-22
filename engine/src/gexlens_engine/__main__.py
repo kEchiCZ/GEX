@@ -2682,6 +2682,9 @@ async def main() -> None:
             heal_targets=lambda candidates: tasty_cache.silent_symbols(candidates),
             rate_entries_s=settings.tasty_subscribe_rate_entries_s,
         )
+        # Minuta CVD podkladu je změřená jen na spojení bez výpadku od minulé
+        # uzávěrky (#2077), jinak mezera
+        futures_cvd.stream_subscribed_at = lambda: tasty_stream.subscribed_at
 
         def _tasty_bar(symbol: str, minute: dt.datetime) -> FuturesMinuteBar | None:
             # Úplnost minuty stojí i na spojení bez reconnectu od jejího začátku

@@ -685,6 +685,17 @@ test('appendMinute nese CVD podkladu z WS, ne hodnotu z posledního fetche (#157
   expect(normalize(incremental)).toEqual(normalize(full))
 })
 
+test('řádek flow s futures_cvd NULL je mezera linky CVD, ne držená hodnota (#2077)', () => {
+  const flowWithGap = [
+    { ts_min: M0, flow_delta: 50, cum_delta: 50, futures_cvd: 1200 },
+    { ts_min: M1, flow_delta: -20, cum_delta: 30, futures_cvd: null },
+  ]
+  const day = buildReplayDay(bundleFor(CELLS, BARS, LEVELS, flowWithGap))
+
+  // Minuta výpadku streamu tasty se nekreslí; další měřený řádek navazuje sám
+  expect(day.panels.futuresCvd).toEqual([1200, null])
+})
+
 test('striky bez OI se dekódují do profilu jako chybějící, ne jako nula (#465)', () => {
   const bundle = {
     ...bundleFor(CELLS, BARS, LEVELS, FLOW),

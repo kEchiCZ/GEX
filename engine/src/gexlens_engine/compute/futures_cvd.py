@@ -16,10 +16,18 @@ tutéž osu obchodního dne a daly se číst proti sobě. Tisk se do kumulativu
 přičte až uzávěrkou minuty (#1603, vzor stínu `tasty/cumdelta_dx`): roll
 seance tak tisky po openu nezahodí a po restartu se kumulativ naváže z flow
 partice (`restore_cum`).
+
+Minuta je změřená, jen když spojení DXLink od minulé uzávěrky nespadlo (#2077):
+uzávěrka porovná `DxLinkStream.subscribed_at` s hodnotou z minulé uzávěrky.
+Jinak (reconnect, spojení bez subskripce, první uzávěrka po registraci nebo
+rollu kontraktu) má minuta přírůstek i kumulativ NULL, její tisky se zahodí
+a další měřená minuta pokračuje od poslední měřené úrovně — konvence mezery
+CumΔ (ADR-0057 bod 3). Minuta bez obchodů při spojení bez výpadku je 0.
 """
 
 import datetime as dt
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from gexlens_engine.compute.marketclock import CLOSE_HOUR, OPEN_HOUR
@@ -40,10 +48,10 @@ class CvdRow:
     """Minutový bod řady CVD podkladu."""
 
     ts_min: dt.datetime
-    #: Čistý objem minuty (buy − sell, v kontraktech)
-    cvd_delta: float
-    #: Kumulativ od open seance
-    cvd: float
+    #: Čistý objem minuty (buy − sell, v kontraktech); None = mezera (#2077)
+    cvd_delta: float | None
+    #: Kumulativ od open seance; None = mezera, další měřená minuta navazuje
+    cvd: float | None
     #: Podíl printů s vyplněným agresorem (0–1); nízká hodnota = řada je slepá
     aggressor_share: float | None
 
@@ -66,6 +74,13 @@ class FuturesCvdTracker:
         #: rozdělanou minutu s tisky staré seance)
         self._last_close: dict[str, dt.datetime] = {}
         self._session_date: dt.date | None = None
+        #: Dokončení plné subskripce DXLink po posledním (re)connectu
+        #: (`DxLinkStream.subscribed_at`); napojí ho tasty větev, bez ní se nic
+        #: neregistruje a minuta by měřená nebyla
+        self.stream_subscribed_at: Callable[[], dt.datetime | None] = _no_stream
+        #: `stream_subscribed_at` při minulé uzávěrce instrumentu (#2077); chybí =
+        #: úsek minuty nezačal na spojení (start, roll kontraktu, výpadek)
+        self._subscribed_at_close: dict[str, dt.datetime] = {}
 
     def register(self, symbol: str, streamer: str) -> None:
         """Naváže streamer front futures na instrument; opakované volání je no-op.
@@ -75,6 +90,9 @@ class FuturesCvdTracker:
         """
         if self._streamers.get(streamer) == symbol:
             return
+        # Úsek rozdělané minuty začal před registrací (start) nebo nese tisky
+        # starého kontraktu a nový se přihlašuje až teď (roll) → mezera (#2077)
+        self._subscribed_at_close.pop(symbol, None)
         for existing, owner in list(self._streamers.items()):
             if owner == symbol and existing != streamer:
                 del self._streamers[existing]
@@ -99,17 +117,29 @@ class FuturesCvdTracker:
         self._minute[symbol] = self._minute.get(symbol, 0.0) + sign * size
 
     def close_minute(self, symbol: str, ts_min: dt.datetime) -> CvdRow:
-        """Uzavře minutu: přičte ji do kumulativu, vrátí bod řady a vynuluje minutu."""
+        """Uzavře minutu: vrátí bod řady a vynuluje minutu.
+
+        Měřenou minutu (spojení od minulé uzávěrky bez výpadku) přičte do
+        kumulativu; minuta s výpadkem je mezera (#2077) a její tisky se zahodí.
+        """
         trades = self._trades.get(symbol, 0)
         share = (self._with_aggressor.get(symbol, 0) / trades) if trades else None
-        minute = self._minute.get(symbol, 0.0)
-        self._cum[symbol] = self._cum.get(symbol, 0.0) + minute
-        row = CvdRow(
-            ts_min=ts_min,
-            cvd_delta=minute,
-            cvd=self._cum[symbol],
-            aggressor_share=share,
+        subscribed_at = self.stream_subscribed_at()
+        measured = (
+            subscribed_at is not None and self._subscribed_at_close.get(symbol) == subscribed_at
         )
+        if subscribed_at is None:
+            self._subscribed_at_close.pop(symbol, None)
+        else:
+            self._subscribed_at_close[symbol] = subscribed_at
+        if measured:
+            minute = self._minute.get(symbol, 0.0)
+            self._cum[symbol] = self._cum.get(symbol, 0.0) + minute
+            row = CvdRow(
+                ts_min=ts_min, cvd_delta=minute, cvd=self._cum[symbol], aggressor_share=share
+            )
+        else:
+            row = CvdRow(ts_min=ts_min, cvd_delta=None, cvd=None, aggressor_share=share)
         self._clear_minute(symbol)
         self._last_close[symbol] = ts_min
         return row
@@ -185,6 +215,11 @@ class FuturesCvdTracker:
                 "cum": round(self._cum.get(symbol, 0.0) + self._minute.get(symbol, 0.0), 1),
             }
         return {"futures_cvd": per_symbol}
+
+
+def _no_stream() -> dt.datetime | None:
+    """Výchozí stav bez tasty větve: spojení DXLink není."""
+    return None
 
 
 def _number(value: object) -> float | None:

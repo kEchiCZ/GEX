@@ -599,6 +599,11 @@ Linka má **vlastní měřítko** — čte se tvar a strana od nuly, ne výška 
 legenda „· CVD podkladu“, pod crosshairem „· CVD …“. Popisek **„· osa od X“**:
 kumulativ se resetuje na open Globex seance (17:00 CT), první minuta osy ale už
 nese nasčítaný tok — výchylku čti proti této hodnotě, ne proti nule.
+Minuta, kdy spojení s tastytrade nebylo celou dobu bez výpadku (reconnect, odpojení),
+je **mezera**: linka se přeruší, pod crosshairem CVD chybí a další minuta pokračuje
+od poslední měřené úrovně (#2077). Částečná minuta se nezapočítá, protože by tok
+podhodnotila. Mezerou je i první minuta po startu enginu a minuta rollu kontraktu.
+Minuta bez obchodů při spojení bez výpadku je 0.
 Popisek „od HH:MM“ (engine startoval uprostřed seance) popisuje kap. 15 (catch-up).
 V **Daily** je bod dne **tok celé seance** = úroveň z konce obchodování (součet minut; pauza Globexu ani restart enginu ho neposunou, #1633), den bez CVD je mezera. Na starších dnech, kdy restart enginu uprostřed seance intradenní linku shodil k nule (do #1603), proto Daily ukazuje víc než poslední bod intradenního grafu. Linka se živě posouvá **každou minutu**. Zůstává i v timeframu **5m a víc**
 (koš ukazuje poslední hodnotu; popisek panelu „od HH:MM“ zůstává také) a v playbacku

@@ -729,11 +729,15 @@ async def test_nasazeni_v6_v_pauze_nenavaze_midpoint_uroven(tmp_path: Path) -> N
 
 
 FRONT = "/ESU6:XCME"
+#: Dokončení subskripce DXLink, po kterém spojení nespadlo (#2077)
+SUBSCRIBED = dt.datetime(2026, 7, 15, 12, 0, tzinfo=dt.UTC)
 
 
 def _cvd_runtime(tmp_path: Path, tracker: FuturesCvdTracker) -> tuple[EngineRuntime, Settings]:
-    """Runtime se sdíleným trackerem CVD podkladu (#1603), front future registrovaný."""
+    """Runtime se sdíleným trackerem CVD podkladu (#1603), front future registrovaný
+    na spojení DXLink bez výpadku (#2077)."""
     engine_runtime, _publisher, settings = build_runtime(tmp_path, MockQuoteStreamer())
+    tracker.stream_subscribed_at = lambda: SUBSCRIBED
     tracker.register("ES", FRONT)
     engine_runtime.futures_cvd = tracker
     return engine_runtime, settings
@@ -767,15 +771,21 @@ def _flow_at(settings: Settings, ts: dt.datetime) -> pd.Series:
 
 
 async def test_restart_v_pauze_navaze_cvd_podkladu_z_partice(tmp_path: Path) -> None:
-    """#1603/#1633: restart v pauze drží úroveň z konce obchodování (+ tok od startu), ne 0."""
+    """#1603/#1633: restart v pauze drží úroveň z konce obchodování (+ tok od startu), ne 0.
+    První minuta po restartu je mezera (#2077): její úsek začal před spojením."""
     tracker = FuturesCvdTracker()
     engine_runtime, settings = _cvd_runtime(tmp_path, tracker)
     _write_cvd_history(settings)
-    _cvd_buy(tracker, 10.0)
-
+    _cvd_buy(tracker, 99.0)  # tisk první minuty po restartu — zahodí se s mezerou
     await engine_runtime.run_cycle(PAUSE, SPOT, [])
+    _cvd_buy(tracker, 10.0)
+    later = PAUSE + dt.timedelta(minutes=1)
 
-    row = _flow_at(settings, PAUSE)
+    await engine_runtime.run_cycle(later, SPOT, [])
+
+    gap = _flow_at(settings, PAUSE)
+    assert gap[["futures_cvd_delta", "futures_cvd"]].isna().all()
+    row = _flow_at(settings, later)
     assert (row["futures_cvd_delta"], row["futures_cvd"]) == (10.0, 4370.0)
     assert engine_runtime.cum_delta is not None
     assert engine_runtime.cum_delta.cum_delta == 0.0  # CumΔ beze změny (nulový základ)
@@ -792,11 +802,13 @@ async def test_necitelna_partice_cvd_neshodi_cyklus(
         raise OSError("poškozená partice")
 
     monkeypatch.setattr("gexlens_engine.runtime.read_last_futures_cvd", broken)
+    await engine_runtime.run_cycle(PAUSE, SPOT, [])  # první minuta po startu = mezera
     _cvd_buy(tracker, 10.0)
+    later = PAUSE + dt.timedelta(minutes=1)
 
-    await engine_runtime.run_cycle(PAUSE, SPOT, [])
+    await engine_runtime.run_cycle(later, SPOT, [])
 
-    row = _flow_at(settings, PAUSE)
+    row = _flow_at(settings, later)
     assert (row["futures_cvd_delta"], row["futures_cvd"]) == (10.0, 10.0)
     assert "navázání z flow partice selhalo" in caplog.text
 
@@ -1793,6 +1805,7 @@ def _runtime_for(tmp_path: Path, expiry: str) -> tuple[EngineRuntime, Settings, 
         cum_delta=CumDeltaTracker(multiplier=50.0, source=SOURCE_MIDPOINT),
     )
     tracker = FuturesCvdTracker()
+    tracker.stream_subscribed_at = lambda: SUBSCRIBED
     tracker.register("ES", FRONT)
     engine_runtime.futures_cvd = tracker
     return engine_runtime, settings, tracker
@@ -1834,6 +1847,8 @@ async def test_stav_jine_seance_se_nenavaze(
         writer.write_netflow(
             "ES", expiry, ts.date(), [NetFlowRow(ts, 7600.0, "C", 120.0, source=SOURCE_MIDPOINT)]
         )
+    # Minuta před startem uzavřená na spojení (#2077): první minuta seance je měřená
+    tracker.close_minute("ES", start - dt.timedelta(minutes=1))
     _cvd_buy(tracker, 3.0)
 
     await engine_runtime.run_cycle(start, SPOT, [])
