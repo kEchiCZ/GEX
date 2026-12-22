@@ -145,6 +145,15 @@ def trading_day_of(ts: dt.datetime) -> dt.date:
     return next_trading_session(local)
 
 
+def day_segment(day: dt.date) -> tuple[dt.datetime, dt.datetime]:
+    """Úsek minut obchodního dne `day` (UTC): od konce předchozího obchodního dne do jeho konce.
+
+    Vedle baru dne obsahuje i minuty mimo bary před ním (denní pauza, sváteční seance před
+    víkendem). Minuta patří dni `trading_day_of`, právě když leží v jeho úseku.
+    """
+    return bar_end(previous_trading_session(day)), bar_end(day)
+
+
 def trading_days(first: dt.date, last: dt.date) -> list[dt.date]:
     """Obchodní dny podle kalendáře od `first` do `last` včetně."""
     days = []
@@ -273,7 +282,7 @@ def _bar_from(
     if not before_settle:
         return None
     closing = before_settle[-1]
-    segment_start = bar_end(previous_trading_session(day))
+    segment_start = day_segment(day)[0]
     dropped = sum(1 for ts in excluded if segment_start <= ts < end)
     holiday_gap = False
     for holiday in _holidays_before(day):
@@ -420,7 +429,7 @@ class State:
     exit_reason: Literal["rule", "time"] | None = None
     #: Začátek dalšího baru: od něj se plní čekající vstup nebo výstup
     fill_from: dt.datetime | None = None
-    #: Poslední vyhodnocená minuta; minuty do ní včetně se znovu nevyhodnocují
+    #: Poslední vyhodnocená minuta; minuty do ní včetně se z tohoto stavu znovu nevyhodnocují
     evaluated_to: dt.datetime | None = None
     #: Poslední uzavřený obchodní den: jeho minuty jsou vyhodnocené a rozhodnutí hotové.
     #: Dny se uzavírají po řadě (`evaluate_day`), takže opakovaný běh nic nezdvojí.
@@ -507,14 +516,21 @@ def advance(
     minuty mimo bary (hodina po settle, pauza, sváteční seance). Vrací nový stav a uzavřené
     obchody s neprovedenými signály; otevřený obchod zůstává ve stavu.
 
-    Minuty od `bar_end(day)` dál počkají, až den uzavře `evaluate_day`: rozhodnutí o dni se
-    dělá ve stavu na jeho konci, naživo stejně jako při zpětném dopočtu.
+    Čte jen minuty úseku dne (`day_segment`):
+
+    - minuty od `bar_end(day)` dál počkají, až den uzavře `evaluate_day`. Rozhodnutí o dni se
+      tak dělá ve stavu na jeho konci, naživo stejně jako při zpětném dopočtu;
+    - minuty uzavřených dnů se nečtou nikdy, ani když se uložily až po jejich uzavření.
+
+    Minuta úseku, která se uloží až po vyhodnocení pozdější minuty (doplnění po výpadku), se
+    z průběžného stavu už nevyhodnotí, přestože do baru dne vstoupí. Započte se, když se den
+    vyhodnotí znovu ze stavu po uzavření předchozího dne: ten má `evaluated_to` před úsekem.
 
     `cost_at(ts)` je náklad obchodu v USD z parametrů platných v čase vstupu `ts`.
     """
     _require_open_day(state, day)
-    end = bar_end(day)
-    current = (minute for minute in stored if minute.ts < end)
+    start, end = day_segment(day)
+    current = (minute for minute in stored if start <= minute.ts < end)
     minutes = adjusted_minutes(current, boundaries, excluded)
     return _advance(state, minutes, boundaries, cost_at)
 
@@ -573,16 +589,20 @@ def evaluate_day(
 ) -> DayResult:
     """Uzavře skončený obchodní den, naživo i při zpětném dopočtu: minuty → bar → rozhodnutí.
 
-    `stored` jsou uložené minuty aspoň od poslední vyhodnocené minuty a od začátku baru;
-    `history` jsou bary předchozích dnů (aspoň 20 pro signál a všechny od vstupu otevřeného
-    obchodu). Minuty od `bar_end(day)` dál se nečtou: rozhodnutí o dni nikdy nevidí minutu,
-    na které se plní. Dny se uzavírají po řadě; už uzavřený nebo přeskočený den je chyba.
+    `stored` jsou uložené minuty úseku dne (`day_segment`); `history` jsou bary předchozích dnů
+    (aspoň 20 pro signál a všechny od vstupu otevřeného obchodu). Minuty mimo úsek se nečtou:
+    rozhodnutí o dni nikdy nevidí minutu, na které se plní, a minuta uzavřeného dne záznam
+    nezmění. Dny se uzavírají po řadě; už uzavřený nebo přeskočený den je chyba.
+
+    Se stavem po uzavření předchozího dne vyhodnotí celý úsek, stejně jako zpětný dopočet.
+    S průběžným stavem z `advance` jen minuty po poslední vyhodnocené; bar dne se vždy skládá
+    ze všech minut baru (viz `advance`).
     """
     _require_open_day(state, day)
     if history and history[-1].day >= day:
         raise ValueError(f"Historie barů sahá do {history[-1].day}, den {day} musí být novější")
-    end = bar_end(day)
-    current = (minute for minute in stored if minute.ts < end)
+    start, end = day_segment(day)
+    current = (minute for minute in stored if start <= minute.ts < end)
     minutes = adjusted_minutes(current, boundaries, excluded)
     state, outcomes = _advance(state, minutes, boundaries, cost_at)
     bar = _bar_from(day, minutes, excluded)

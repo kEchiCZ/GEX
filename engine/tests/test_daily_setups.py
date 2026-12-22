@@ -298,6 +298,7 @@ def _wednesday() -> list[M]:
         M(et(2026, 11, 17, 18), 100.0, 101.0, 99.5, 100.5),
         M(et(2026, 11, 18, 10), 100.5, 104.0, 100.0, 103.0),
         M(et(2026, 11, 18, 15, 59), 103.0, 103.5, 102.0, 102.5),  # poslední minuta před settle
+        M(et(2026, 11, 18, 16), 102.5, 102.75, 102.25, 102.6),  # minuta settle už závěr nedává
         M(et(2026, 11, 18, 16, 30), 102.5, 106.0, 102.0, 105.0),  # hodina po settle: maximum
         M(et(2026, 11, 18, 16, 59), 105.0, 105.5, 97.0, 98.0),  # a minimum
         M(et(2026, 11, 18, 17, 30), 98.0, 800.0, 2.0, 98.0),  # pauza středy
@@ -314,7 +315,7 @@ def test_bar_cte_hodinu_po_settle_ale_ne_pauzu() -> None:
         low=97.0,
         close=102.5,
         gap_sum=0.0,
-        minutes=5,
+        minutes=6,
         excluded=0,
         first_ts=et(2026, 11, 17, 18),
         close_ts=et(2026, 11, 18, 15, 59),
@@ -344,7 +345,7 @@ def test_vyrazena_minuta_se_bere_jako_neulozena() -> None:
     bar = ds.build_daily_bar(WED, minutes, excluded={spike, pause})
     assert bar is not None
     # maximum z vyřazené minuty zmizelo; vyřazená minuta v pauze se počítá k tomuto dni
-    assert (bar.high, bar.minutes, bar.excluded, bar.incomplete) == (105.5, 4, 2, True)
+    assert (bar.high, bar.minutes, bar.excluded, bar.incomplete) == (105.5, 5, 2, True)
     # vyřazená minuta jiného dne se nepočítá
     other = ds.build_daily_bar(WED, minutes, excluded={et(2026, 11, 18, 17, 30)})
     assert other is not None and (other.excluded, other.incomplete) == (0, False)
@@ -399,6 +400,12 @@ def test_bar_s_hranici_rollu_uvnitr_se_sklada_z_upravenych_minut() -> None:
     thursday = ds.build_daily_bar(THU, stored, [boundary])
     assert thursday is not None
     assert (thursday.open, thursday.close, thursday.gap_sum) == (4998.0, 5002.0, 60.0)
+    # hranice před settle: bar nese G minuty závěru, ne první minuty (ta má G = 0)
+    early = ds.RollBoundary(et(2026, 11, 18, 10), 60.0)
+    switched = ds.build_daily_bar(WED, stored, [early])
+    assert switched is not None
+    assert (switched.open, switched.high, switched.low) == (5000.0, 5006.0, 4930.0)
+    assert (switched.close, switched.gap_sum) == (4935.0, 60.0)
 
 
 # ── pravidlo ─────────────────────────────────────────────────────────────────
@@ -461,9 +468,10 @@ def test_vstup_na_stopu_nebo_pod_nim_je_neprovedeny_signal(open_price: float) ->
     assert done == [ds.UnfilledSignal(state_signal(FRI), minute.ts, open_price)]
     assert state.signal is None and state.trade is None
     # neprovedený signál není obchod: do počtu, součtů ani do denní řady nevstupuje
-    values = ds.daily_values([MON, TUE], [], [], POINT)
-    assert values == [0.0, 0.0]
-    card = ds.card_metrics([], 1, values, POINT)
+    trades = [item for item in done if isinstance(item, ds.Trade)]
+    values = ds.daily_values([MON, TUE], [], trades, POINT)
+    assert trades == [] and values == [0.0, 0.0]
+    card = ds.card_metrics(trades, len(done) - len(trades), values, POINT)
     assert (card.trades, card.unfilled, card.sum_usd, card.sum_r) == (0, 1, 0.0, 0.0)
     assert (card.win_rate, card.mean_r, card.sharpe) == (None, None, None)
 
@@ -625,7 +633,8 @@ def test_den_bez_baru_se_do_drzeni_nepocita() -> None:
     # vstup v den bez baru: prvním dnem s barem je až pátek, druhým pondělí
     first = ds.decide(state, [*bars, daily(FRI, 4950.0, 4960.0, 4900.0, 4920.0)])
     assert first.exit_reason is None
-    assert ds.decide(first, [*bars, daily(FRI, 4950.0, 4960.0, 4900.0, 4920.0), monday]).exit_reason
+    late = ds.decide(first, [*bars, daily(FRI, 4950.0, 4960.0, 4900.0, 4920.0), monday])
+    assert late.exit_reason == "time"
 
 
 def test_opakovane_minuty_se_znovu_nevyhodnoti() -> None:
@@ -721,6 +730,53 @@ def test_nazivo_po_castech_vyjde_stejne_jako_zpetny_dopocet() -> None:
     closed_friday = ds.evaluate_day(live, [*bars, thursday.bar], FRI, stored, cost_at=cost_at)
     assert (closed_friday.state, closed_friday.bar) == (friday.state, friday.bar)
     assert closed_friday.outcomes == []
+
+
+def test_minuta_doplnena_pozdeji_se_zapocte_jen_ze_stavu_po_uzavreni_predchoziho_dne() -> None:
+    stored = _three_days()
+    start = ds.evaluate_day(ds.State(), history(WED), WED, stored, cost_at=cost_at)
+    assert start.bar is not None
+    bars = [*history(WED), start.bar]
+    # čtvrteční minuta s minimem pod stopem se uloží až po výpadku, ostatní minuty jsou včas
+    late = M(et(2026, 11, 19, 9), 4960.0, 4962.0, 4700.0, 4958.0)
+    on_time = [minute for minute in stored if minute.ts < et(2026, 11, 19, 17)]
+    complete = sorted([*on_time, late], key=lambda minute: minute.ts)
+    # zpětný dopočet nad úplnými minutami: stop na doplněné minutě
+    backfill = ds.evaluate_day(start.state, bars, THU, complete, cost_at=cost_at)
+    (stopped,) = backfill.outcomes
+    assert isinstance(stopped, ds.Trade)
+    assert (stopped.reason, stopped.exit, stopped.exit_ts) == ("stop", STOP, late.ts)
+    # průběžný stav minutu vyhodnocenou „za sebou“ přeskočí, i když do baru dne vstoupí
+    live, done = ds.advance(start.state, THU, on_time, cost_at=cost_at)
+    assert done == [] and live.trade is not None
+    live, done = ds.advance(live, THU, complete, cost_at=cost_at)
+    assert done == [] and live.trade is not None
+    closed = ds.evaluate_day(live, bars, THU, complete, cost_at=cost_at)
+    assert closed.outcomes == [] and closed.state.trade is not None
+    assert closed.bar is not None and closed.bar.low == 4700.0 < STOP
+    # ze stavu po uzavření předchozího dne vyjde náhled i uzavření dne jako zpětný dopočet
+    preview, done = ds.advance(start.state, THU, complete, cost_at=cost_at)
+    assert done == [stopped] and preview.trade is None
+    assert ds.evaluate_day(start.state, bars, THU, complete, cost_at=cost_at) == backfill
+
+
+def test_minuta_uzavreneho_dne_ulozena_po_uzavreni_zaznam_nezmeni() -> None:
+    stored = _three_days()
+    start = ds.evaluate_day(ds.State(), history(WED), WED, stored, cost_at=cost_at)
+    assert start.bar is not None
+    bars = [*history(WED), start.bar]
+    thursday = ds.evaluate_day(start.state, bars, THU, stored, cost_at=cost_at)
+    assert thursday.bar is not None and thursday.state.trade is not None
+    # po uzavření čtvrtka se doplní jeho minuta z hodiny po settle s minimem pod stopem
+    late = M(et(2026, 11, 19, 16, 30), 4900.0, 4901.0, 4000.0, 4900.0)
+    complete = sorted([*stored, late], key=lambda minute: minute.ts)
+    assert ds.trading_day_of(late.ts) == THU
+    friday = ds.evaluate_day(thursday.state, [*bars, thursday.bar], FRI, complete, cost_at=cost_at)
+    # pátek ji nečte: stop přijde až na minutě z pauzy, která do úseku pátku patří
+    (stopped,) = friday.outcomes
+    assert isinstance(stopped, ds.Trade)
+    assert (stopped.exit_ts, stopped.exit_day) == (et(2026, 11, 19, 17, 5), FRI)
+    assert ds.day_segment(FRI) == (et(2026, 11, 19, 17), et(2026, 11, 20, 17))
 
 
 # ── roll uvnitř obchodu ──────────────────────────────────────────────────────
@@ -857,6 +913,12 @@ def test_metriky_karty() -> None:
     assert card.win_rate == 0.0 and card.sum_usd == pytest.approx(-153.72)
     assert card.max_drawdown == pytest.approx(-153.72)
     assert card.sum_r == pytest.approx(-153.72 / ((5020.0 - 4900.0) * POINT))
+    # řada, která začíná ztrátou: vrchol je nula, ne první hodnota
+    assert ds.card_metrics([], 0, [-50.0, -20.0, -80.0], POINT).max_drawdown == -80.0
+    # ziskový je jen obchod s USD > 0; přesná nula ziskový není
+    even = replace(closed, cost=0.0, exit=closed.entry)
+    assert ds.trade_usd(even, POINT) == 0.0
+    assert ds.card_metrics([even], 0, values, POINT).win_rate == 0.0
 
 
 def test_meritko_drzeni() -> None:
