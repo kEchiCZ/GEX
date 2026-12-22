@@ -1988,12 +1988,16 @@ kontrakt) prodělá na stopu víc, než kolik vydělá několik výher s těsný
 stopem — proto rozhoduje řádek **Účet**, kde sizing (#1185) velikost pozice
 podle stopu srovná.
 
-**Rozdělení obchodovatelné / stínové / bez risk pravidel.** Tabulka pod
+**Rozdělení obchodovatelné / stínové / před risk pravidly.** Tabulka pod
 dlaždicemi rozdělí tentýž souhrn (pořád 1 kontrakt na setup) podle verdiktu
-risk pravidel:
+risk pravidel. Význam skupin říká i krátký text pod tabulkou, protože na telefonu
+se tooltip neukáže (#2041):
 - **Obchodovatelné** — setupy, které by se reálně zobchodovaly (stop v rozpočtu, brzdy neaktivní, šablona s prokázaným edge);
 - **Stínové** — setup vznikl a měří se, ale neobchoduje se; tooltip řádku nese počty podle důvodu (brána šablony, strop stopů šablony, stop nad rozpočtem, brzdy);
-- **Bez risk pravidel** — setupy z doby před 15. 9. 2026, verdikt u nich neexistuje.
+- **Před risk pravidly (do 15. 9. 2026)** — setupy z doby před risk pravidly, verdikt u nich neexistuje. Prázdný řádek se nekreslí (v mechanice v6 žádný takový setup není).
+
+Tentýž obchod dvou šablon (stejný vstup, stop i cíl) se v součtech počítá za každou
+šablonu (#2042, rozhodnutí A 21. 12.), takže den s takovou dvojicí nese obchod dvakrát.
 
 **Účet 50k — co by reálně vydělal účet** (řádek se zeleným pruhem): jen
 **obchodovatelné** uzavřené setupy s kontrakty ze serverového sizingu —
@@ -2007,14 +2011,19 @@ bumpu na mechaniku v6 souhrn výchozí počítá jen setupy s reálným poplatke
 výsledek v reálných mikro dolarech ukazuje Knihovna (čistě v $) a USD simulace.
 
 **Denní statistika seance** (obrazovka Setupy): nad seznamem je souhrn dnešního
-dne — kolik obchodů proběhlo, kolik úspěšných a kolik ztrátových, úspěšnost
-v %, největší ziskový a největší ztrátový obchod, od v1.12 **Σ dnes hrubě** —
+dne — **Uzavřeno v seanci** (počet uzavřených, k tomu „+ N aktivní“), kolik
+úspěšných a kolik ztrátových, úspěšnost v %, největší ziskový a největší ztrátový
+obchod, **Σ R dnes** (hlavní metrika, ADR-0030; #2041), od v1.12 **Σ dnes hrubě** —
 denní bilance v dolarech (na 1 kontrakt, stejná konvence jako hrubý výsledek
 v souhrnu: zisk zeleně, ztráta červeně), od v1.23 **poplatky dnes** a
 **Účet dnes čistě** (jen obchodovatelné setupy dne), **kolik procent účtu se
 vydělalo nebo prodělalo** (hrubě, 1 kontrakt) a **kolik procent bylo
 maximálně v riziku**. Řez je podle **Globex seance**, ne kalendářního dne,
-takže nedělní večer patří pondělí. První dlaždice **Seance** ukazuje, ke
+takže nedělní večer patří pondělí. Uzavřený setup patří seanci **uzavření**:
+setup vzniklý večer v předchozí seanci a uzavřený v noci je v dnešních číslech,
+i když v tabulce řazené podle vzniku leží u včerejška (text pod dlaždicemi to říká).
+Aktivní setup patří seanci vzniku. Dolary váží každý setup šířkou jeho stopu
+(R × stop × hodnota bodu), proto se pořadí dne v dolarech a v Σ R může lišit. První dlaždice **Seance** ukazuje, ke
 kterému obchodnímu dni čísla patří; po 17:00 CT se blok sám přenačte na novou
 seanci (do minuty), i když zrovna nevznikl žádný setup.
 

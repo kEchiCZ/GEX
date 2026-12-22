@@ -210,6 +210,8 @@ export interface SummaryDay {
   win_rate: number | null
   best_usd: number | null
   worst_usd: number | null
+  /** Σ R uzavřených v seanci (#2041); starší API pole neposílá */
+  sum_r?: number
   gross_usd: number
   fees_usd: number
   net_usd: number

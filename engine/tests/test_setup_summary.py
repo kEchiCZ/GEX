@@ -163,6 +163,7 @@ def test_day_stats_bilance_dne_a_riziko_z_aktivnich() -> None:
     assert (stats.wins, stats.losses) == (2, 1)
     assert stats.win_rate == pytest.approx(2 / 3)
     assert (stats.best_usd, stats.worst_usd) == (750.0, -250.0)
+    assert stats.sum_r == 4.0  # 2 − 1 + 3; aktivní bez výsledku
     assert stats.gross_usd == 1000.0
     assert stats.fees_usd == 30.0
     assert stats.net_usd == 970.0
@@ -195,6 +196,18 @@ def test_day_stats_seance_ne_kalendarni_den() -> None:
 
     assert trades(dt.date(2026, 8, 17), [night, crossing]) == 0
     assert trades(dt.date(2026, 8, 18), [night, crossing]) == 2
+    # #2041: vznik v předchozí seanci, uzavření v této → ΣR i dolary patří této
+    closing = day_stats(
+        [crossing],
+        dt.date(2026, 8, 18),
+        point_values=POINT_VALUES,
+        fee_per_contract_usd=FEE,
+        fee_per_micro_contract_usd=FEE_MICRO,
+        account_usd=ACCOUNT,
+    )
+    assert crossing.outcome_r is not None
+    assert (closing.closed, closing.sum_r) == (1, crossing.outcome_r)
+    assert closing.gross_usd != 0.0
     assert trades(dt.date(2026, 8, 17), [running]) == 1
     empty = day_stats(
         [],

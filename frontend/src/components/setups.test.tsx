@@ -90,6 +90,7 @@ function summary(overrides: Record<string, unknown> = {}) {
       win_rate: null,
       best_usd: null,
       worst_usd: null,
+      sum_r: 0,
       gross_usd: 0,
       fees_usd: 0,
       net_usd: 0,
@@ -239,7 +240,7 @@ test('obrazovka Setupy: historie s výsledkem a hodnocením', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Setupy' }))
   expect(await screen.findByText('Neúspěšný průraz')).toBeDefined()
   expect(await screen.findByTestId('setups-total-pnl')).toBeDefined()
-  // '+0.48' je v R sloupci tabulky, v dlaždici Ø R a v Ø R řádku „Bez risk pravidel"
+  // '+0.48' je v R sloupci tabulky, v dlaždici Ø R a v Ø R řádku „Před risk pravidly"
   expect(screen.getAllByText('+0.48').length).toBe(3)
   // 'Cíl' je hlavička sloupce i badge stavu — badge přidává druhý výskyt
   expect(screen.getAllByText('Cíl').length).toBe(2)
@@ -655,6 +656,38 @@ test('setup se značkou vyřazení je ztlumený se štítkem, souhrn uvede poče
   expect(note.textContent).toContain('1')
   fireEvent.click(screen.getByTestId('setups-tradeable-only'))
   await waitFor(() => expect(screen.queryByTestId('excluded-1004')).toBeNull())
+})
+
+test('denní dlaždice: uzavřené v seanci + aktivní, Σ R vedle dolarů a popisky bez tooltipu (#2041)', async () => {
+  // Server NQ 17. 12.: dva setupy vzniklé v předchozí seanci a uzavřené v této jsou v součtu
+  const base = summary()
+  mockApi(
+    [SETUP_ROW],
+    summary({
+      today: {
+        ...base.today,
+        trades: 15,
+        closed: 14,
+        active: 1,
+        wins: 6,
+        losses: 8,
+        sum_r: 1.9,
+        gross_usd: 4712.32,
+      },
+    }),
+  )
+  renderApp()
+  fireEvent.click(await screen.findByRole('button', { name: 'Setupy' }))
+  expect((await screen.findByTestId('day-trades')).textContent).toBe('14 + 1 aktivní')
+  expect(screen.getByTestId('day-r').textContent).toBe('+1.90')
+  expect(screen.getByTestId('day-pnl').textContent).toContain('+4')
+  expect(screen.getByText('Uzavřeno v seanci')).toBeDefined()
+  expect(screen.getByTestId('day-note').textContent).toContain('vzniklý v předchozí seanci')
+  const note = screen.getByTestId('split-note').textContent ?? ''
+  expect(note).toContain('Stínové vznikly a měří se')
+  expect(note).toContain('Tentýž obchod dvou šablon se v součtech počítá za každou šablonu')
+  // Prázdná skupina z doby před risk pravidly se nekreslí
+  expect(screen.queryByTestId('split-unruled')).toBeNull()
 })
 
 test('souhrn ukazuje Zkoušku zvlášť a stín z rozhodnutí uživatele s důvodem (#1323)', async () => {
