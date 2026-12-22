@@ -10,7 +10,9 @@ do standardních partic — frontend pak symbol vykreslí existující cestou
 Životní cyklus: UI zapíše požadavek do `adhoc_view` (DB je most UI→engine
 jako u watchlistu) a při otevřeném pohledu prodlužuje `requested_ts`;
 bez prodloužení viewer pohled po TTL uklidí — subskripce vypadnou diffem
-`set_symbols` (AC: po zavření se kapacita uvolní). Bary vznikají z mid
+`set_symbols` (AC: po zavření se kapacita uvolní). Symbol mimo futures
+z watchlistu (#2065) drží viewer bez TTL, dokud je ve watchlistu (`pinned`);
+po odebrání ho uklidí příští `refresh`, pokud ho UI zrovna neprodlužuje. Bary vznikají z mid
 kotace front future (volume 0 — jsou to kotace, ne obchody; poctivě
 dokumentováno v manuálu).
 """
@@ -19,7 +21,7 @@ import asyncio
 import datetime as dt
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from sqlalchemy import delete, select
@@ -114,6 +116,8 @@ class AdhocViewer:
     #: Zavolá se, když pohled vznikne nebo zmizí (#206): probudí reconciler
     #: subskripce, aby striky pohledu nečekaly na jeho šedesátisekundový tik
     on_change: Callable[[], None] | None = None
+    #: Symboly mimo futures z watchlistu (#2065): pohled trvá bez TTL, dokud tu jsou
+    pinned: Callable[[], Iterable[str]] | None = None
 
     _views: dict[str, _ActiveView] = field(default_factory=dict, init=False)
     #: Běžící backfilly svíček — reference drží úlohu naživu (#499)
@@ -135,13 +139,15 @@ class AdhocViewer:
                 stale.append(str(row.symbol))
             else:
                 wanted[str(row.symbol)] = requested
+        for product in self.pinned() if self.pinned is not None else ():
+            wanted.setdefault(product, now)
         if stale:
             with self.db.begin() as conn:
                 conn.execute(delete(adhoc_view_table).where(adhoc_view_table.c.symbol.in_(stale)))
         for product in list(self._views):
             if product not in wanted:
                 self._views.pop(product)
-                logger.info("Ad-hoc pohled %s uklizen (bez prodloužení)", product)
+                logger.info("Ad-hoc pohled %s uklizen (bez prodloužení, mimo watchlist)", product)
                 self._notify_change()
             elif self.is_watched(product):
                 # Produkt mezitím dostal plnou IBKR pipeline (4. 9.: pohled NQ
