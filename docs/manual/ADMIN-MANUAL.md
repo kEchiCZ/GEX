@@ -3356,14 +3356,15 @@ uživatele `restic`, přečte zálohu, ale stejně tak už teď přímo `data/` 
    Otisk `ssh-keygen -lf secrets/peer-sftp/known_hosts` porovnej s otiskem čteným jiným
    kanálem, přes Tailscale SSH: `ssh gex@<host> ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
    Nesedí-li, soubor smaž a nic dál nedělej.
-4. **`restic init` z PC.** Repo na T7 je připojené jen pro čtení (`:ro`), takže na T7 nic
-   nezapíše. Běží v image s `openssh-client` (revize F19a nebo novější); PowerShell v kořeni repa:
-   `$env:GEXLENS_OPS_IMAGE = 'ghcr.io/kechicz/gex-python:sha-<7>'; docker compose -f compose.yml -f compose.peer-sftp.yml --profile ops run --rm --no-deps -T -v "<adresář repa na T7>:/t7:ro" ops python -m gexlens_api.ops peer-restic init --from-repo /t7 --from-insecure-no-password --copy-chunker-params; Remove-Item Env:GEXLENS_OPS_IMAGE`.
+4. **`restic init` z PC** (Rozhodnuto 22. 12. v #1094, 2 A: z PC kvůli parametrům chunkeru).
+   Repo záloh PC (adresář z `GEXLENS_BACKUP_REPO`, dnes na T7; místo v aplikaci #2080) je
+   připojené jen pro čtení (`:ro`), takže do něj nic nezapíše. Běží v image s `openssh-client` (revize F19a nebo novější); PowerShell v kořeni repa:
+   `$env:GEXLENS_OPS_IMAGE = 'ghcr.io/kechicz/gex-python:sha-<7>'; docker compose -f compose.yml -f compose.peer-sftp.yml --profile ops run --rm --no-deps -T -v "<adresář repa záloh PC>:/t7:ro" ops python -m gexlens_api.ops peer-restic init --from-repo /t7 --from-insecure-no-password --copy-chunker-params; Remove-Item Env:GEXLENS_OPS_IMAGE`.
 5. **Bootstrap znovu** (bez proměnné, ve stejném okně): srovná skupinu a práva založeného repa
    (`ZMĚNA: repo restic /srv/restic/repo: skupina gexlens …`). Druhý běh = 0 změn.
 6. **Ověření:**
    - z PC `… ops python -m gexlens_api.ops peer-check` (příkaz jako v kroku 4, bez `-v`) vypíše
-     `id`, `chunker_polynomial` a počet snímků. Polynom se musí shodovat s repem na T7
+     `id`, `chunker_polynomial` a počet snímků. Polynom se musí shodovat s repem záloh PC
      (`restic cat config --no-lock` nad `/t7`);
    - zápis z obou stran: z PC `peer-restic snapshots` a na serveru
      `docker compose -f compose.yml -f compose.server.yml --profile ops run --rm --no-deps -T ops restic --insecure-no-password snapshots`

@@ -475,8 +475,13 @@ repa B) a nález téhož dne. Bod 7 platí dál, mění se jen to, jak `ops` bě
 **Dodatek 22. 12. 2026 (F19 #1851):** zapisuje rozhodnutí vlastníka 22. 12. v #1094 a mění tři
 odrážky výše (stálý proces `ops`, záloha serveru s F7b, heslo repa serveru).
 - **Repo serveru zakládá F19a #1851 bez hesla (1 A).** Jako repo na T7: `restic init
-  --insecure-no-password --from-repo <T7> --from-insecure-no-password --copy-chunker-params`
-  z PC přes sftp, T7 jen pro čtení. Spouští to ručně vlastník nebo session po dotazu
+  --insecure-no-password --from-repo <repo záloh PC> --from-insecure-no-password
+  --copy-chunker-params` z PC přes sftp, repo záloh PC (dnes T7) jen pro čtení.
+  - Odpoledne 22. 12. vlastník potvrdil kanál sftp (1 A; zamítnuto B restic rest-server jako
+    další stálá služba a cizí image, C sdílená složka SMB/NFS přes tailnet) a založení z PC
+    s parametry chunkeru z repa záloh PC (2 A; zamítnuto B založit na serveru bez parametrů:
+    první kopie F7b by stáhla a uložila historii podruhé, řádově 10 GB). Místem záloh serveru
+    je disk serveru; místo záloh PC nastavit v aplikaci je zadání #2080. Spouští to ručně vlastník nebo session po dotazu
   (`python -m gexlens_api.ops peer-restic init …`), kód repo sám nezakládá ani tady.
   - Práva: repo `/srv/restic/repo` 2770 `restic:gexlens` (gid 10001 = kontejnery) a uživatel
     `restic` ve skupině `gexlens`. `ops` serveru (uid 10001, `compose.server.yml`) i PC přes
