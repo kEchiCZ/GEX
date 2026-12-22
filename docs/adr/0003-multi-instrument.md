@@ -42,3 +42,27 @@ pro více instrumentů nespecifikuje.
 - Alert `oi_missing` chodí per symbol.
 - Retention disk limit platí souhrnně — více instrumentů = rychlejší růst dat;
   případné navýšení `disk_limit_gb` je na uživateli.
+
+## Dodatek 2026-12-22: symbol mimo futures ve watchlistu obstará tasty (#2065)
+
+Rozhodnuto 22. 12. (vlastník v #1385, issuecomment-7948520633, bod 4): „Qqq a další
+instrumenty mimo futures by mělo obstarat tasty jelikož tam nenarazíme na market data
+lines. … Tak to jen oprav aby to tasty zvládal.“ Mění bod 4: na serveru byl ve watchlistu
+řádek QQQ a engine každých 30 cyklů zkoušel IBKR setup `Future(symbol='QQQ')` s alertem
+`instrument_error`.
+
+1. **Symbol mimo futures** (akcie, ETF, index; `ticker.is_futures`, kořeny
+   `CME_FUTURES_ROOTS`) IBKR pipeline nedostane. `plan_instruments` ho vrací v `tasty`,
+   do stropu `max_instruments` se nepočítá. Žádný setup, cooldown ani `instrument_error`;
+   market data lines (ADR-0001 bod 4) se nespotřebují.
+2. **Obstará ho tasty jako ad-hoc pohled (#206)**, jen trvalý: `AdhocViewer.pinned` ho drží
+   bez TTL, dokud je ve watchlistu. Po odebrání ho příští `refresh` uklidí, pokud ho UI
+   zrovna neprodlužuje jako běžný ad-hoc pohled. Obsah je stejný jako u ad-hoc pohledu:
+   nejbližší živá expirace, minutové snapshoty, bar podkladu z mid kotace, bez levels,
+   flows a CumΔ; UI ukazuje chip „ad-hoc · tastytrade“.
+3. **Stínová tasty větev drží jen futures** (`shadow_target_symbols`). Řetěz do extended,
+   široký OI a tisky podkladu jsou pro futures pipeline. QQQ ve watchlistu serveru jimi
+   do 22. 12. odebíral 10 expirací QQQ do extended (snapshoty ±3 %, bez baru podkladu)
+   a tisky podkladu (~15 600 za minutu), které nikdo nezapisoval.
+4. Futures kořen mimo `CME_FUTURES_ROOTS` jde touto cestou taky. Rozšíření seznamu je
+   jedna konstanta (`ticker.py`), stejná jako pro ad-hoc pohled.

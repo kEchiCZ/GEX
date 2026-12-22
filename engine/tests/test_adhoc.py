@@ -148,6 +148,39 @@ async def test_write_minute_zapisuje_snapshoty_a_bar(tmp_path: Path) -> None:
     assert bar["volume"] == 0.0  # kotace, ne obchody
 
 
+async def test_symbol_z_watchlistu_drzi_pohled_bez_ttl(tmp_path: Path) -> None:
+    """#2065: QQQ ve watchlistu = trvalý tasty pohled bez pingů z UI; po odebrání se uklidí."""
+    viewer, _cache, db = make_viewer(tmp_path)
+    watchlist = ["KO"]
+    viewer.pinned = lambda: list(watchlist)
+    await viewer.refresh(NOW)
+    assert viewer.active() == ["KO"]
+    # Žádný řádek adhoc_view, žádné prodloužení — pohled po TTL trvá dál
+    later = NOW + dt.timedelta(seconds=ADHOC_TTL_S * 10)
+    await viewer.refresh(later)
+    assert viewer.active() == ["KO"]
+    with db.connect() as conn:  # type: ignore[attr-defined]
+        assert conn.execute(select(adhoc_view_table)).fetchall() == []
+    # Odebrání z watchlistu: příští refresh pohled uklidí
+    watchlist.clear()
+    await viewer.refresh(later + dt.timedelta(seconds=30))
+    assert viewer.active() == []
+
+
+async def test_symbol_odebrany_z_watchlistu_zustane_pri_pingu_z_ui(tmp_path: Path) -> None:
+    """#2065: otevřený symbol po odebrání z watchlistu prodlužuje UI jako běžný ad-hoc pohled."""
+    viewer, _cache, db = make_viewer(tmp_path)
+    watchlist = ["KO"]
+    viewer.pinned = lambda: list(watchlist)
+    await viewer.refresh(NOW)
+    watchlist.clear()
+    request(db, "KO", NOW + dt.timedelta(seconds=30))
+    await viewer.refresh(NOW + dt.timedelta(seconds=31))
+    assert viewer.active() == ["KO"]
+    await viewer.refresh(NOW + dt.timedelta(seconds=31 + ADHOC_TTL_S))
+    assert viewer.active() == []
+
+
 async def test_akcie_prvni_snapshot_hned_po_kotacich(tmp_path: Path) -> None:
     """#206: equity ad-hoc pohled — podklad = symbol, první snapshot bez čekání na minutu."""
     viewer, cache, db = make_viewer(tmp_path)

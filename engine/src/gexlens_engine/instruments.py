@@ -97,6 +97,7 @@ from gexlens_engine.storage.oi_archive import (
 from gexlens_engine.storage.parquet_store import LevelsRow
 from gexlens_engine.t6 import T6Collector
 from gexlens_engine.tendency import TendencyEngine
+from gexlens_engine.ticker import is_futures
 from gexlens_engine.verdict_writer import DayVerdictWriter
 from gexlens_engine.volregime import VolRegimeCollector
 
@@ -382,6 +383,9 @@ class InstrumentPlan:
     stop: list[str]
     # Nad strop max_instruments — neběží a UI o tom ví (alert řeší orchestrátor)
     skipped: list[str]
+    #: Symboly mimo futures (akcie, ETF, index): obstará je tasty jako ad-hoc pohled,
+    #: IBKR pipeline ani market data lines nedostanou (#2065, dodatek ADR-0003)
+    tasty: list[str] = field(default_factory=list)
 
 
 def plan_instruments(
@@ -390,12 +394,16 @@ def plan_instruments(
     """Rozdíl mezi běžícími a cílovými instrumenty s respektem ke stropu.
 
     Priorita při stropu = pořadí v `desired` (základ z konfigurace je první).
+    IBKR pipeline dostanou jen futures; symbol mimo futures jde do `tasty` a do stropu
+    se nepočítá (#2065).
     """
-    capped = list(desired[:max_instruments])
-    skipped = [symbol for symbol in desired[max_instruments:]]
+    futures = [symbol for symbol in desired if is_futures(symbol)]
+    capped = futures[:max_instruments]
+    skipped = futures[max_instruments:]
     start = [symbol for symbol in capped if symbol not in running]
     stop = [symbol for symbol in running if symbol not in capped]
-    return InstrumentPlan(start=start, stop=stop, skipped=skipped)
+    tasty = [symbol for symbol in desired if not is_futures(symbol)]
+    return InstrumentPlan(start=start, stop=stop, skipped=skipped, tasty=tasty)
 
 
 class WatchlistReader:
