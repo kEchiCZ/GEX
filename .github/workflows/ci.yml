@@ -174,10 +174,23 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
+      # Dočasná výjimka do 31. 1. 2027 (#2076, Rozhodnuto 22. 12.: B): pillow 13.0.0
+      # GHSA-rr9w-vmjp-9cg9 nemá vydanou opravu a týká se jen ImageMath, které kód ani
+      # matplotlib nevolají. Po datu advisory zase blokuje; po zvednutí pillow výjimka
+      # dá varování: smazat ji tady i ve `scripts/security-scan.ps1`.
       - name: pip-audit
         run: |
           uv export --format requirements-txt --all-packages --no-emit-workspace -o /tmp/req.txt
-          uvx pip-audit -r /tmp/req.txt --no-deps
+          ignore=()
+          if [[ "$(date -u +%F)" < "2027-02-01" ]]; then
+            ignore=(--ignore-vuln GHSA-rr9w-vmjp-9cg9)
+          else
+            echo "::warning::výjimka pip-audit GHSA-rr9w-vmjp-9cg9 vypršela 31. 1. 2027 — advisory zase blokuje (#2076)"
+          fi
+          if ! grep -q '^pillow==13\.0\.0 ' /tmp/req.txt; then
+            echo "::warning::výjimka pip-audit GHSA-rr9w-vmjp-9cg9 už není potřeba (pillow zvednutý) — smazat (#2076)"
+          fi
+          uvx pip-audit -r /tmp/req.txt --no-deps "${ignore[@]}"
       - uses: actions/setup-node@v7
         with:
           node-version: 24
