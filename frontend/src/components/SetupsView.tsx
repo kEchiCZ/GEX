@@ -409,18 +409,28 @@ function SetupsOverview() {
                   group={summary.shadow}
                   title={shadowTitle}
                 />
-                <SplitRow
-                  label="Bez risk pravidel"
-                  testId="split-unruled"
-                  group={summary.unruled}
-                  title={[
-                    'Setupy z doby před risk pravidly (#1185, 15. 9. 2026):',
-                    '• nevíme, zda by prošly — do bilance účtu nevstupují',
-                  ].join('\n')}
-                />
+                {/* Skupina z doby před risk pravidly; prázdná se nekreslí (#2041) */}
+                {summary.unruled.count > 0 && (
+                  <SplitRow
+                    label="Před risk pravidly (do 15. 9. 2026)"
+                    testId="split-unruled"
+                    group={summary.unruled}
+                    title={[
+                      'Setupy z doby před risk pravidly (#1185, 15. 9. 2026):',
+                      '• nevíme, zda by prošly — do bilance účtu nevstupují',
+                    ].join('\n')}
+                  />
+                )}
               </tbody>
             </table>
           </div>
+          {/* Význam skupin bez tooltipu: na telefonu se tooltip neukáže (#2041) */}
+          <p className="muted setups-page-note" data-testid="split-note">
+            Obchodovatelné prošly risk pravidly (stop v rozpočtu, brzdy neaktivní, šablona s
+            prokázaným edge nebo ve Zkoušce). Stínové vznikly a měří se, ale neobchodují se. Hrubě
+            (1 kontrakt) = R × stop × hodnota bodu, setup se širokým stopem tak váží víc než v Σ R.
+            Tentýž obchod dvou šablon se v součtech počítá za každou šablonu.
+          </p>
           {/* Vyřazené setupy (#1324) se počítají nahlas — nic nezmizí potichu */}
           {summary.after_settle_count > 0 && (
             <p
@@ -503,9 +513,14 @@ function SetupsOverview() {
             testId="day-session"
             title="Obchodní den = Globex seance od 17:00 CT předchozího dne (#512)"
           />
+          {/* Uzavřené podle seance uzavření, aktivní podle vzniku (#748, #2041) */}
           <Stat
-            label="Dnes obchodů"
-            value={day.trades > 0 ? day.trades : '—'}
+            label="Uzavřeno v seanci"
+            value={
+              day.trades > 0
+                ? `${day.closed}${day.active > 0 ? ` + ${day.active} aktivní` : ''}`
+                : '—'
+            }
             testId="day-trades"
           />
           <Stat
@@ -533,6 +548,12 @@ function SetupsOverview() {
             label="Největší ztráta"
             value={day.worst_usd !== null && day.worst_usd < 0 ? formatPnlUsd(day.worst_usd) : '—'}
             tone={-1}
+          />
+          <Stat
+            label="Σ R dnes"
+            value={day.closed > 0 && day.sum_r !== undefined ? formatR(day.sum_r) : '—'}
+            tone={day.sum_r ?? 0}
+            testId="day-r"
           />
           <Stat
             label="Σ dnes hrubě (1 kontrakt)"
@@ -580,6 +601,12 @@ function SetupsOverview() {
             ].join('\n')}
           />
         </div>
+      )}
+      {day !== null && (
+        <p className="muted setups-page-note" data-testid="day-note">
+          Seance se počítá podle uzavření: setup vzniklý v předchozí seanci a uzavřený v této je
+          tady, aktivní podle vzniku. Dolary váží stop jako v tabulce výše.
+        </p>
       )}
       {gates !== null && (
         <div

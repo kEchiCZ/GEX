@@ -359,6 +359,8 @@ class DayStats:
     win_rate: float | None
     best_usd: float | None
     worst_usd: float | None
+    #: Σ R uzavřených v seanci (#2041) — hlavní metrika (ADR-0030); dolary váží stop
+    sum_r: float
     gross_usd: float
     fees_usd: float
     net_usd: float
@@ -605,6 +607,7 @@ def day_stats(
         win_rate=wins / len(closed) if closed else None,
         best_usd=max(pnls) if pnls else None,
         worst_usd=min(pnls) if pnls else None,
+        sum_r=sum(fact.outcome_r or 0.0 for fact in closed),
         gross_usd=gross,
         fees_usd=fees,
         net_usd=gross - fees,
