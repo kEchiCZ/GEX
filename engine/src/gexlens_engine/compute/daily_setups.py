@@ -422,10 +422,11 @@ class State:
     exit_reason: Literal["rule", "time"] | None = None
     #: Začátek dalšího baru: od něj se plní čekající vstup nebo výstup
     fill_from: dt.datetime | None = None
-    #: Poslední vyhodnocená minuta a poslední den s rozhodnutím. Minuty a dny do nich včetně
-    #: se znovu nevyhodnocují, takže opakovaný běh nic nezdvojí.
+    #: Poslední vyhodnocená minuta; minuty do ní včetně se znovu nevyhodnocují
     evaluated_to: dt.datetime | None = None
-    decided: dt.date | None = None
+    #: Poslední uzavřený obchodní den: jeho minuty jsou vyhodnocené a rozhodnutí hotové.
+    #: Dny se uzavírají po řadě (`evaluate_day`), takže opakovaný běh nic nezdvojí.
+    closed: dt.date | None = None
 
 
 def _on_minute(
@@ -484,24 +485,40 @@ def _advance(
     return state, outcomes
 
 
+def _require_open_day(state: State, day: dt.date) -> None:
+    """Dny se uzavírají po řadě: vyhodnocovat jde jen první neuzavřený obchodní den."""
+    _require_trading_day(day)
+    if state.closed is not None and day != next_trading_session(state.closed):
+        expected = next_trading_session(state.closed)
+        raise ValueError(f"Po uzavřeném dni {state.closed} je na řadě {expected}, ne {day}")
+
+
 def advance(
     state: State,
+    day: dt.date,
     stored: Iterable[StoredMinute],
     *,
     cost_at: Callable[[dt.datetime], float],
     boundaries: Sequence[RollBoundary] = (),
     excluded: Collection[dt.datetime] = (),
 ) -> tuple[State, list[Trade | UnfilledSignal]]:
-    """Vyhodnotí uložené minuty po `state.evaluated_to` v pořadí času.
+    """Vyhodnotí minuty neuzavřeného dne `day` uložené po `state.evaluated_to`, v pořadí času.
 
     Plní čekající vstup a výstup na open první minuty od `state.fill_from` a testuje stop na
     každé minutě: má-li minimum ≤ stop, obchod končí za `min(stop, open)` té minuty. Platí i pro
     minuty mimo bary (hodina po settle, pauza, sváteční seance). Vrací nový stav a uzavřené
     obchody s neprovedenými signály; otevřený obchod zůstává ve stavu.
 
+    Minuty od `bar_end(day)` dál počkají, až den uzavře `evaluate_day`: rozhodnutí o dni se
+    dělá ve stavu na jeho konci, naživo stejně jako při zpětném dopočtu.
+
     `cost_at(ts)` je náklad obchodu v USD z parametrů platných v čase vstupu `ts`.
     """
-    return _advance(state, adjusted_minutes(stored, boundaries, excluded), boundaries, cost_at)
+    _require_open_day(state, day)
+    end = bar_end(day)
+    current = (minute for minute in stored if minute.ts < end)
+    minutes = adjusted_minutes(current, boundaries, excluded)
+    return _advance(state, minutes, boundaries, cost_at)
 
 
 def decide(state: State, bars: Sequence[DailyBar]) -> State:
@@ -512,12 +529,10 @@ def decide(state: State, bars: Sequence[DailyBar]) -> State:
        vstupu včetně → výstup časem. Nový signál tu nevzniká, ani když se obchod zavírá.
     3. Bez obchodu a bez čekajícího signálu: `signal_of`.
 
-    Den se rozhoduje jednou (`state.decided`). Den bez baru rozhodnutí nemá a nevolá se.
+    Je to krok `evaluate_day`, který hlídá, že se den rozhoduje jednou a ve stavu na svém
+    konci. Den bez baru rozhodnutí nemá.
     """
     bar = bars[-1]
-    if state.decided is not None and bar.day <= state.decided:
-        return state
-    state = replace(state, decided=bar.day)
     value = ibs(bar)
     if value is None:
         return state
@@ -558,14 +573,14 @@ def evaluate_day(
     boundaries: Sequence[RollBoundary] = (),
     excluded: Collection[dt.datetime] = (),
 ) -> DayResult:
-    """Jeden obchodní den naživo i při zpětném dopočtu: minuty → bar dne → rozhodnutí.
+    """Uzavře skončený obchodní den, naživo i při zpětném dopočtu: minuty → bar → rozhodnutí.
 
     `stored` jsou uložené minuty aspoň od poslední vyhodnocené minuty a od začátku baru;
     `history` jsou bary předchozích dnů (aspoň 20 pro signál a všechny od vstupu otevřeného
     obchodu). Minuty od `bar_end(day)` dál se nečtou: rozhodnutí o dni nikdy nevidí minutu,
-    na které se plní.
+    na které se plní. Dny se uzavírají po řadě; už uzavřený nebo přeskočený den je chyba.
     """
-    _require_trading_day(day)
+    _require_open_day(state, day)
     if history and history[-1].day >= day:
         raise ValueError(f"Historie barů sahá do {history[-1].day}, den {day} musí být novější")
     end = bar_end(day)
@@ -575,7 +590,7 @@ def evaluate_day(
     bar = _bar_from(day, minutes, excluded)
     if bar is not None:
         state = decide(state, [*history, bar])
-    return DayResult(state, bar, outcomes)
+    return DayResult(replace(state, closed=day), bar, outcomes)
 
 
 # ── výsledek obchodu ─────────────────────────────────────────────────────────
