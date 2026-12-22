@@ -264,6 +264,20 @@ def test_plan_instruments_start_stop_and_cap() -> None:
     assert over.stop == ["GC"]
 
 
+def test_plan_instruments_symbol_mimo_futures_obstara_tasty() -> None:
+    """#2065: QQQ ve watchlistu nedostane IBKR pipeline (žádný setup, žádný instrument_error)."""
+    plan = plan_instruments(running=["ES"], desired=["ES", "QQQ", "NQ", "SPY"], max_instruments=2)
+    assert plan.start == ["NQ"]
+    assert plan.stop == []
+    # Do stropu se nepočítá a mezi přeskočenými není
+    assert plan.skipped == []
+    assert plan.tasty == ["QQQ", "SPY"]
+    # Futures beze změny
+    futures_only = plan_instruments(running=[], desired=["ES", "NQ"], max_instruments=3)
+    assert futures_only.start == ["ES", "NQ"]
+    assert futures_only.tasty == []
+
+
 # ── Cooldown setupu (#455) ─────────────────────────────────────────
 
 

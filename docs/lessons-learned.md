@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-21 — restart kvůli heslu PG znovu vytvořil kontejnery a s nimi zmizely jejich logy (#1896).**
+  Po výměně hesla šel restart přes `docker compose up`, který kontejnery znovu vytvořil. `docker logs`
+  patří kontejneru, takže zmizel log enginu PC od so 19. 12. 14:19 do po 21. 12. 14:57 SEČ a log
+  serveru od 18. 12. Deploy skript log před nasazením ukládá, ruční `compose up` ne. Na serveru navíc
+  rotace (`max-size 20m × 3`) drží jen ~7 h, protože většinu řádků tvoří `Error 354/10090` (#2065).
+  → Před každým `docker compose up`, který kontejner znovu vytvoří (změna `.env`, hesla, image nebo
+  compose souboru), uložit `docker logs <kontejner>` do `data/logs/<služba>-<YYYYMMDD-HHMM>-<rev>.log`.
+  Na serveru hned, starší řádky rotace přepíše.
 - **2026-12-16 — cykly NQ ≥ 45 s jen večer: buffer partic pod denní velikostí a znovunačtení přes `to_pylist` (#1782, #1786).**
   Šestý výskyt vzorce „minutový cyklus“ a třetí s GIL (po #1701 a #1695). Od ~18:45 UTC měly dnešní
   partice v Arrow víc než strop bufferu 400 MB (14. 12. celkem 510 MB). Minutové zápisy jdou
@@ -584,6 +592,16 @@ chyb**, hlavně diagnostických a provozních.
   → Po implementaci změřit dopad na **cílovou metriku**, ne jen že kód běží.
 
 ## 3. Práce s daty uživatele a obchodní logika
+
+- **2026-12-18 — v den kvartální expirace šly tisky CumΔ ES z jiné třídy, než sbírá IBKR (#2062).**
+  Mapa streamer symbolů tasty měla klíč (expirace, strike, strana) bez trading class. 18. 12. mají
+  na totéž datum dvě třídy: kvartální `ES` (SOQ, obchod končí 9:30 ET) a týdenní `EW3` (16:00 ET).
+  Vyhrála ta, kterou API vrátilo později, a pořadí se mezi dny měnilo. Po 9:30 ET univerzum zmlklo
+  a hlídač #1604 bez stropu přepojil stream 55× do rollu, takže CumΔ chybělo i NQ. Odhalil to kořen
+  streamer symbolu v `data/trades/{sym}/{den}.parquet`: 17. 12. jen `EW3`, 18. 12. jen `ES`.
+  → Klíč mapy mezi dvěma zdroji musí nést každou dimenzi, která kontrakt rozlišuje (trading class,
+  podklad), a chybějící protějšek je mezera, ne nejbližší shoda. Zásah hlídače, který příčinu
+  nevyřeší, má strop.
 
 - **2026-12-20 — varianta s chybovým stavem bez cesty ven (#2039, ADR-0064 bod 5).** Vlastníkovi
   jsem nabídl „při vadě dat záznam stojí“ a neověřil, čím se zastavený záznam odblokuje. Opravný

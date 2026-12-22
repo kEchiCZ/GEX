@@ -251,7 +251,7 @@ from gexlens_engine.tasty.watchdog import (
 )
 from gexlens_engine.tasty.wideoi import wide_oi_pass, wide_streamers
 from gexlens_engine.tendency import TendencyEngine
-from gexlens_engine.ticker import parse_ticker
+from gexlens_engine.ticker import is_futures, parse_ticker
 from gexlens_engine.verdict_writer import DayVerdictWriter
 from gexlens_engine.volregime import VolRegimeCollector
 
@@ -2599,6 +2599,8 @@ async def main() -> None:
             # Svíčky podkladu do minulosti při založení pohledu (#206)
             candles=CandleFetcher(tasty_session.quote_token),
             on_change=plan_wakeup.set,
+            # Symbol mimo futures z watchlistu je trvalý pohled (#2065, dodatek ADR-0003)
+            pinned=lambda: [symbol for symbol in desired_symbols if not is_futures(symbol)],
         )
 
         def _plan_reference_spot() -> SpotReading:
@@ -3117,9 +3119,12 @@ async def main() -> None:
             při startu bez TWS neměl z čeho stavět. Sada = konfigurace +
             watchlist + běžící pipelines (#1153: NQ z watchlistu bez pipeline
             neměl v tasty front future → „nedorazila cena podkladu" a
-            degradovaný start nešel — kuře a vejce).
+            degradovaný start nešel — kuře a vejce). Jen futures: symbol mimo
+            futures z watchlistu obstará ad-hoc pohled (#2065), jinak by mu tato
+            větev odebírala celý řetěz do extended a tisky podkladu.
             """
-            return sorted({*settings.symbol_list, *desired_symbols, *pipelines})
+            targets = {*settings.symbol_list, *desired_symbols, *pipelines}
+            return sorted(symbol for symbol in targets if is_futures(symbol))
 
         def ibkr_expiries_of(symbol: str) -> set[str]:
             """Expirace držené IBKR pipeline (aktivní + next) — vlastnická množina.
@@ -3810,6 +3815,8 @@ async def main() -> None:
     desired_symbols[:] = desired
     cycle = 0
     force_watchlist = False
+    # Symboly mimo futures z watchlistu, které obstará tasty (#2065): změna se loguje
+    tasty_watch: list[str] = []
     # Výchozí stav razítek přepojení (#950). Načíst PŘED smyčkou: jinak nejde
     # odlišit razítko z doby před restartem (vyřízené) od nového požadavku
     # a první požadavek po každém startu se ztratí.
@@ -3966,6 +3973,22 @@ async def main() -> None:
         eligible = [symbol for symbol in desired if not setup_cooldown.blocked(symbol)]
 
         plan = plan_instruments(pipelines.keys(), eligible, settings.max_instruments)
+        if plan.tasty != tasty_watch:
+            tasty_watch = plan.tasty
+            # Pohled založí ad-hoc smyčka hned, ne až na svém třicetisekundovém pollu
+            adhoc_listener.trigger()
+            if tasty_watch and tasty_session is None:
+                logger.warning(
+                    "Symboly mimo futures %s ve watchlistu obstarává jen tasty, ta neběží"
+                    " — zůstanou bez dat (#2065)",
+                    ",".join(tasty_watch),
+                )
+            elif tasty_watch:
+                logger.info(
+                    "Symboly mimo futures %s ve watchlistu: tasty ad-hoc pohled,"
+                    " IBKR pipeline se nezakládá (#2065)",
+                    ",".join(tasty_watch),
+                )
         for symbol in plan.stop:
             logger.info("Zastavuji pipeline %s (odebráno z watchlistu)", symbol)
             pipelines.pop(symbol).stop()
