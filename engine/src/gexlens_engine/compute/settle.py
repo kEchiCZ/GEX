@@ -302,6 +302,22 @@ def is_trading_session(day: dt.date) -> bool:
     return day.weekday() < 5 and not is_us_market_holiday(day)
 
 
+def next_trading_session(day: dt.date) -> dt.date:
+    """První obchodní den po `day` (pátek → pondělí, svátky NYSE přeskočí)."""
+    day += dt.timedelta(days=1)
+    while not is_trading_session(day):
+        day += dt.timedelta(days=1)
+    return day
+
+
+def previous_trading_session(day: dt.date) -> dt.date:
+    """Poslední obchodní den před `day` (pondělí → pátek, svátky NYSE přeskočí)."""
+    day -= dt.timedelta(days=1)
+    while not is_trading_session(day):
+        day -= dt.timedelta(days=1)
+    return day
+
+
 def verdict_writable(session: dt.date, now: dt.datetime) -> bool:
     """Smí se verdikt dne seance `session` v okamžiku `now` zapsat (#1585, #1595)?
 
