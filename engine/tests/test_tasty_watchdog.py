@@ -139,6 +139,27 @@ def test_univerzum_jen_snimek_po_resubskripci_eskaluje_bez_alertu() -> None:
     assert second is not None and second.remedy == "reconnect" and not second.alert
 
 
+def test_univerzum_po_dvou_prepojenich_dal_nezasahuje_az_do_rollu(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#2062: třída vypořádaná v SOQ už nepromluví. 18. 12. 2026 dal žebřík bez stropu
+    55 přepojení celého streamu do rollu; po dvou přepojeních bez důkazu života
+    hlídač jednou zaloguje a dál nezasahuje, nové univerzum po rollu má žebřík celý."""
+    dog = SilentUniverseWatchdog(symbol="ES")
+    remedies: list[str] = []
+    with caplog.at_level("WARNING"):
+        for n in range(60):
+            action = dog.check(minutes(RTH, n), connected=True, expiry=EXPIRY, last_event_at=RTH)
+            if action is not None:
+                remedies.append(action.remedy)
+    assert remedies == ["resubscribe", "reconnect", "resubscribe", "reconnect"]
+    assert caplog.text.count("další zásah až s novou epizodou (#2062)") == 1
+    rolled = "20260918"
+    assert dog.check(minutes(RTH, 60), connected=True, expiry=rolled, last_event_at=RTH) is None
+    after_roll = dog.check(minutes(RTH, 63), connected=True, expiry=rolled, last_event_at=RTH)
+    assert after_roll is not None and after_roll.remedy == "resubscribe"
+
+
 def test_univerzum_globex_tolerance_10_min() -> None:
     dog = SilentUniverseWatchdog(symbol="NQ")
     dog.check(NIGHT, connected=True, expiry=EXPIRY, last_event_at=NIGHT)

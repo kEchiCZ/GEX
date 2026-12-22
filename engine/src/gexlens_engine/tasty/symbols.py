@@ -11,9 +11,10 @@ z API, nikdy s vlastní konstrukcí.
 import datetime as dt
 import logging
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from gexlens_engine.compute.expiry_calendar import front_contract_eligible
+from gexlens_engine.compute.settle import settles_at_soq
 from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.tasty.session import TastySession
 from gexlens_engine.ticker import is_futures, parse_ticker, symbol_root
@@ -23,13 +24,26 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ChainSymbols:
-    """Mapa (expirace YYYYMMDD, strike, strana) → streamer symbol."""
+    """Mapa (expirace YYYYMMDD, strike, strana) → streamer symbol.
+
+    Futures mají na jedno datum i víc tříd: 18. 12. 2026 kvartální `ES`
+    (vypořádání v SOQ, obchod končí 9:30 ET) a týdenní `EW3` (16:00 ET). Do
+    #2062 vyhrála v mapě bez třídy ta, kterou API vrátilo později, a tisky
+    CumΔ šly z jiného kontraktu, než sbírá IBKR. Kontrakt s trading class
+    proto hledá `streamer_symbol` v `by_class`; `by_contract` zůstává pro
+    pohledy nad celým řetězem s pořadím tříd podle `_class_order`.
+    """
 
     product: str
     day: dt.date
     by_contract: dict[tuple[str, float, str], str]
+    #: (expirace, trading class = `option-root-symbol`, strike, strana); jen futures
+    by_class: dict[tuple[str, str, float, str], str] = field(default_factory=dict)
 
     def streamer_symbol(self, spec: OptionContractSpec) -> str | None:
+        if self.by_class and spec.trading_class:
+            # Třída, kterou tasty na to datum nemá, je mezera, ne jiný kontrakt
+            return self.by_class.get((spec.expiry, spec.trading_class, spec.strike, spec.right))
         return self.by_contract.get((spec.expiry, spec.strike, spec.right))
 
 
@@ -120,6 +134,19 @@ def front_epoch(pipeline_generation: int | None, today: dt.date) -> tuple[str, i
     if pipeline_generation is not None:
         return ("pipeline", pipeline_generation)
     return ("den", today)
+
+
+def _class_order(expiration: dict[str, object], product: str) -> tuple[bool, str]:
+    """Pořadí zápisu expirace do `by_contract`: pozdější má při shodě data přednost (#2062).
+
+    Třída vypořádaná v SOQ jde první, takže ji přepíše týdenní třída téhož
+    data, kterou po rollu sbírá pipeline (ADR-0039 bod 1, #1366). Zbytek jde
+    abecedně podle kořene, aby mapa nezávisela na pořadí v odpovědi API.
+    """
+    root = str(expiration.get("option-root-symbol") or "")
+    day = _expiration_date(expiration)
+    soq = day is not None and settles_at_soq(day, root, product)
+    return (not soq, root)
 
 
 def _expiration_date(item: dict[str, object]) -> dt.date | None:
@@ -263,29 +290,41 @@ class SymbolMap:
             payload = await self._session.get_json(f"/option-chains/{product}/nested")
             groups = payload["data"].get("items", [])
         by_contract: dict[tuple[str, float, str], str] = {}
+        by_class: dict[tuple[str, str, float, str], str] = {}
+        expirations = [
+            expiration for group in groups for expiration in group.get("expirations", [])
+        ]
         definitions: list[TastyExpiration] = []
-        for group in groups:
-            for expiration in group.get("expirations", []):
-                parsed = _parse_expiration(expiration) if is_futures(product) else None
-                if parsed is not None:
-                    definitions.append(parsed)
-                expiry = str(expiration.get("expiration-date", "")).replace("-", "")
-                for strike in expiration.get("strikes", []):
-                    price = float(strike["strike-price"])
-                    call = strike.get("call-streamer-symbol")
-                    put = strike.get("put-streamer-symbol")
-                    if call:
-                        by_contract[(expiry, price, "C")] = str(call)
-                    if put:
-                        by_contract[(expiry, price, "P")] = str(put)
-        chain = ChainSymbols(product=product, day=today, by_contract=by_contract)
+        if is_futures(product):
+            definitions = [
+                parsed
+                for expiration in expirations
+                if (parsed := _parse_expiration(expiration)) is not None
+            ]
+            expirations = sorted(
+                expirations, key=lambda expiration: _class_order(expiration, product)
+            )
+        for expiration in expirations:
+            expiry = str(expiration.get("expiration-date", "")).replace("-", "")
+            root = str(expiration.get("option-root-symbol") or "") if is_futures(product) else ""
+            for strike in expiration.get("strikes", []):
+                price = float(strike["strike-price"])
+                for right, key in (("C", "call-streamer-symbol"), ("P", "put-streamer-symbol")):
+                    streamer = strike.get(key)
+                    if not streamer:
+                        continue
+                    by_contract[(expiry, price, right)] = str(streamer)
+                    if root:
+                        by_class[(expiry, root, price, right)] = str(streamer)
+        chain = ChainSymbols(product=product, day=today, by_contract=by_contract, by_class=by_class)
         self._cache[product] = chain
         if definitions:
             self._expirations[product] = (tuple(definitions), self._clock())
         logger.info(
-            "tasty chain %s: %d kontraktů, %d expirací",
+            "tasty chain %s: %d kontraktů, %d expirací (%d dvojic třída × expirace)",
             product,
             len(by_contract),
             len({key[0] for key in by_contract}),
+            len({key[:2] for key in by_class}),
         )
         return chain
