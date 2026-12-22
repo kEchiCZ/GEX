@@ -48,8 +48,6 @@ from gexlens_engine.compute.setup_summary import (
 )
 from gexlens_engine.ticker import symbol_root
 
-#: Verze definice, kterou modul počítá; změna pravidla je nové číslo s vlastní řadou
-DEFINITION_VERSION = 1
 #: Signál: IBS(D) < 0,2
 IBS_ENTRY = 0.2
 #: Výstup pravidlem: IBS(D) > 0,5
