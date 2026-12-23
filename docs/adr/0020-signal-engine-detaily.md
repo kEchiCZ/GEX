@@ -63,3 +63,42 @@ signálu znovu nepoužívá (dedup okno = lookback kandidátů 8 h > max τ).
 - Gate stojí na `news_model_stats` — dokud buckety nemají n ≥ 30 a Wilson
   LB > 0.50, signály nevznikají (UI „collecting data", #295). Reakce nad
   hlubokými bary (#369) plnění bucketů výrazně urychlí.
+
+## Dodatek 2026-12-23: výsledek signálu měří touž funkcí jako reakce zprávy (#1796)
+
+**Stav:** přijato 23. 12. 2026 (vlastník: varianta A, retro přepis a smazání 44 řádků)
+
+- **Kontext:** `SignalJob._evaluate_outcomes` bral za základ bar minuty signálu, jehož close
+  je cena až po signálu. Za konec bral bar M + w a vyhodnocoval ho už v `ts + w`, tedy dřív,
+  než se uzavřel (provizorní close, ADR-0005). Stejná chyba jako u základu reakce zprávy
+  (#1502, ADR-0043 doplněk 13. 11.).
+- **Rozhodnutí:** výsledek okna w jde přes `signal_job.signal_window_return` →
+  `reactions.compute_reactions`. Základ je close posledního baru uzavřeného nejpozději v čase
+  signálu, konec je close posledního baru minut [M, M + w). Měří se až `SETTLE_MARGIN` (1 min)
+  po konci okna.
+- **Signál bez souvislého trhu (rozhodnuto A):**
+  - **A (zvoleno):** výsledek nemá, když základ není bar minuty M − 1 (signál v první
+    minutě po otevření nebo po díře v barech) nebo když po signálu trh zavřel dřív, než přišel
+    další bar. Výhoda: výnos neobsahuje gap, který signál obchodovat nemohl, a místo starší
+    ceny zůstane mezera. Nevýhoda: 11 z 202 signálů (5 %, všechny ve 23:00 UTC po denní pauze)
+    výsledek nemá.
+  - **B:** doslova jako reakce zprávy, tedy základ přes pauzu (close 21:59 UTC) a výnos
+    s gapem otevření. Výhoda: výsledek mají všechny signály. Nevýhoda: signálu se připíše
+    pohyb, který proběhl před ním.
+  - **C:** základ = open baru otevření. Výhoda: nejbližší cena po gapu. Nevýhoda: jiná definice
+    než všude jinde (open místo close) a další větev kódu.
+- **Dopad** (měřeno 23. 12. 2026 `scripts/measure_signal_outcomes_1796.py` jen čtením,
+  223 signálů, 808 outcomes, varianta A):
+
+  | okno (min) | hit dřív (n 202) | hit nově (n 191) | jiné `correct` | jiné znaménko | medián \|Δ `ret_bp`\| |
+  |---|---|---|---|---|---|
+  | 1 | 0,480 | 0,508 | 61 | 76 | 0,99 |
+  | 5 | 0,619 | 0,581 | 50 | 56 | 1,21 |
+  | 15 | 0,545 | 0,529 | 22 | 23 | 1,53 |
+  | 60 | 0,495 | 0,466 | 30 | 31 | 1,79 |
+
+- **Historie (rozhodnuto 23. 12.):** uložené outcomes se po záloze PG a po nasazení news-enginu
+  s touto změnou přepíší `scripts/measure_signal_outcomes_1796.py --apply` (k 23. 12. 760 řádků
+  se změněnou hodnotou). 44 řádků (11 signálů × 4 okna), které nová definice změřit nemůže, se
+  smažou podle (signal_id, okno), aby úspěšnost signálů nemíchala dvě definice.
+

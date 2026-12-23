@@ -126,6 +126,17 @@ services:
     # Táž jména stroje jako api: manifest zálohy a hledání předchozího snapshotu
     # restic (#1804); noční zálohu serveru zapíná F7b #1805
     hostname: ${GEX_HOSTNAME:-gex-server}
+    # Repo restic serveru bez hesla (F19a #1851, Rozhodnuto 22. 12. v #1094, 1 A). Bootstrap
+    # ho drží 2770 restic:gexlens: ops (uid 10001 = skupina gexlens) i uživatel restic
+    # (sftp z PC) čtou a zapisují soubory toho druhého. Cesta je chroot z bootstrap.sh.
+    environment:
+      RESTIC_REPOSITORY: /repo
+    volumes:
+      - type: bind
+        source: /srv/restic/repo
+        target: /repo
+        bind:
+          create_host_path: false
 
   engine:
     environment:

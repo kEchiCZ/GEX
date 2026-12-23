@@ -58,14 +58,22 @@ function scoreClass(score: number | null): string {
 function ImpactValue({ row }: { row: NewsRow }) {
   const primary = primaryReaction(row)
   if (!primary) return null
-  const windows = Object.entries(row.reactions_bp ?? {})
-    .map(([minutes, value]) => `+${minutes} min: ${Number(value).toFixed(1)} bp`)
-    .join(' · ')
-  const title =
-    `Naměřený pohyb trhu v párovacím okně po zprávě (${windows}).` +
-    (row.reaction_contaminated
-      ? ' ⚠ Do okna spadl jiný významný event — pohyb nejde přičíst jen téhle zprávě.'
-      : '')
+  const windows = Object.entries(row.reactions_bp ?? {}).map(
+    ([minutes, value]) => `• +${minutes} min: ${Number(value).toFixed(1)} bp`,
+  )
+  // Odložené okno kazí i zpráva v uzavírce před otevřením (#1679, #1709)
+  const contamination = row.reaction_contaminated
+    ? [
+        '⚠ Pohyb nejde přičíst jen téhle zprávě, do měřeného úseku spadl jiný významný event:',
+        '• v okně po zprávě,',
+        '• u odložené reakce (zpráva při zavřeném trhu) i v uzavírce před otevřením.',
+      ]
+    : []
+  const title = [
+    'Naměřený pohyb trhu v párovacím okně po zprávě:',
+    ...windows,
+    ...contamination,
+  ].join('\n')
   return (
     <span className={scoreClass(primary.bp)} title={title} data-testid={`impact-${row.id}`}>
       Δ{primary.windowMin}m {primary.bp >= 0 ? '+' : ''}

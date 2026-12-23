@@ -42,6 +42,7 @@ from gexlens_engine.compute.sentwaves import (
     correction_levels,
 )
 from gexlens_engine.compute.signal_gate import gate_thresholds
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_engine.storage.sentiment import (
     NEWS_CATEGORIES,
     REACTION_ALL_WINDOWS,
@@ -785,7 +786,7 @@ def build_sentiment_router(
         if not path.exists():
             return {"symbol": symbol, "date": day.isoformat(), "series": []}
         try:
-            rows = pq.read_table(path).to_pylist()
+            rows = read_replaced(path, pq.read_table).to_pylist()
         except Exception:
             logger.exception("Nečitelná partice SentIndexu %s", path)
             return {"symbol": symbol, "date": day.isoformat(), "series": []}

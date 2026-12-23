@@ -22,12 +22,14 @@ ENV PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1
 # pojistných DB), proto oficiální vydání. Verze a SHA-256 obou architektur jsou
 # zafixované (ze SHA256SUMS vydání, Rozhodnuto 6. 12. 4 A v #1094); nesedící
 # součet build shodí. TARGETARCH dodává BuildKit (amd64 PC, arm64 server).
+# openssh-client: restic mluví s repem serveru přes sftp a volá `ssh` (F19a #1851);
+# balík z archivu Debianu jako ostatní nástroje níže.
 ARG TARGETARCH
 ARG RESTIC_VERSION=0.20.0
 ARG RESTIC_SHA256_AMD64=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
 ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg bzip2 \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg bzip2 openssh-client \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] \

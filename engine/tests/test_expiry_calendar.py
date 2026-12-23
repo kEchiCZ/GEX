@@ -9,6 +9,7 @@ from gexlens_engine.compute.expiry_calendar import (
     calendar_markers,
     expiry_calendar,
     front_contract_eligible,
+    front_since,
     next_quarterly_expiry,
     phase_of,
     previous_quarterly_expiry,
@@ -144,3 +145,15 @@ def test_alerty_roll_opex_tyden_soq_jednou() -> None:
     assert len(publisher.events) == 1
     event = publisher.events[0]
     assert event["kind"] == "expiry_calendar" and "SOQ" in str(event["message"])
+
+
+def test_front_since_odpovida_front_contract_eligible() -> None:
+    """#1997: ESH7 (19. 3. 2027) je s oknem 8 d front od 10. 12. 2026, bez okna od 19. 12."""
+    h7 = dt.date(2027, 3, 19)
+    assert front_since(h7, 8) == dt.date(2026, 12, 10)
+    assert front_since(h7, 0) == dt.date(2026, 12, 19)
+    z6 = dt.date(2026, 12, 18)
+    for roll_days in (0, 8):
+        start = front_since(h7, roll_days)
+        assert not front_contract_eligible(z6, start, roll_days)
+        assert front_contract_eligible(z6, start - dt.timedelta(days=1), roll_days)

@@ -12,6 +12,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 from gexlens_engine.compute.settle import session_bounds, trading_session_date
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_news.reactions import Bar
 
 logger = logging.getLogger(__name__)
@@ -43,15 +44,17 @@ class BarsRepository:
         return sorted(days)
 
     def load_day(self, symbol: str, day: dt.date) -> list[Bar]:
+        """Bary dne; chybějící partice = den bez barů, chyba čtení = výjimka (#1528).
+
+        Dnešní partici engine přepisuje a čtení se může potkat s výměnou souboru
+        (`read_replaced` ho omezeně zopakuje). Tiché `[]` by den vynechalo z oken
+        a uložilo do cache (`CachedBars`, `ReactionJob.daily_sessions`); výjimka
+        ukončí průchod jobu a další cyklus ho zopakuje.
+        """
         path = self._path(symbol, day)
         if not path.exists():
             return []
-        try:
-            table = pq.read_table(path)
-        except Exception:
-            logger.exception("Nečitelná partice barů %s — přeskakuji", path)
-            return []
-        rows = table.to_pylist()
+        rows = read_replaced(path, pq.read_table).to_pylist()
         bars: list[Bar] = []
         for row in rows:
             ts = row.get("ts_min")

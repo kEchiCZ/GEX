@@ -9,6 +9,8 @@ TS = dt.datetime(2026, 8, 24, 14, 30, tzinfo=dt.UTC)
 PAUSE_END = dt.datetime(2026, 8, 24, 21, 59, tzinfo=dt.UTC)
 OPEN = dt.datetime(2026, 8, 24, 22, 0, tzinfo=dt.UTC)
 FRONT = "/ESU6:XCME"
+#: Dokončení subskripce DXLink, po kterém spojení nespadlo (#2077)
+SUBSCRIBED = dt.datetime(2026, 8, 24, 13, 0, tzinfo=dt.UTC)
 
 
 def trade(symbol: str, size: float, aggressor: str | None) -> list[object]:
@@ -17,8 +19,12 @@ def trade(symbol: str, size: float, aggressor: str | None) -> list[object]:
 
 
 def tracker() -> FuturesCvdTracker:
+    """Tracker ES na spojení bez výpadku; první uzávěrka po registraci je
+    mezera (#2077), proto jedna proběhne před minutou testu."""
     t = FuturesCvdTracker()
+    t.stream_subscribed_at = lambda: SUBSCRIBED
     t.register("ES", FRONT)
+    assert t.close_minute("ES", TS - dt.timedelta(minutes=1)).cvd is None
     return t
 
 
@@ -84,14 +90,20 @@ def test_roll_session_nuluje_az_pri_zmene_dne() -> None:
 
 
 def test_roll_kontraktu_odpoji_stary_streamer() -> None:
-    """Po rollu nesmí tok expirujícího kontraktu přitékat do nové řady."""
+    """Po rollu nesmí tok expirujícího kontraktu přitékat do nové řady; minuta
+    rollu je mezera (#2077) — nový kontrakt se přihlašuje až v ní."""
     t = tracker()
+    t.on_event("TimeAndSale", trade(FRONT, 50.0, "BUY"))  # starý kontrakt před rollem
     t.register("ES", "/ESZ6:XCME")
 
-    t.on_event("TimeAndSale", trade(FRONT, 99.0, "BUY"))  # starý kontrakt
+    t.on_event("TimeAndSale", trade(FRONT, 99.0, "BUY"))  # starý kontrakt po rollu
+    t.on_event("TimeAndSale", trade("/ESZ6:XCME", 4.0, "BUY"))
+    gap = t.close_minute("ES", TS)
+    t.on_event("TimeAndSale", trade(FRONT, 99.0, "BUY"))
     t.on_event("TimeAndSale", trade("/ESZ6:XCME", 4.0, "BUY"))
 
-    assert t.close_minute("ES", TS).cvd == 4.0
+    assert (gap.cvd_delta, gap.cvd) == (None, None)
+    assert t.close_minute("ES", TS + dt.timedelta(minutes=1)).cvd == 4.0
     assert t.is_tracking("ES") is True
 
 
@@ -99,7 +111,66 @@ def test_neregistrovany_instrument_se_nesleduje() -> None:
     t = FuturesCvdTracker()
     assert t.is_tracking("ES") is False
     t.on_event("TimeAndSale", trade(FRONT, 10.0, "BUY"))
-    assert t.close_minute("ES", TS).cvd == 0.0
+    assert t.close_minute("ES", TS).cvd is None  # bez tasty větve není spojení
+
+
+def test_minuta_s_vypadkem_streamu_je_mezera_a_kumulativ_pokracuje() -> None:
+    """#2077: reconnect od minulé uzávěrky = mezera (NULL), ne tichá 0 ani
+    podhodnocená minuta; tisky částečné minuty se zahodí a další měřená
+    minuta pokračuje od poslední měřené úrovně (konvence ADR-0057 bod 3)."""
+    reconnected = SUBSCRIBED + dt.timedelta(hours=2)
+    t = tracker()
+    t.on_event("TimeAndSale", trade(FRONT, 10.0, "BUY"))
+    assert t.close_minute("ES", TS).cvd == 10.0
+
+    t.stream_subscribed_at = lambda: reconnected  # spojení spadlo a naběhlo znovu
+    t.on_event("TimeAndSale", trade(FRONT, 7.0, "BUY"))  # tisky po reconnectu
+    gap = t.close_minute("ES", TS + dt.timedelta(minutes=1))
+    t.on_event("TimeAndSale", trade(FRONT, 3.0, "SELL"))
+    after = t.close_minute("ES", TS + dt.timedelta(minutes=2))
+
+    assert (gap.cvd_delta, gap.cvd) == (None, None)
+    assert (after.cvd_delta, after.cvd) == (-3.0, 7.0)
+
+
+def test_minuty_bez_spojeni_a_po_jeho_navratu_jsou_mezera() -> None:
+    """#2077: bez subskripce je minuta mezera; i první minuta po návratu, jejíž
+    úsek začal ještě bez spojení. Teprve další je měřená."""
+    state: list[dt.datetime | None] = [None]
+    t = tracker()
+    t.stream_subscribed_at = lambda: state[0]
+    down = t.close_minute("ES", TS)
+    state[0] = SUBSCRIBED + dt.timedelta(hours=2)
+    t.on_event("TimeAndSale", trade(FRONT, 6.0, "BUY"))
+    back = t.close_minute("ES", TS + dt.timedelta(minutes=1))
+    t.on_event("TimeAndSale", trade(FRONT, 2.0, "BUY"))
+    measured = t.close_minute("ES", TS + dt.timedelta(minutes=2))
+
+    assert (down.cvd_delta, back.cvd_delta) == (None, None)
+    assert (measured.cvd_delta, measured.cvd) == (2.0, 2.0)
+
+
+def test_minuta_bez_obchodu_pri_spojeni_je_nula() -> None:
+    """#2077: spojení bez výpadku a žádný tisk = změřená nula, ne mezera."""
+    t = tracker()
+    assert t.restore_cum("ES", 120.0) is True
+
+    row = t.close_minute("ES", TS)
+
+    assert (row.cvd_delta, row.cvd, row.aggressor_share) == (0.0, 120.0, None)
+
+
+def test_prvni_uzaverka_po_registraci_je_mezera() -> None:
+    """#2077: úsek první minuty po startu začal před spojením — nevíme, co chybí."""
+    t = FuturesCvdTracker()
+    t.stream_subscribed_at = lambda: SUBSCRIBED
+    t.register("ES", FRONT)
+    t.on_event("TimeAndSale", trade(FRONT, 5.0, "BUY"))
+
+    first = t.close_minute("ES", TS)
+
+    assert (first.cvd_delta, first.cvd) == (None, None)
+    assert t.has_level("ES") is False  # mezera úroveň nezakládá — navázání z partice platí
 
 
 def test_restore_cum_navaze_po_restartu() -> None:

@@ -366,6 +366,13 @@ Odvozeno z C (zapsal agent 5. 11., aby C šlo implementovat):
    čeká i na 90 % kotací pásma, protože jeho partice 1DTE drží Σ profil QQQ do konce dne.
    Pravidla čerstvosti (2 změny po odběru, 90 s, `dayId`) se nemění, stará kotace z close tak
    neprojde.
+   *Upřesnění 22. 12. (#2082, zapsal agent, vlastník chce opravu):* ověření `dayId` proti OI po
+   openu proběhlo: na PC 9. 11.–22. 12. neslo OI s `dayId` seance v 9:15 tutéž hodnotu jako OI po
+   openu v 9:31 u všech společných kontraktů (55 párů snímků, 0 rozdílů). Snímek 9:31 proto počítá
+   i OI ze Summary s `dayId` = den seance přijatého před openem. Kontrakty, které trvale odebírá
+   jiný účel (ad-hoc pohled QQQ, extended), Summary po openu nedostanou, protože OI se od rána
+   nezměnilo, a snímek 9:31 byl na serveru od 8. 12. neúplný. OI starší publikace má jiný `dayId`
+   a dál se nepočítá, point-in-time se nemění.
    **E:** log uvede kontrakty pásma bez řádku podle důvodu. U 9:15 jsou to důvody „bez změny po
    odběru“, „1 změna po odběru (< 2)“ (obvykle jen event z odběru) a „starší 90 s“. U 9:31
    „bez kotace“, „kotace před openem“ a „starší 90 s“. U obou může jít o kotaci bez řádku (bid,

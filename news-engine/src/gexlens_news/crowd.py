@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_engine.storage.sentiment import crowd_sentiment
 from gexlens_news.http import BROWSER_UA, read_limited_cffi, sanitize_raw
 
@@ -353,7 +354,9 @@ class PcrCollector:
             if partition is None:
                 continue
             try:
-                table = pq.read_table(partition, columns=["ts_min", "right", "volume"])
+                table = read_replaced(
+                    partition, lambda p: pq.read_table(p, columns=["ts_min", "right", "volume"])
+                )
             except Exception:
                 logger.exception("PCR: partice %s nečitelná — přeskakuji", partition)
                 continue

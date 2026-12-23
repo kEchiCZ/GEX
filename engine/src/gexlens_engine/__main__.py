@@ -30,7 +30,7 @@ from gexlens_engine.adapters import (
 from gexlens_engine.background import BackgroundJob
 from gexlens_engine.briefing_verdicts import BriefingVerdictCollector
 from gexlens_engine.compute.cumdelta import LIVE_SOURCE, SOURCE_AGGRESSOR, CumDeltaTracker
-from gexlens_engine.compute.expiry_calendar import front_contract_eligible
+from gexlens_engine.compute.expiry_calendar import front_contract_eligible, front_since
 from gexlens_engine.compute.futures_bars import FuturesBarAggregator, FuturesMinuteBar
 from gexlens_engine.compute.futures_cvd import FuturesCvdTracker
 from gexlens_engine.compute.marketclock import is_market_closed, outside_us_rth
@@ -61,6 +61,7 @@ from gexlens_engine.ibkr.connection import (
     ConnectionState,
     StatusEvent,
 )
+from gexlens_engine.ibkr.deepbars import RejectedBlock, plan_engine_backfill
 from gexlens_engine.ibkr.discovery import (
     ChainDiscovery,
     ExpiryInfo,
@@ -251,7 +252,7 @@ from gexlens_engine.tasty.watchdog import (
 )
 from gexlens_engine.tasty.wideoi import wide_oi_pass, wide_streamers
 from gexlens_engine.tendency import TendencyEngine
-from gexlens_engine.ticker import parse_ticker
+from gexlens_engine.ticker import is_futures, parse_ticker
 from gexlens_engine.verdict_writer import DayVerdictWriter
 from gexlens_engine.volregime import VolRegimeCollector
 
@@ -1640,27 +1641,79 @@ async def create_pipeline(
     # okno při startu, jednodenní re-backfill po výpadku real-time streamu
     backfiller = UnderlyingBackfiller(provider.historical(front), pacing_guard, settings)
 
-    async def write_backfilled(day: dt.date, day_bars: list[Bar], origin: str) -> bool:
-        """Zápis doplněných barů jen když sedí na měřené minuty partice (#1232).
+    # Od kdy je kontrakt backfillu front podle pravidla rollu (#1997, B): blok bez
+    # měřené minuty téže seance se zapíše jen v seanci po tomto dni
+    backfill_expiry = _contract_expiry(front)
+    backfill_front_since = (
+        front_since(backfill_expiry, settings.front_roll_days)
+        if backfill_expiry is not None
+        else None
+    )
 
-        Roll týden září 2026: pipeline měřila NQU6, historical vracel NQZ6 —
-        o 430 b jinde. Kalendář front kontraktu se s #1189 měnil, proto se
-        rozhoduje podle dat, ne podle pravidla.
+    def plan_backfilled(
+        day: dt.date, day_bars: list[Bar], prior_bars: Sequence[Bar]
+    ) -> tuple[list[Bar], list[RejectedBlock]]:
+        start = dt.datetime.combine(day, dt.time(0, 0), tzinfo=dt.UTC)
+        # read_bars bere `since < ts ≤ until`; o mikrosekundu dřív = včetně 00:00
+        tick = dt.timedelta(microseconds=1)
+        existing = {
+            bar.ts: bar
+            for bar in read_bars(
+                settings.derived_dir, symbol, start - tick, start + dt.timedelta(days=1) - tick
+            )
+        }
+        # Seance dne začíná večer předchozí partice (#1390) — ověří stranu od půlnoci
+        prior_measured = (
+            {
+                ts: close
+                for ts, close in writer.measured_bar_closes(
+                    symbol, day - dt.timedelta(days=1)
+                ).items()
+                if trading_session_date(ts) == day
+            }
+            if prior_bars
+            else None
+        )
+        return plan_engine_backfill(
+            existing,
+            day_bars,
+            measured=writer.measured_bar_closes(symbol, day),
+            front_since=backfill_front_since,
+            prior_measured=prior_measured,
+            prior_incoming=prior_bars,
+        )
+
+    async def write_backfilled(
+        day: dt.date, day_bars: list[Bar], origin: str, prior_bars: Sequence[Bar] = ()
+    ) -> bool:
+        """Zápis doplněných barů po blocích ověřených na měřené minuty téže seance.
+
+        Roll týden září 2026 (#1232): pipeline měřila NQU6, historical vracel
+        NQZ6 — o 430 b jinde. Medián přes den ale pustil partici bez měřených
+        minut a den rollu s přepnutím ráno (#1997); blok bez měřené minuty téže
+        seance rozhodne pravidlo rollu (`plan_engine_backfill`). Vrací, zda se
+        něco zapsalo.
         """
-        measured = await asyncio.to_thread(writer.measured_bar_closes, symbol, day)
-        deviation = contract_mismatch(measured, day_bars)
-        if deviation is not None and deviation > BACKFILL_CONTRACT_TOLERANCE:
+        bars, rejected = await asyncio.to_thread(plan_backfilled, day, day_bars, prior_bars)
+        if rejected:
+            mismatch = [block for block in rejected if block.deviation is not None]
             logger.warning(
-                "Backfill %s %s (%s) zahozen: %d barů se od měřených liší o %.2f %% — "
-                "jiný kontrakt než sleduje pipeline (#1232)",
+                "Backfill %s %s (%s): nezapsáno %d bloků / %d min — %d jiný kontrakt "
+                "(max odchylka %.2f %%), %d bez měřené minuty seance a kontrakt je front "
+                "až od %s (#1232, #1997)",
                 symbol,
                 day,
                 origin,
-                len(day_bars),
-                deviation * 100,
+                len(rejected),
+                sum(block.minutes for block in rejected),
+                len(mismatch),
+                max((block.deviation or 0.0 for block in mismatch), default=0.0) * 100,
+                len(rejected) - len(mismatch),
+                backfill_front_since,
             )
+        if not bars:
             return False
-        await asyncio.to_thread(writer.write_bars, symbol, day, day_bars)
+        await asyncio.to_thread(writer.write_bars, symbol, day, bars)
         return True
 
     async def backfill_today() -> None:
@@ -1712,7 +1765,8 @@ async def create_pipeline(
             return
         for day, day_bars in by_day.items():
             if day_bars:
-                await write_backfilled(day, day_bars, "start")
+                prior = by_day.get(day - dt.timedelta(days=1), [])
+                await write_backfilled(day, day_bars, "start", prior)
         logger.info(
             "Backfill %s: %d dní, %d barů",
             symbol,
@@ -2599,6 +2653,8 @@ async def main() -> None:
             # Svíčky podkladu do minulosti při založení pohledu (#206)
             candles=CandleFetcher(tasty_session.quote_token),
             on_change=plan_wakeup.set,
+            # Symbol mimo futures z watchlistu je trvalý pohled (#2065, dodatek ADR-0003)
+            pinned=lambda: [symbol for symbol in desired_symbols if not is_futures(symbol)],
         )
 
         def _plan_reference_spot() -> SpotReading:
@@ -2680,6 +2736,9 @@ async def main() -> None:
             heal_targets=lambda candidates: tasty_cache.silent_symbols(candidates),
             rate_entries_s=settings.tasty_subscribe_rate_entries_s,
         )
+        # Minuta CVD podkladu je změřená jen na spojení bez výpadku od minulé
+        # uzávěrky (#2077), jinak mezera
+        futures_cvd.stream_subscribed_at = lambda: tasty_stream.subscribed_at
 
         def _tasty_bar(symbol: str, minute: dt.datetime) -> FuturesMinuteBar | None:
             # Úplnost minuty stojí i na spojení bez reconnectu od jejího začátku
@@ -3117,9 +3176,12 @@ async def main() -> None:
             při startu bez TWS neměl z čeho stavět. Sada = konfigurace +
             watchlist + běžící pipelines (#1153: NQ z watchlistu bez pipeline
             neměl v tasty front future → „nedorazila cena podkladu" a
-            degradovaný start nešel — kuře a vejce).
+            degradovaný start nešel — kuře a vejce). Jen futures: symbol mimo
+            futures z watchlistu obstará ad-hoc pohled (#2065), jinak by mu tato
+            větev odebírala celý řetěz do extended a tisky podkladu.
             """
-            return sorted({*settings.symbol_list, *desired_symbols, *pipelines})
+            targets = {*settings.symbol_list, *desired_symbols, *pipelines}
+            return sorted(symbol for symbol in targets if is_futures(symbol))
 
         def ibkr_expiries_of(symbol: str) -> set[str]:
             """Expirace držené IBKR pipeline (aktivní + next) — vlastnická množina.
@@ -3810,6 +3872,8 @@ async def main() -> None:
     desired_symbols[:] = desired
     cycle = 0
     force_watchlist = False
+    # Symboly mimo futures z watchlistu, které obstará tasty (#2065): změna se loguje
+    tasty_watch: list[str] = []
     # Výchozí stav razítek přepojení (#950). Načíst PŘED smyčkou: jinak nejde
     # odlišit razítko z doby před restartem (vyřízené) od nového požadavku
     # a první požadavek po každém startu se ztratí.
@@ -3966,6 +4030,22 @@ async def main() -> None:
         eligible = [symbol for symbol in desired if not setup_cooldown.blocked(symbol)]
 
         plan = plan_instruments(pipelines.keys(), eligible, settings.max_instruments)
+        if plan.tasty != tasty_watch:
+            tasty_watch = plan.tasty
+            # Pohled založí ad-hoc smyčka hned, ne až na svém třicetisekundovém pollu
+            adhoc_listener.trigger()
+            if tasty_watch and tasty_session is None:
+                logger.warning(
+                    "Symboly mimo futures %s ve watchlistu obstarává jen tasty, ta neběží"
+                    " — zůstanou bez dat (#2065)",
+                    ",".join(tasty_watch),
+                )
+            elif tasty_watch:
+                logger.info(
+                    "Symboly mimo futures %s ve watchlistu: tasty ad-hoc pohled,"
+                    " IBKR pipeline se nezakládá (#2065)",
+                    ",".join(tasty_watch),
+                )
         for symbol in plan.stop:
             logger.info("Zastavuji pipeline %s (odebráno z watchlistu)", symbol)
             pipelines.pop(symbol).stop()

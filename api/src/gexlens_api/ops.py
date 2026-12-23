@@ -2,10 +2,13 @@
 
 Běží jako krátkodobý kontejner `ops` (compose profil `ops`, Rozhodnuto 6. 12. 1 A
 v #1094): na PC ho spouští úloha hostitele `scripts/backup-nightly.ps1` ve 23:15,
-na serveru časovač (F7b #1805). Stálý proces není; snímek z aplikace přibude s #1851.
+na serveru časovač (F7b #1805). Stálý proces není ani pro synchronizaci: snímek teď
+spustí požadavek `sync_snapshot` (F19b #2067, Rozhodnuto 22. 12. v #1094, 2 A).
 
-    python -m gexlens_api.ops nightly    záloha, retence, úklid pojistných DB, stav
-    python -m gexlens_api.ops snapshot   snímek teď (kroky 1–2) pro synchronizaci #1851
+    python -m gexlens_api.ops nightly     záloha, retence, úklid pojistných DB, stav
+    python -m gexlens_api.ops snapshot    snímek teď (kroky 1–2) pro synchronizaci #1851
+    python -m gexlens_api.ops peer-check  z PC přečte repo serveru přes sftp (F19a #1851)
+    python -m gexlens_api.ops peer-restic <příkaz restic>  ruční správa repa serveru z PC
 
 Snímek restic má kořen v rodiči `GEXLENS_DATA_DIR` (`/snapshot`) s rozložením
 balíčku F2: meta (dump, config, RESTORE.md, manifest) nahoře a `data/` pod ním.
@@ -34,6 +37,7 @@ import datetime as dt
 import json
 import logging
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -42,6 +46,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
@@ -53,10 +58,12 @@ from gexlens_api.backup import dump_command, dump_env
 from gexlens_api.full_backup import EXCLUDED_DIRS, TMP_SUFFIX, write_meta_dir
 from gexlens_api.restore import MAINTENANCE_DB, _database_names, _engine, _quote
 from gexlens_engine.instance import (
+    PEER_URL_KEY,
     InstanceError,
     Role,
     read_instance,
     read_local_object,
+    read_machine_file,
     write_local_object,
 )
 
@@ -155,9 +162,12 @@ class Restic:
 
     environ: Mapping[str, str]
     binary: str = "restic"
+    # Rozšířené volby restic (`-o klíč=hodnota`) pro každé volání; repo serveru přes sftp
+    # nese `sftp.args` (`peer_restic`)
+    options: tuple[str, ...] = ()
 
     def _argv(self, args: Sequence[str]) -> list[str]:
-        return [self.binary, "--insecure-no-password", *args]
+        return [self.binary, "--insecure-no-password", *self.options, *args]
 
     def _run(self, args: Sequence[str], extra_env: Mapping[str, str] | None = None) -> str:
         result = subprocess.run(
@@ -214,6 +224,85 @@ class Restic:
 
     def check(self) -> None:
         self._run(["check", f"--read-data-subset={CHECK_SUBSET}"])
+
+    def interactive(self, args: Sequence[str]) -> int:
+        """Ruční příkaz restic s výstupem do konzole (`peer-restic`); vrací kód restic."""
+        return subprocess.run(self._argv(args), env=dict(self.environ), check=False).returncode
+
+    def describe(self) -> dict[str, object]:
+        """Id repa, polynom chunkeru a počet snímků; jen čtení bez zámku (F19a #1851)."""
+        config = json.loads(self._run(["cat", "config", "--no-lock"]))
+        snapshots = json.loads(self._run(["snapshots", "--json", "--no-lock"]))
+        return {
+            "id": config["id"],
+            "chunker_polynomial": config["chunker_polynomial"],
+            "snapshots": len(snapshots),
+        }
+
+
+# ── Repo serveru přes sftp z PC (F19a #1851) ──────────────────────────
+
+# compose.peer-sftp.yml připojí z secrets/ jen adresář peer-sftp/ s těmito dvěma soubory
+PEER_SFTP_DIR = Path("/run/peer-sftp")
+PEER_SFTP_KEY = "id_ed25519"
+PEER_SFTP_KNOWN_HOSTS = "known_hosts"
+# Uživatel, port a repo v chrootu /srv/restic podle scripts/server/bootstrap.sh (stage_sshd)
+PEER_SFTP_USER = "restic"
+PEER_SFTP_PORT = 2222
+PEER_REPO_PATH = "/repo"
+
+
+def peer_restic(
+    data_dir: Path, environ: Mapping[str, str], *, sftp_dir: Path = PEER_SFTP_DIR
+) -> Restic:
+    """Repo serveru přes sftp v tailnetu, bez hesla (Rozhodnuto 22. 12. v #1094, 1 A).
+
+    Host je z `peer_url` nastavení stroje, takže adresa serveru má jediný zdroj. `ssh`
+    dostane jen klíč a known_hosts z `compose.peer-sftp.yml`: neznámý klíč hostitele
+    i dotaz na heslo skončí chybou místo čekání (BatchMode) a ServerAlive ukončí spojení
+    do ~1 min po výpadku sítě.
+    """
+    try:
+        settings = read_machine_file(data_dir) or {}
+    except InstanceError as exc:
+        raise OpsError(f"nastavení stroje nejde přečíst: {exc}") from exc
+    peer_url = settings.get(PEER_URL_KEY)
+    host = urlsplit(peer_url).hostname if isinstance(peer_url, str) else None
+    if not host:
+        raise OpsError(
+            "chybí peer_url: adresa serveru v nastavení stroje"
+            " (PUT /settings/peer_url, ADMIN-MANUAL kap. 14)"
+        )
+    key = sftp_dir / PEER_SFTP_KEY
+    known_hosts = sftp_dir / PEER_SFTP_KNOWN_HOSTS
+    for path in (key, known_hosts):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise OpsError(
+                f"chybí {path}: klíč a known_hosts pro sftp na server zakládá vlastník"
+                " do secrets/peer-sftp/ (ADMIN-MANUAL kap. 14)"
+            )
+    ssh_args = [
+        "-i",
+        str(key),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        f"UserKnownHostsFile={known_hosts}",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=4",
+    ]
+    # Dvě lomítka: absolutní cesta v chrootu (dokumentace restic, „SFTP“)
+    repository = f"sftp://{PEER_SFTP_USER}@{host}:{PEER_SFTP_PORT}/{PEER_REPO_PATH}"
+    return Restic(
+        {**environ, REPOSITORY_ENV: repository},
+        options=("-o", f"sftp.args={shlex.join(ssh_args)}"),
+    )
 
 
 # ── Pojistné DB z výměny DB (#1800) ───────────────────────────────────
@@ -538,10 +627,17 @@ def build_backup_status_router(data_dir: Path) -> APIRouter:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m gexlens_api.ops",
-        description="Noční záloha a snímek do repa restic (F7a #1804).",
+        description="Noční záloha a snímek do repa restic (F7a #1804), repo serveru (F19a #1851).",
     )
-    parser.add_argument("job", choices=["nightly", "snapshot"])
+    parser.add_argument("job", choices=["nightly", "snapshot", "peer-check", "peer-restic"])
+    parser.add_argument(
+        "restic_args",
+        nargs=argparse.REMAINDER,
+        help="jen u peer-restic: příkaz restic nad repem serveru (init, snapshots, unlock…)",
+    )
     args = parser.parse_args(argv)
+    if bool(args.restic_args) != (args.job == "peer-restic"):
+        parser.error("argumenty restic patří jen k peer-restic a ten je potřebuje")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     from gexlens_engine.config import load_settings
@@ -552,6 +648,19 @@ def main(argv: list[str] | None = None) -> int:
 
     def make_meta(root: PurePosixPath) -> None:
         asyncio.run(write_meta_dir(settings.database_url, data_dir, Path(str(root)), os.environ))
+
+    if args.job in ("peer-check", "peer-restic"):
+        try:
+            peer = peer_restic(data_dir, os.environ)
+            if args.job == "peer-restic":
+                # Ruční správa repa serveru (založení `init`, `unlock`) s volbami ssh
+                # z jednoho místa; ADMIN-MANUAL kap. 14 „Repo serveru a sftp z PC“
+                return peer.interactive(args.restic_args)
+            print(json.dumps(peer.describe()))
+        except (OpsError, ValueError, KeyError) as exc:
+            print(f"Repo serveru nejde přečíst: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.job == "snapshot":
         try:

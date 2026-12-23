@@ -29,6 +29,7 @@ from sqlalchemy.engine import Engine
 from gexlens_engine.compute.coach_setups import LOCAL_TZ
 from gexlens_engine.compute.settle import trading_session_date
 from gexlens_engine.storage.meta import settings_table
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_news.anomaly_job import select_events
 from gexlens_news.bars import BarsRepository
 from gexlens_news.clusters import ClusterEvent
@@ -72,7 +73,10 @@ def read_levels(
             candidates.append((expiry, path))
     for expiry, path in sorted(candidates):
         try:
-            rows = pq.read_table(path, columns=["ts_min", *LEVEL_FIELDS]).to_pylist()
+            table = read_replaced(
+                path, lambda p: pq.read_table(p, columns=["ts_min", *LEVEL_FIELDS])
+            )
+            rows = table.to_pylist()
         except Exception:
             logger.exception("Levels partice %s nečitelná — zkusím další expiraci", path)
             continue

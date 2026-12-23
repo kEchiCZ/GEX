@@ -416,6 +416,51 @@ def plan_day_refill(
     )
 
 
+def plan_engine_backfill(
+    existing: Mapping[dt.datetime, StoredBar],
+    incoming: Sequence[Bar],
+    *,
+    measured: Mapping[dt.datetime, float],
+    front_since: dt.date | None,
+    prior_measured: Mapping[dt.datetime, float] | None = None,
+    prior_incoming: Iterable[Bar] = (),
+) -> tuple[list[Bar], list[RejectedBlock]]:
+    """Které bary doplnění enginu (start, re-backfill, díra setupu) zapsat (#1997).
+
+    Ověřuje po blocích jako oprava skriptem (`plan_day_refill`, minuty z tasty
+    nahrazuje): blok musí sedět na měřené minuty téže seance po stranách. Medián
+    přes celý den (`contract_mismatch`) pustil dvě chyby: partici bez měřených
+    minut (neděle 29. 11. 2026 dostala po rollu hodinu H7 mezi Z6) a den rollu,
+    kdy pipeline přepnula v první části dne a nový kontrakt měl většinu minut.
+
+    Blok bez měřené minuty téže seance (`no_edge`) rozhodne pravidlo rollu
+    (Rozhodnuto 22. 12.: B): zapíše se, jen když seance bloku leží **po** dni
+    `front_since`, od kterého je stažený kontrakt front (`front_since` v
+    `compute/expiry_calendar`). Den rollu se nepočítá, pipeline v něm přepíná až
+    během dne. Bez expirace (`front_since` None, kontrakt bez rollu) se zapíše.
+    Vrací bary k zápisu (seřazené) a nezapsané bloky.
+    """
+    plan = plan_day_refill(
+        existing,
+        incoming,
+        measured=measured,
+        replace_tasty=True,
+        prior_measured=prior_measured,
+        prior_incoming=prior_incoming,
+    )
+    by_ts = {bar.ts: bar for bar in incoming}
+    bars = list(plan.bars)
+    rejected: list[RejectedBlock] = []
+    for block in plan.rejected:
+        if block.reason == "no_edge" and (
+            front_since is None or trading_session_date(block.start) > front_since
+        ):
+            bars.extend(by_ts[block.start + offset * _MINUTE] for offset in range(block.minutes))
+        else:
+            rejected.append(block)
+    return sorted(bars, key=lambda bar: bar.ts), rejected
+
+
 #: Výrok o vyjmenované minutě (#1885): `replace` = přepíše se, `same_volume` =
 #: stažený bar má týž objem a minuta zůstane; ostatní = minuta se nezapíše a běh
 #: skončí chybou (`not_stored` minuta v partici chybí, `not_fetched` IBKR ji

@@ -244,3 +244,26 @@ Simulace 40 000 běhů (podíl ověření podle skutečné úspěšnosti):
   nebo označit), jinak fantom zůstane v kalendáři. Chybějící událost v kalendáři job nepozná.
 - Úrovně v T−60 jsou okamžité hodnoty 0DTE a do releasu se mění; dosah ± p75 je odhad, ne hranice
   (výchylka je nad p75 zhruba ve 21–23 % releasů).
+
+## Dodatek 2026-12-23: dohánějící položka kalendáře do shluku nejde (#1831)
+
+**Stav:** přijato 23. 12. 2026 (vlastník: varianta A)
+
+- **Kontext:** po výpadku úřadu FF vydá opožděný starší měsíc jako řádek téže řady bez odhadu
+  (dopad Medium) minutu před aktuálním releasem s odhadem (High). Shluk po minutě z nich dělal
+  dva shluky téhož pohybu trhu: 2025-12-16 13:29 + 13:30 (NFP), 2026-01-14 13:29 + 13:30 (PPI),
+  2026-01-22 14:59 + 15:00 (PCE), v `release_moves` 6 řádků navíc (3 shluky × ES/NQ), všechny bez
+  `surprise_sign`. Stejný vzor mají i neměřené rodiny (JOLTS 2025-12-09 14:59, New Home Sales
+  2026-02-20 14:59 a 2026-05-05 13:59).
+- **Rozhodnutí (A):** `releases.cluster_releases` vyřadí položku bez odhadu, kterou o minutu
+  později (`CATCH_UP_LEAD`) následuje release téže řady s odhadem. Headline a znaménko překvapení
+  aktuálního releasu se nemění, statistika velikosti v upozornění počítá pohyb jednou. Položka bez
+  odhadu, po které release téže řady s odhadem nepřijde (týdenní ADP v obou minutách), a řada
+  s odhadem v :59 (Richmond Manufacturing Index) zůstávají.
+- **Zamítnuto:** **B** sloučit položku do shluku aktuálního releasu (shluk by přestal znamenat
+  „releasy ve stejné minutě“, pro `release_moves` totéž co A); **C** nechat (3 dvojice ve
+  statistice velikosti).
+- **Důsledky:** dohánějící `actual` zůstává jen v `news_events`. `ReleaseMovesJob` jen upsertuje,
+  takže 6 řádků `release_moves` zmizelých shluků (`cluster_ts` 2025-12-16 13:29, 2026-01-14 13:29,
+  2026-01-22 14:59) se po nasazení smaže ručně podle klíče, po záloze PG. `release_hypotheses` se
+  nemaže, přepočte se při dalším běhu jobu (vyhodnocený úsek zůstává zmrazený).

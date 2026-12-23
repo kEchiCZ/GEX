@@ -17,6 +17,7 @@ který sdílí s trade větví CumΔ.
 """
 
 import datetime as dt
+import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -24,12 +25,17 @@ from typing import Literal
 from gexlens_engine.compute.marketclock import is_market_closed, outside_us_rth
 from gexlens_engine.compute.settle import session_bounds, trading_session_date
 
+logger = logging.getLogger(__name__)
+
 #: Ticho v US RTH, po kterém se přepojuje (s)
 SILENT_RTH_S = 180.0
 #: Ticho v Globexu mimo US RTH (s)
 SILENT_GLOBEX_S = 600.0
 #: Nejkratší rozestup dvou zásahů (s)
 RECONNECT_BACKOFF_S = 300.0
+#: Vynucených přepojení v jedné epizodě hlídače univerza (#2062): trvalé ticho
+#: jedné třídy přepojení nevyřeší a každé dělá díru všem instrumentům streamu
+MAX_EPISODE_RECONNECTS = 2
 
 
 @dataclass(frozen=True)
@@ -143,16 +149,22 @@ class SilentUniverseWatchdog:
     končí až tehdy, když eventy univerza chodily aspoň práh po posledním zásahu:
     snímek posledních hodnot po resubskripci sám nedokazuje, že univerzum žije,
     a bez toho by trvalé ticho dávalo alert každých 5 min a k reconnectu nedošlo.
+    Po `max_reconnects` přepojeních bez důkazu života hlídač v epizodě dál
+    nezasahuje (#2062): ticho jedné třídy přepojení nevyřeší a každé přepojení
+    dělá díru všem instrumentům streamu.
     Stav má každý instrument vlastní instanci, orchestraci tiku dělá `check_universes`.
     """
 
     symbol: str
     backoff_s: float = RECONNECT_BACKOFF_S
+    max_reconnects: int = MAX_EPISODE_RECONNECTS
     _expiry: str | None = None
     _armed_at: dt.datetime | None = None
     _last_action: dt.datetime | None = None
     _last_remedy: UniverseRemedy | None = None
     _in_episode: bool = False
+    _reconnects: int = 0
+    _gave_up: bool = False
 
     def check(
         self,
@@ -170,6 +182,9 @@ class SilentUniverseWatchdog:
         if expiry != self._expiry:
             self._expiry = expiry
             self._armed_at = now
+            # Nové univerzum (roll) dostane žebřík celý
+            self._reconnects = 0
+            self._gave_up = False
         if not connected:
             # Spadlé spojení řeší `run` sám a reconnect přihlásí celé univerzum
             return None
@@ -196,12 +211,27 @@ class SilentUniverseWatchdog:
             and (now - self._last_action).total_seconds() < self.backoff_s
         ):
             return None
+        elif self._reconnects >= self.max_reconnects:
+            # 18. 12. 2026 mlčela třída vypořádaná v SOQ a 55 přepojení do rollu
+            # nic nezměnilo (#2062). Další zásah až v nové epizodě: s důkazem
+            # života, po zavřeném trhu nebo se změnou expirace.
+            if not self._gave_up:
+                self._gave_up = True
+                logger.warning(
+                    "Hlídač opčního univerza (#1604): opční řetěz %s mlčí i po %d "
+                    "přepojeních — další zásah až s novou epizodou (#2062)",
+                    self.symbol,
+                    self._reconnects,
+                )
+            return None
         else:
             remedy = "resubscribe"
         first = not self._in_episode
         self._in_episode = True
         self._last_action = now
         self._last_remedy = remedy
+        if remedy == "reconnect":
+            self._reconnects += 1
         window = "US RTH" if not outside_us_rth(now) else "Globex"
         step = (
             "cílená resubskripce univerza"
@@ -221,6 +251,8 @@ class SilentUniverseWatchdog:
     def _end_episode(self) -> None:
         self._in_episode = False
         self._last_remedy = None
+        self._reconnects = 0
+        self._gave_up = False
 
 
 @dataclass(frozen=True)

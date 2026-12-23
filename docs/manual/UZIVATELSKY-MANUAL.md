@@ -34,7 +34,7 @@ GEXLens je aplikace pro intradenní tradery futures opcí (ES, NQ a další CME 
 
 - **Heatmapa čas × strike** — barevná mapa opčního positioningu přes celý obchodní den. Zelená (teal) = call strana, červená = put strana. Devět přepínatelných metrik (**Mode**: OI, Vol OTM/ITM, Vol ±, OI+OTM, OI−ITM, OI±All, VEX, VEX ±) a čtyři škály (**Scale**: Linear, √, Log, Pow⅓).
 - **GEX úrovně** — automaticky počítaný **flip** (zero-gamma), **call wall**, **put wall**, **centroid** a **Max Pain**, vykreslované jako časové linie i horizontální úrovně s cenovkami, přepočítávané každou minutu. Volitelné **Walls** módy (Peak/Center/Smooth/Flip/Ridge vše/Ridge dominantní) a preset **✦ Čistý pohled** (dominantní hřeben + Max Pain + cena jedním kliknutím).
-- **Multi-instrument** — watchlist v sidebaru: přidej ticker (ES, NQ, RTY…) a engine ho začne sbírat **do několika sekund**; svíčky a Vol panel se zpětně doplní za celý den, opční data (OI, Greeks) běží od momentu přidání. Kliknutím přepínáš celou aplikaci.
+- **Multi-instrument** — watchlist v sidebaru: přidej ticker (ES, NQ, RTY…) a engine ho začne sbírat **do několika sekund**; svíčky a Vol panel se zpětně doplní za celý den, opční data (OI, Greeks) běží od momentu přidání. Kliknutím přepínáš celou aplikaci. Akcie a ETF (QQQ, SPY…) ve watchlistu obstará tastytrade jako **trvalý ad-hoc pohled** (chip „ad-hoc · tastytrade“): nejbližší expirace, bez levels, flows a Cum Δ, bez IBKR market data lines; drží se, dokud symbol z watchlistu neodebereš (#2065).
 - **Více expirací najednou** — vedle aktivního řetězu se sbírá i následující expirace (čtení positioningu příští seance) a pravý profil umí **Σ souhrn přes expirace**.
 - **Živý tok** — kumulativní delta flow opcí (Cum Δ; od mechaniky v6 jen z tisků se stranou agresora od burzy, dny před v6 se nekreslí a směr z nich čti z linky CVD podkladu, kap. 8) + **Δ Flow C/P** (tok zvlášť za call/put stranu).
 - **ΔOI vs. včera** — kde přes noc přibyly/ubyly otevřené pozice (tooltip profilu).
@@ -599,6 +599,11 @@ Linka má **vlastní měřítko** — čte se tvar a strana od nuly, ne výška 
 legenda „· CVD podkladu“, pod crosshairem „· CVD …“. Popisek **„· osa od X“**:
 kumulativ se resetuje na open Globex seance (17:00 CT), první minuta osy ale už
 nese nasčítaný tok — výchylku čti proti této hodnotě, ne proti nule.
+Minuta, kdy spojení s tastytrade nebylo celou dobu bez výpadku (reconnect, odpojení),
+je **mezera**: linka se přeruší, pod crosshairem CVD chybí a další minuta pokračuje
+od poslední měřené úrovně (#2077). Částečná minuta se nezapočítá, protože by tok
+podhodnotila. Mezerou je i první minuta po startu enginu a minuta rollu kontraktu.
+Minuta bez obchodů při spojení bez výpadku je 0.
 Popisek „od HH:MM“ (engine startoval uprostřed seance) popisuje kap. 15 (catch-up).
 V **Daily** je bod dne **tok celé seance** = úroveň z konce obchodování (součet minut; pauza Globexu ani restart enginu ho neposunou, #1633), den bez CVD je mezera. Na starších dnech, kdy restart enginu uprostřed seance intradenní linku shodil k nule (do #1603), proto Daily ukazuje víc než poslední bod intradenního grafu. Linka se živě posouvá **každou minutu**. Zůstává i v timeframu **5m a víc**
 (koš ukazuje poslední hodnotu; popisek panelu „od HH:MM“ zůstává také) a v playbacku
@@ -1037,8 +1042,9 @@ Feed je od srpna 2026 **kartový**: každá zpráva je karta s kategorií,
 relativním stářím („před 16 s"), typem, důležitostí, skóre klasifikace
 a hlavně **naměřeným dopadem** — `Δ5m −16,5 bp` říká, o kolik se trh po
 zprávě skutečně pohnul v párovacím okně (barva dle znaménka; tooltip nese
-všechna okna a ⚠, když do okna spadl jiný významný event a pohyb nejde
-přičíst téhle zprávě). Dopad se měří pro aktivní symbol (ES/NQ). Nahoře
+všechna okna a ⚠, když do měřeného úseku spadl jiný významný event a pohyb nejde
+přičíst téhle zprávě; u odložené reakce na zprávu při zavřeném trhu kazí okno i jiná
+zpráva v uzavírce před otevřením, #1709). Dopad se měří pro aktivní symbol (ES/NQ). Nahoře
 řádek **Stav: RiskOn/RiskOff · trend ↑/↓/→**. Plný text zprávy je přímo
 na kartě; opravy klasifikace (⚠ u titulku) zůstávají.
 
@@ -1689,7 +1695,7 @@ Druhy alertů (sloupec **Telegram** = přepínač v Settings → Notifikace a je
 | **Disk limit** | Obsazení dat překročilo limit ze Settings → Engine (hranově, jednou za překročení, #949). Nezaměňovat s alertem **disk_space** (volné místo disku pod 15 / 5 GB + výpis největších tabulek) | Dochází místo na disku (zap.) |
 | **OI nedorazilo** | IBKR nedodalo Open Interest — GEX vrstvy jedou dočasně z volume (viz Řešení potíží) | Chybí OI (zap.) |
 | **Křídla OI z tasty neobnovena** (#1611) | Ani hodinu po publikaci CME (07:00 CT) se OI striků mimo obálku IBKR z tastytrade neliší od předchozího obchodního dne — OI zdi, Max Pain a P/C nesou z poloviny předchozí publikaci (typicky výpadek tastytrade přes noc, kdy tastytrade novou publikaci přebírá). Jednou za den, jen v obchodní den při otevřeném trhu | Chybí OI (zap.) |
-| **Instrument nejde spustit** | Ticker z watchlistu není futures s opčním řetězem (např. akcie) — engine to zkusí znovu za 30 minut | Instrument nejde spustit (zap.) |
+| **Instrument nejde spustit** | Futures z watchlistu se nepodařilo založit v IBKR (podklad nebo řetěz nenalezen) — engine to zkusí znovu za 30 minut. Akcie a ETF tenhle alert nedávají, obstará je tastytrade (#2065) | Instrument nejde spustit (zap.) |
 | Obálka na stropu | Pásmo strikes dosáhlo maxima šířky — vzdálený okraj se posouvá za cenou | Diagnostika modelu (vyp.) |
 | **Svíčky se přestaly kreslit** | Real-time bary z TWS nechodí při otevřeném trhu (mrtvé TWS farmy po noční přestávce) — i když stojí i cena, to je zamrzlý stream (v1.31, #1347); pomáhá restart TWS, díra se po návratu doplní sama | Svíčky nechodí (vyp.) |
 | Svíčky zase jedou | Bary se vrátily — díra ve svíčkách se doplní backfillem | Svíčky nechodí (vyp.) |
@@ -1983,12 +1989,16 @@ kontrakt) prodělá na stopu víc, než kolik vydělá několik výher s těsný
 stopem — proto rozhoduje řádek **Účet**, kde sizing (#1185) velikost pozice
 podle stopu srovná.
 
-**Rozdělení obchodovatelné / stínové / bez risk pravidel.** Tabulka pod
+**Rozdělení obchodovatelné / stínové / před risk pravidly.** Tabulka pod
 dlaždicemi rozdělí tentýž souhrn (pořád 1 kontrakt na setup) podle verdiktu
-risk pravidel:
+risk pravidel. Význam skupin říká i krátký text pod tabulkou, protože na telefonu
+se tooltip neukáže (#2041):
 - **Obchodovatelné** — setupy, které by se reálně zobchodovaly (stop v rozpočtu, brzdy neaktivní, šablona s prokázaným edge);
 - **Stínové** — setup vznikl a měří se, ale neobchoduje se; tooltip řádku nese počty podle důvodu (brána šablony, strop stopů šablony, stop nad rozpočtem, brzdy);
-- **Bez risk pravidel** — setupy z doby před 15. 9. 2026, verdikt u nich neexistuje.
+- **Před risk pravidly (do 15. 9. 2026)** — setupy z doby před risk pravidly, verdikt u nich neexistuje. Prázdný řádek se nekreslí (v mechanice v6 žádný takový setup není).
+
+Tentýž obchod dvou šablon (stejný vstup, stop i cíl) se v součtech počítá za každou
+šablonu (#2042, rozhodnutí A 21. 12.), takže den s takovou dvojicí nese obchod dvakrát.
 
 **Účet 50k — co by reálně vydělal účet** (řádek se zeleným pruhem): jen
 **obchodovatelné** uzavřené setupy s kontrakty ze serverového sizingu —
@@ -2002,14 +2012,19 @@ bumpu na mechaniku v6 souhrn výchozí počítá jen setupy s reálným poplatke
 výsledek v reálných mikro dolarech ukazuje Knihovna (čistě v $) a USD simulace.
 
 **Denní statistika seance** (obrazovka Setupy): nad seznamem je souhrn dnešního
-dne — kolik obchodů proběhlo, kolik úspěšných a kolik ztrátových, úspěšnost
-v %, největší ziskový a největší ztrátový obchod, od v1.12 **Σ dnes hrubě** —
+dne — **Uzavřeno v seanci** (počet uzavřených, k tomu „+ N aktivní“), kolik
+úspěšných a kolik ztrátových, úspěšnost v %, největší ziskový a největší ztrátový
+obchod, **Σ R dnes** (hlavní metrika, ADR-0030; #2041), od v1.12 **Σ dnes hrubě** —
 denní bilance v dolarech (na 1 kontrakt, stejná konvence jako hrubý výsledek
 v souhrnu: zisk zeleně, ztráta červeně), od v1.23 **poplatky dnes** a
 **Účet dnes čistě** (jen obchodovatelné setupy dne), **kolik procent účtu se
 vydělalo nebo prodělalo** (hrubě, 1 kontrakt) a **kolik procent bylo
 maximálně v riziku**. Řez je podle **Globex seance**, ne kalendářního dne,
-takže nedělní večer patří pondělí. První dlaždice **Seance** ukazuje, ke
+takže nedělní večer patří pondělí. Uzavřený setup patří seanci **uzavření**:
+setup vzniklý večer v předchozí seanci a uzavřený v noci je v dnešních číslech,
+i když v tabulce řazené podle vzniku leží u včerejška (text pod dlaždicemi to říká).
+Aktivní setup patří seanci vzniku. Dolary váží každý setup šířkou jeho stopu
+(R × stop × hodnota bodu), proto se pořadí dne v dolarech a v Σ R může lišit. První dlaždice **Seance** ukazuje, ke
 kterému obchodnímu dni čísla patří; po 17:00 CT se blok sám přenačte na novou
 seanci (do minuty), i když zrovna nevznikl žádný setup.
 

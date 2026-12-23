@@ -9,7 +9,8 @@
 * **potvrzená** změna stavu expiruje aktivní signály (unconfirmed jen
   badge v UI, SPEC 6.3) — `expiry_ts` je lifecycle pole, `inputs` immutable,
 * vyhodnocení à la prediction outcomes: realizovaný pohyb v oknech po
-  signálu → `signal_outcomes` (srovnání NEWS vs. COMBINED edge),
+  signálu → `signal_outcomes` (srovnání NEWS vs. COMBINED edge), měřený
+  touž čistou funkcí jako reakce zprávy (`signal_window_return`, #1796),
 * rozpad odpadlých kandidátů po filtrech do logu (#453) — prázdná `signals`
   jinak vypadá stejně jako rozbitý job.
 """
@@ -35,6 +36,7 @@ from gexlens_engine.compute.cumdelta import (
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.settle import history_expiry_settle
 from gexlens_engine.storage.parquet_store import FLOW_SCHEMA
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_engine.storage.sentiment import (
     news_classifications,
     news_events,
@@ -45,7 +47,13 @@ from gexlens_engine.storage.sentiment import (
 from gexlens_news.bars import BarsRepository
 from gexlens_news.model_stats import surprise_bucket
 from gexlens_news.predictions import DEFAULT_PRIMARY_WINDOW_MIN
-from gexlens_news.reactions import DEFAULT_WINDOWS
+from gexlens_news.reactions import (
+    DEFAULT_WINDOWS,
+    SETTLE_MARGIN,
+    Bar,
+    compute_reactions,
+    last_closed_before,
+)
 from gexlens_news.signal_engine import (
     BucketStats,
     GexContext,
@@ -70,6 +78,33 @@ CONTEXT_MAX_LAG = dt.timedelta(minutes=2)
 REJECT_STATE = "stav"  # stav není RiskOn/RiskOff, negeneruje se vůbec
 REJECT_DEDUP = "dedup"  # týž (event, mode) už signál založil
 REJECT_CLOSED = "trh zavřený"  # mimo obchodní dobu (#968)
+
+
+def signal_window_return(
+    bars: Sequence[Bar], ts: dt.datetime, window: int, now: dt.datetime
+) -> float | None:
+    """Výnos okna `window` po signálu v bp, nebo None (zatím nebo vůbec nejde změřit).
+
+    Tatáž čistá funkce jako reakce zprávy (`compute_reactions`, #1502 = V2, #1796):
+    základ je close posledního baru uzavřeného nejpozději v čase signálu, konec
+    je close posledního baru minut [M, M + w), kde M je minuta signálu. Měří se až
+    `SETTLE_MARGIN` po konci okna, poslední bar už tedy není provizorní kopie
+    rozdělané minuty (ADR-0005). Do #1796 byl základem bar minuty signálu
+    (cena až po signálu) a koncem bar M + w, vyhodnocený ještě před uzavřením.
+    Výsledek nemá signál bez souvislého trhu kolem sebe (#1796):
+    - základ musí být bar minuty M − 1. Signál v první minutě po otevření by jinak
+      měl základ před uzavírkou a výnos by obsahoval gap, který obchodovat nemohl;
+      díra v barech před signálem je mezera, ne starší cena;
+    - po signálu trh zavřel dřív, než přišel další bar (odložená reakce).
+    """
+    ordered = sorted(bars, key=lambda bar: bar.ts)
+    base = last_closed_before(ordered, ts)
+    if base is None or base.ts != ts.replace(second=0, microsecond=0) - dt.timedelta(minutes=1):
+        return None
+    reactions = compute_reactions(ts, ordered, windows=(window,), now=now)
+    if not reactions or reactions[0].deferred:
+        return None
+    return reactions[0].ret_bp
 
 
 def _partition_days(now: dt.datetime) -> list[dt.date]:
@@ -100,7 +135,7 @@ def _read_rows(
     for path in paths:
         if not path.exists():
             continue
-        table = pq.read_table(path, columns=columns, schema=schema)
+        table = read_replaced(path, lambda p: pq.read_table(p, columns=columns, schema=schema))
         rows.extend(
             row for row in table.to_pylist() if row["ts_min"] is not None and row["ts_min"] <= now
         )
@@ -412,20 +447,16 @@ class SignalJob:
             for window in DEFAULT_WINDOWS:
                 if (int(row.id), window) in existing:
                     continue
-                window_end = ts + dt.timedelta(minutes=window)
-                if window_end > now:
-                    continue  # okno ještě neuzavřené
+                window_end = ts.replace(second=0, microsecond=0) + dt.timedelta(minutes=window)
+                if window_end + SETTLE_MARGIN > now:
+                    continue  # poslední bar okna ještě není uzavřený (#1796)
                 if bars is None:
                     bars = self._bars.load_range(
                         row.symbol, ts - dt.timedelta(minutes=5), ts + dt.timedelta(minutes=65)
                     )
-                start_bar = max((b for b in bars if b.ts <= ts), key=lambda b: b.ts, default=None)
-                end_bar = max(
-                    (b for b in bars if b.ts <= window_end), key=lambda b: b.ts, default=None
-                )
-                if start_bar is None or end_bar is None or start_bar.ts == end_bar.ts:
+                ret_bp = signal_window_return(bars, ts, window, now)
+                if ret_bp is None:
                     continue
-                ret_bp = (end_bar.close - start_bar.close) / start_bar.close * 10_000
                 realized = 1 if ret_bp > 0 else -1 if ret_bp < 0 else 0
                 wanted = 1 if row.direction == "long" else -1
                 with self._engine.begin() as conn:
