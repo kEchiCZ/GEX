@@ -35,6 +35,7 @@ from gexlens_engine.compute.cumdelta import (
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.settle import history_expiry_settle
 from gexlens_engine.storage.parquet_store import FLOW_SCHEMA
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_engine.storage.sentiment import (
     news_classifications,
     news_events,
@@ -100,7 +101,7 @@ def _read_rows(
     for path in paths:
         if not path.exists():
             continue
-        table = pq.read_table(path, columns=columns, schema=schema)
+        table = read_replaced(path, lambda p: pq.read_table(p, columns=columns, schema=schema))
         rows.extend(
             row for row in table.to_pylist() if row["ts_min"] is not None and row["ts_min"] <= now
         )

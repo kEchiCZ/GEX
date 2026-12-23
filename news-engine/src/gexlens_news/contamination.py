@@ -23,6 +23,7 @@ import pyarrow.parquet as pq
 from sqlalchemy import bindparam, select, update
 from sqlalchemy.engine import Connection, Engine
 
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_engine.storage.sentiment import news_events, news_reactions
 from gexlens_news.bars import BARS_SUBDIR
 from gexlens_news.reaction_job import (
@@ -69,7 +70,8 @@ class FirstBars:
             stamps: list[dt.datetime] = []
             if path.exists():
                 self.partition_reads += 1
-                column = pq.read_table(path, columns=["ts_min"]).column("ts_min").to_pylist()
+                table = read_replaced(path, lambda p: pq.read_table(p, columns=["ts_min"]))
+                column = table.column("ts_min").to_pylist()
                 stamps = sorted(_utc(ts) for ts in column if ts is not None)
             self._days[key] = stamps
         return self._days[key]

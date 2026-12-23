@@ -27,6 +27,7 @@ from gexlens_api.candles import partials_from_frame
 # compute/settle; API ji jen re-exportuje pro své testy a konzumenty (#638)
 from gexlens_engine.compute.settle import session_bounds
 from gexlens_engine.config import Settings
+from gexlens_engine.storage.partition_read import read_replaced
 
 logger = logging.getLogger(__name__)
 
@@ -410,4 +411,4 @@ class DataRepository:
         resolved = self._resolve(path)
         if not resolved.exists():
             raise PartitionNotFoundError(str(path))
-        return pd.read_parquet(resolved)
+        return read_replaced(resolved, pd.read_parquet)
