@@ -1,0 +1,29 @@
+# Snímek teď do repa restic serveru z požadavku sync_snapshot (F19b #2067, ADR-0063 body 4
+# a 13): krátkodobý kontejner ops v revizi image běžícího API se stropem cpus 1.0, výsledek
+# s id snímku přes PUT /instance/requests/sync_snapshot. Stálý proces ops není.
+# Spouští ji gexlens-sync-snapshot.path (zápis požadavku) a start systému. Instaluje a zapíná
+# scripts/server/bootstrap.sh.
+# Běží jako gex se skupinami docker a gexlens (gid 10001) z databáze skupin; do data/ nepíše,
+# requests/ je pro gex jen ke čtení (#1850). Snímek běží v kontejneru jako uid 10001.
+# TimeoutStartSec pokryje 2 snímky po 60 min a čekání na API (MaxRounds, RunTimeoutMinutes
+# a ApiWaitMinutes ve skriptu), aby výsledek zapsal skript, ne systemd.
+# StartLimitIntervalSec=0: službu spouští i její vlastní zápisy stavu a opakovaný POST; výchozí
+# limit 5 startů za 10 s by .path natrvalo vyřadil (unit-start-limit-hit) a požadavky by
+# zůstaly otevřené. Smyčka nehrozí: bez otevřeného požadavku služba hned skončí a nic nezapíše.
+# Log: journalctl -u gexlens-sync-snapshot
+[Unit]
+Description=GEXLens: snímek teď do repa restic serveru z požadavku sync_snapshot (F19b #2067)
+After=docker.service
+Requires=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=gex
+WorkingDirectory=/srv/gexlens
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/pwsh -NoProfile -File /srv/gexlens/scripts/sync-snapshot.ps1
+TimeoutStartSec=140min
+
+[Install]
+WantedBy=multi-user.target

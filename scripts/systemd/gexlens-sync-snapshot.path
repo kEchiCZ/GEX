@@ -1,0 +1,18 @@
+# Snímek teď na serveru (F19b #2067, Rozhodnuto 22. 12. v #1094, 2 A): zápis požadavku
+# sync_snapshot (data/local/requests/sync_snapshot.json, POST /instance/requests z PC) spustí
+# gexlens-sync-snapshot.service (scripts/sync-snapshot.ps1). Adresář requests/ zakládá API
+# prvním požadavkem; dokud chybí, systemd hlídá nejbližší existující nadřazený. API píše přes
+# dočasný soubor a přejmenování, PathChanged= to zachytí. Spouští ji i vlastní zápis stavu
+# služby přes API: běh během běhu systemd sloučí, po konci služba uzavřený požadavek přeskočí.
+# Instaluje a zapíná scripts/server/bootstrap.sh (UNITS_ENABLE); `systemctl enable` zapne přes
+# Also= i spuštění služby po startu systému (uzavře požadavek přerušený restartem).
+[Unit]
+Description=GEXLens: hlídá požadavek snímku teď pro synchronizaci (F19b #2067)
+
+[Path]
+PathChanged=/srv/gexlens/data/local/requests/sync_snapshot.json
+Unit=gexlens-sync-snapshot.service
+
+[Install]
+WantedBy=multi-user.target
+Also=gexlens-sync-snapshot.service

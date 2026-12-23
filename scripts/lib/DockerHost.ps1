@@ -636,6 +636,49 @@ function Resolve-LoginRequestResult($Request, $Step, [string]$TargetReason) {
     $null
 }
 
+# Co udělat s požadavkem snímku teď na startu služby (F19b #2067) — čistá funkce kvůli testům.
+# $Request = requests/sync_snapshot.json přes ConvertFrom-Json ($null = žádný), $Busy = jména
+# běžících kontejnerů ops: gex-ops-snapshot (sync-snapshot.ps1) a gex-ops-nightly (noční záloha
+# F7b #1805 se jménem jako na PC v backup-nightly.ps1; repo snímek sdílí s ní). Vrací @{ Action; Detail }:
+#   none         žádný otevřený požadavek (služba se spouští i po vlastním zápisu stavu přes API)
+#   interrupted  požadavek `running` na startu: systemd druhý běh téže služby nepustí, takže
+#                předchozí běh skončil bez výsledku (restart serveru, pád služby) → failed
+#   busy         běží noční záloha nebo jiný snímek → failed s důvodem, repo beze změny
+#   run          snímek teď
+function Resolve-SnapshotStart($Request, [string[]]$Busy = @()) {
+    $result = { param($Action, $Detail) [pscustomobject]@{ Action = $Action; Detail = $Detail } }
+    if (-not (Test-HostRequestOpen $Request 'sync_snapshot')) { return & $result 'none' $null }
+    if ("$($Request.state)" -eq 'running') {
+        return & $result 'interrupted' 'snímek přerušen bez výsledku (restart serveru nebo pád služby) — pošli požadavek znovu'
+    }
+    if ($Busy -contains 'gex-ops-nightly') { return & $result 'busy' 'běží noční záloha (gex-ops-nightly) — snímek až po jejím konci' }
+    if ($Busy -contains 'gex-ops-snapshot') { return & $result 'busy' 'běží jiný snímek (gex-ops-snapshot)' }
+    & $result 'run' $null
+}
+
+# Výsledek `python -m gexlens_api.ops snapshot` → stav požadavku (F19b #2067) — čistá funkce kvůli
+# testům. $ExitCode, $Out a $Err z Invoke-Native (-1 = nedoběhl do limitu nebo docker nejde
+# spustit). Vrací @{ State; Detail }: done s id snímku (64 hex, poslední řádek stdout
+# `{"snapshot_id": …}`), jinak failed s důvodem (řádek „Snímek selhal: …“ z ops, jinak konec stderr).
+function Resolve-SnapshotResult([int]$ExitCode, [AllowNull()][string]$Out, [AllowNull()][string]$Err, [int]$TimeoutMinutes) {
+    $result = { param($State, $Detail) [pscustomobject]@{ State = $State; Detail = $Detail } }
+    $errLines = @("$Err" -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $lastErr = $errLines | Select-Object -Last 1
+    if ($ExitCode -eq -1) {
+        if ("$Err" -match 'bez odpovědi do') { return & $result 'failed' "snímek nedoběhl do $TimeoutMinutes min (kontejner odstraněn)" }
+        return & $result 'failed' "docker nejde spustit: $lastErr"
+    }
+    if ($ExitCode -eq 0) {
+        $last = "$Out" -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Last 1
+        $id = try { "$(($last | ConvertFrom-Json -ErrorAction Stop).snapshot_id)" } catch { '' }
+        if ($id -cmatch '^[0-9a-f]{64}$') { return & $result 'done' $id }
+        return & $result 'failed' "ops snapshot nevrátil id snímku: $last"
+    }
+    $why = $errLines | Where-Object { $_.StartsWith('Snímek selhal: ') } | Select-Object -Last 1
+    if ($why) { return & $result 'failed' $why.Substring('Snímek selhal: '.Length) }
+    & $result 'failed' "ops snapshot skončil s kódem ${ExitCode}: $lastErr"
+}
+
 # Poslat upozornění „IBKR na serveru čeká na přihlášení“? (#1976, AGENTS.md: zavřený trh =
 # žádná upozornění na chybějící data) Jednou za čekání a jen při otevřeném trhu: když Gateway
 # zastaví o víkendu, upozornění odejde při prvním kroku po otevření. Role aktivní plyne z cíle

@@ -63,8 +63,9 @@ readonly STATE_DIR=/etc/gexlens
 readonly CLOSED_MARKER=$STATE_DIR/public-ssh-closed
 readonly PWSH_VERSION=7.6.9 UV_VERSION=0.11.26
 # Jednotky zapnuté bootstrapem: úklid Dockeru (#1567), služba Gateway (#1850, Rozhodnuto 10. 12. v #1094, 4 A),
-# její časovač každých 5 min (#1976, Rozhodnuto 12. 12. v #1094, 2 A) a hlídač serveru (#1806)
-readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer gexlens-gateway.path gexlens-gateway.timer gexlens-watchdog.timer)
+# její časovač každých 5 min (#1976, Rozhodnuto 12. 12. v #1094, 2 A), hlídač serveru (#1806) a snímek teď
+# z požadavku sync_snapshot (F19b #2067, Rozhodnuto 22. 12. v #1094, 2 A)
+readonly UNITS_ENABLE=(gexlens-docker-cleanup.timer gexlens-gateway.path gexlens-gateway.timer gexlens-watchdog.timer gexlens-sync-snapshot.path)
 # Pravidlo sudo hlídače serveru (#1806, Rozhodnuto 14. 12. v #1094, 2 A): jen restart zaseknutého Dockeru
 readonly WATCHDOG_SUDOERS=/etc/sudoers.d/gexlens-watchdog
 
