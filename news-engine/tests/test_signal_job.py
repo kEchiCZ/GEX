@@ -19,8 +19,14 @@ from gexlens_engine.storage.sentiment import (
     signal_outcomes,
     signals,
 )
+from gexlens_news.reactions import Bar
 from gexlens_news.sentindex import half_life_minutes
-from gexlens_news.signal_job import SignalJob, cum_delta_slope, load_gex_context
+from gexlens_news.signal_job import (
+    SignalJob,
+    cum_delta_slope,
+    load_gex_context,
+    signal_window_return,
+)
 
 NOW = dt.datetime(2026, 7, 29, 14, 0, tzinfo=dt.UTC)
 
@@ -208,28 +214,90 @@ def test_outcomes_measured_from_bars_after_windows_close(tmp_path: Path) -> None
     engine = make_db(tmp_path)
     seed_event(engine, 1)
     seed_bucket(engine)
-    # Bary: cena 7450 při signálu, 7460 po 5 minutách → +13.4 bp → long correct
+    # Základ = close baru NOW−1 (7450), okno 5 = bary minut NOW … NOW+4, konec
+    # = close baru NOW+4 (7460) → +13.4 bp → long correct; bar NOW+5 už do okna nepatří
     write_bars(
         tmp_path,
         [
             (NOW - dt.timedelta(minutes=1), 7450.0),
             (NOW + dt.timedelta(minutes=1), 7452.0),
-            (NOW + dt.timedelta(minutes=5), 7460.0),
+            (NOW + dt.timedelta(minutes=4), 7460.0),
+            (NOW + dt.timedelta(minutes=5), 7400.0),
         ],
     )
     job = SignalJob(engine, tmp_path, symbols=("ES",))
     assert job.run(NOW, states={"ES": "RiskOn"}) == 1
 
-    # Po uzavření okna +5 min se outcome spočítá; delší okna ještě ne
+    def by_window() -> dict[int, Any]:
+        with engine.connect() as conn:
+            outcomes = conn.execute(select(signal_outcomes)).fetchall()
+        return {int(o.window_min): o for o in outcomes}
+
+    # V NOW+5 je bar NOW+4 právě uzavřený, ale bez rezervy SETTLE_MARGIN se neměří (#1796)
+    job.run(NOW + dt.timedelta(minutes=5), states={"ES": "RiskOn"})
+    assert 5 not in by_window()
+
+    # Po uzavření okna +5 min s rezervou se outcome spočítá; delší okna ještě ne
     job.run(NOW + dt.timedelta(minutes=6), states={"ES": "RiskOn"})
-    with engine.connect() as conn:
-        outcomes = conn.execute(select(signal_outcomes)).fetchall()
-    by_window = {int(o.window_min): o for o in outcomes}
-    assert 5 in by_window
-    assert 60 not in by_window
-    outcome = by_window[5]
+    outcomes = by_window()
+    assert 5 in outcomes
+    assert 60 not in outcomes
+    outcome = outcomes[5]
     assert outcome.correct is True or outcome.correct == 1
     assert float(outcome.ret_bp) == pytest.approx((7460.0 - 7450.0) / 7450.0 * 10_000, rel=1e-6)
+
+
+def _bar(ts: dt.datetime, close: float) -> Bar:
+    return Bar(ts=ts, open=close, high=close, low=close, close=close, volume=1.0)
+
+
+def test_signal_uprostred_minuty_nema_v_zakladu_cenu_po_signalu() -> None:
+    # Signál v 14:00:30: bar 14:00 končí v 14:01, jeho close je cena až po signálu
+    ts = NOW + dt.timedelta(seconds=30)
+    bars = [
+        _bar(NOW - dt.timedelta(minutes=1), 7450.0),
+        _bar(NOW, 7470.0),
+        _bar(NOW + dt.timedelta(minutes=1), 7460.0),
+    ]
+    later = NOW + dt.timedelta(minutes=10)
+    # Okno 1 = bar minuty signálu: od základu 7450 k jeho close 7470
+    assert signal_window_return(bars, ts, 1, later) == pytest.approx(20 / 7450 * 10_000)
+    # Okno 5 končí posledním barem minut 14:00–14:04 (14:01, 7460)
+    assert signal_window_return(bars, ts, 5, later) == pytest.approx(10 / 7450 * 10_000)
+    # Před uzavřením okna s rezervou se neměří
+    assert signal_window_return(bars, ts, 5, NOW + dt.timedelta(minutes=5)) is None
+
+
+def test_signal_v_prvni_minute_po_otevreni_nema_vysledek() -> None:
+    # Pauza 22:00–23:00 UTC, signál v 23:00:14: poslední uzavřený bar je 21:59 před
+    # pauzou; výnos od něj by obsahoval gap otevření, který signál obchodovat nemohl
+    reopen = dt.datetime(2026, 12, 15, 23, 0, tzinfo=dt.UTC)
+    bars = [_bar(reopen - dt.timedelta(minutes=61), 7400.0)] + [
+        _bar(reopen + dt.timedelta(minutes=m), 7450.0 + m) for m in range(10)
+    ]
+    ts = reopen + dt.timedelta(seconds=14)
+    assert signal_window_return(bars, ts, 5, reopen + dt.timedelta(minutes=20)) is None
+
+
+def test_signal_po_dire_v_barech_nema_vysledek() -> None:
+    # Bar minuty M − 1 chybí: starší bar by byl zmrzlá cena, výsledek zůstane mezerou
+    bars = [_bar(NOW - dt.timedelta(minutes=3), 7450.0), _bar(NOW, 7455.0)] + [
+        _bar(NOW + dt.timedelta(minutes=m), 7455.0 + m) for m in range(1, 6)
+    ]
+    assert signal_window_return(bars, NOW, 5, NOW + dt.timedelta(minutes=10)) is None
+
+
+def test_signal_pred_uzavirkou_bez_dalsiho_baru_nema_vysledek() -> None:
+    # Signál v poslední minutě před pauzou: bar jeho minuty (14:00) ještě je, další
+    # přijde až po otevření. `compute_reactions` to bere jako odloženou reakci
+    # a mezera přes uzavírku není pohyb po signálu.
+    ts = NOW + dt.timedelta(seconds=30)
+    bars = [
+        _bar(NOW - dt.timedelta(minutes=1), 7450.0),
+        _bar(NOW, 7455.0),
+        _bar(NOW + dt.timedelta(hours=1), 7500.0),
+    ]
+    assert signal_window_return(bars, ts, 5, NOW + dt.timedelta(hours=3)) is None
 
 
 def test_gex_context_loader(tmp_path: Path) -> None:
