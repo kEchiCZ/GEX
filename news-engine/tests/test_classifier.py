@@ -571,6 +571,8 @@ def test_podobne_formulace_bez_cla_zustavaji_1(title: str) -> None:
 def test_kategorie_z_predmetu_titulku() -> None:
     assert classify_category("FOMC Statement") == "FED"
     assert classify_category("Core PCE Price Index m/m") == "MACRO_INFLATION"
+    # Personal Income and Outlays nese PCE i bez slova PCE (#1719)
+    assert classify_category("Personal Income and Outlays, November 2026") == "MACRO_INFLATION"
     assert classify_category("Crude Oil Inventories") == "ENERGY"
     # Holé „inflation“ v souhrnu trhu není MACRO_INFLATION
     assert classify_category("Gold edges higher as inflation worries linger") == "OTHER"
