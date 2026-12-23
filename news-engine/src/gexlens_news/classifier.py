@@ -509,9 +509,11 @@ YIELDS = _rx(
 )
 YIELDS_NOISE = _rx(r"\b(?:etfs?|dividends?|payouts?|covered\ calls?|high-yield)\b")
 INFLATION = _rx(r"\binflation\b")
-#: Inflace jako předmět (data, report) — holé „inflation“ je v každém textu o Fedu
+#: Inflace jako předmět (data, report) — holé „inflation“ je v každém textu o Fedu;
+#: Personal Income and Outlays (BEA) nese PCE i bez slova PCE v titulku (#1719)
 INFLATION_SUBJECT = _rx(
     rf"{_CPI}|\b(?:core\ )?pce\b|\b(?:core\ )?ppi\b|consumer\ prices|producer\ prices|"
+    r"personal\ income\ and\ outlays|"
     r"price\ index|inflation\ (?:data|report|rate|reading|figures|print|numbers|expectations|"
     r"rose|rises|fell|falls|accelerat\w*|cool\w*|slow\w*|eas\w*|jump\w*|surge\w*|hotter|cooler)"
 )

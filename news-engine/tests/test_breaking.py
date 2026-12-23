@@ -113,6 +113,8 @@ def test_every_category_has_explicit_group() -> None:
         # předmět bez tématu → téma z celého titulku
         ("Stocks slide as Iran tensions rise", "iran"),
         ("US CPI rises 0.3% in September, core CPI 0.2%", "inflation"),
+        # Release BEA nese PCE bez slova PCE v titulku (#1719)
+        ("Personal Income and Outlays, November 2026", "inflation"),
         ("Nonfarm payrolls rise by 150K, unemployment rate 4.3%", "labor"),
         ("Philly Fed manufacturing index rises to 12.4", "growth"),
         ("US retail sales beat estimates", "growth"),
