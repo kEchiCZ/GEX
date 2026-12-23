@@ -1042,8 +1042,9 @@ Feed je od srpna 2026 **kartový**: každá zpráva je karta s kategorií,
 relativním stářím („před 16 s"), typem, důležitostí, skóre klasifikace
 a hlavně **naměřeným dopadem** — `Δ5m −16,5 bp` říká, o kolik se trh po
 zprávě skutečně pohnul v párovacím okně (barva dle znaménka; tooltip nese
-všechna okna a ⚠, když do okna spadl jiný významný event a pohyb nejde
-přičíst téhle zprávě). Dopad se měří pro aktivní symbol (ES/NQ). Nahoře
+všechna okna a ⚠, když do měřeného úseku spadl jiný významný event a pohyb nejde
+přičíst téhle zprávě; u odložené reakce na zprávu při zavřeném trhu kazí okno i jiná
+zpráva v uzavírce před otevřením, #1709). Dopad se měří pro aktivní symbol (ES/NQ). Nahoře
 řádek **Stav: RiskOn/RiskOff · trend ↑/↓/→**. Plný text zprávy je přímo
 na kartě; opravy klasifikace (⚠ u titulku) zůstávají.
 
