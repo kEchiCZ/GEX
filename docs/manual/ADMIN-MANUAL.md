@@ -100,7 +100,7 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
 | api | **8010** (kontejner 8000) | FastAPI, OpenAPI na `/docs`; loopback jen pro nástroje na hostiteli, prohlížeč jde přes nginx |
 | postgres | **55432** | ⚠️ záměrně ne 5432/5433 — na vývojovém PC běží nativní PostgreSQL na obou |
 | engine | — | bez portu; TWS přes `host.docker.internal:7496` |
-| ops | — | krátkodobý kontejner noční zálohy restic (#1804, kap. 14 „Noční záloha restic“): profil `ops`, `docker compose up` ho nespouští, pouští ho úloha hostitele přes `docker compose run --rm`; bez `build:`, `cpus: 1.0`. Repo serveru: na serveru `/repo` z `compose.server.yml`, z PC sftp s `compose.peer-sftp.yml` (F19a #1851, kap. 14 „Repo serveru a sftp z PC“) |
+| ops | — | krátkodobý kontejner noční zálohy restic (#1804, kap. 14 „Noční záloha restic“) a snímku teď pro synchronizaci (F19b #2067, kap. 14 „Snímek teď z požadavku“): profil `ops`, `docker compose up` ho nespouští, pouští ho úloha hostitele přes `docker compose run --rm` (jména `gex-ops-nightly` a `gex-ops-snapshot`); bez `build:`, `cpus: 1.0`. Repo serveru: na serveru `/repo` z `compose.server.yml`, z PC sftp s `compose.peer-sftp.yml` (F19a #1851, kap. 14 „Repo serveru a sftp z PC“) |
 
 ### Nasazení, pin revize image a návrat (#1393, ADR-0047 bod 1)
 
@@ -129,7 +129,8 @@ docker compose down              # odstranění kontejnerů (volume pgdata zůst
 - **`deploy-engine-offhours.ps1`** (PC i server, `-Server`; #1807) nasazuje **všechny služby**:
   engine (kontrola zdraví, při pádu návrat na zálohu `gex-python:pre-600`), pak API, news-engine
   a frontend, vše s `--no-deps` (Postgres ani IB Gateway serveru se nedotkne). `ops` se nenasazuje
-  zvlášť: noční záloha ho pouští v image běžícího API, takže jeho revize je revize API.
+  zvlášť: noční záloha i služba snímku serveru (F19b #2067) ho pouštějí v image běžícího API,
+  takže jeho revize je revize API.
   - **`-Tag`:** bez něj HEAD main (`latest`, čeká na image z CI); `-Tag sha-<7>` nasadí přesnou
     revizi z GHCR, také **návrat** na revizi, která běžela před nasazením (zjistíš ji z `docker inspect`
     nebo z výpisu skriptu). Tag platí jen pro volání compose tohoto běhu (okno pwsh ani `.env`
@@ -346,7 +347,7 @@ ho vynechává a obnova ho nepřepisuje (kap. 6).
 | `instance_settings.json` | adresa IBKR `ibkr_host`, `ibkr_port` (1–65535), `ibkr_client_id` (0–999); `ibkr_on_server` (true/false, služba Gateway #1850); `peer_url` (adresa UI druhého stroje `http(s)://…`, jeho API je pod `/api/`) | API `PUT /settings/{klíč}`, migrace z PG při prvním startu API | engine (adresa IBKR), API, úloha aktualizace PC (`{peer_url}/api/instance`, #2006, kap. 13.6) |
 | `engine_stopped.json` | `stopped_at`, `epoch`, `role_changed_at`, `last_written_minute` (symbol → minuta), `flushed` | engine při přechodu do prohlížení a po SIGTERM (#1849) | orchestrace přepnutí (#1808), `/status` v prohlížení |
 | `versions/<služba>.json` | `service`, `build_sha` (revize image, `dev` = lokální build), `started_at` | engine, API, news-engine a frontend (#1807) při startu procesu (v obou rolích); `ops` revizi nehlásí, běží krátkodobě v image API (dodatek ADR-0063 bod 13 z 22. 12.) | `GET /instance` |
-| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele: `update_pc` úloha GEXLens update-pc na PC (#2006, kap. 13.6), `ibkr_login` služba Gateway serveru (#1992, kap. 14); `GET /instance` |
+| `requests/<druh>.json` | poslední požadavek z UI: `id`, `kind` (`update_pc` \| `ibkr_login` \| `sync_snapshot`), `state` (`pending` → `running` → `done` \| `failed`), `requested_at`, `updated_at`, `detail` (u `sync_snapshot` ve stavu `done` id snímku) | API `POST /instance/requests`, výsledek `PUT /instance/requests/{druh}` | úlohy hostitele: `update_pc` úloha GEXLens update-pc na PC (#2006, kap. 13.6), `ibkr_login` služba Gateway serveru (#1992, kap. 14), `sync_snapshot` služba snímku serveru (F19b #2067, kap. 14); `GET /instance` |
 | `gateway_state.json` | stav IB Gateway serveru (#1850, #1976): `state` (`running` \| `stopped`), `reason` (`active` = role aktivní a přepínač zapnutý, Gateway přihlášená; `login` = služba Gateway spustila login a čeká na potvrzení pushe IB Key; `awaiting_login` = po 3 nepotvrzených pushích Gateway stojí a čeká na přihlášení; `unresponsive` = kontejner běží, API Gateway neodpovídá (#1992), od kdy říká `changed_at`; `viewer`; `ibkr_off` = přepínač „IBKR na serveru“ vypnutý; `error` = stav stroje nejde přečíst nebo zásah selhal, Gateway zůstala, jak byla), `detail` (důvod chyby, `push IB Key 2/3`), `pushes` (počet startů Gateway v kole loginu, každý = jeden push), `push_at` (UTC, poslední start; po loginu zůstává kvůli nedělnímu loginu), `alerted` (upozornění „čeká na přihlášení“, u `unresponsive` „restart nepomohl“ odešlo), `liveness_at` (UTC, restart kvůli živosti, po kterém API ještě neodpovědělo; první odpověď ho vymaže, #1992), `changed_at` (UTC, poslední změna; beze změny se soubor nepřepisuje) | služba Gateway serveru (`scripts/gateway-control.ps1` přes `python -m gexlens_engine.instance gateway-state`, kap. 14) | `GET /instance` (přeposílá beze změny) |
 | `idle.json` | stav nečinnosti (F9b #2011); tvar určí ta fáze | hlídač serveru (F9b) | `GET /instance` (přeposílá beze změny) |
 
@@ -1711,7 +1712,7 @@ Interaktivní dokumentace: `http://127.0.0.1:8010/docs` (OpenAPI; dev stack `:80
 | CRUD `/watchlist`, `/alerts`, `/annotations?symbol&date`, `/settings` | PostgreSQL persistence; nastavení stroje (`ibkr_host`, `ibkr_port`, `ibkr_client_id`, `ibkr_on_server`, `peer_url`) jde do `data/local/instance_settings.json` (#1848, kap. 5 Role stroje); `GET /settings` je ukazuje ze souboru, při jeho chybě nese `machine_error` |
 | `GET /instance` | Stav stroje (#1848, kap. 5 Role stroje), bez tokenu: `role`, `epoch`, `changed_at`, `role_file` (false = bez `instance.json`, výchozí aktivní), `versions` {`engine`, `api`, `news-engine`, `frontend`, `ops`: {`build_sha`, `started_at`} nebo `null` = služba revizi nehlásí}, `engine` a `last_written_minute` (ze statusu enginu), `peer_url`, `ibkr_on_server` (přepínač ze souboru stroje, bez klíče `true`, `null` = soubor nejde přečíst; #2027), `gateway_state`, `idle` (beze změny ze souborů služeb hostitele), `last_request` (nejnovější požadavek) a `errors` (soubor → text chyby; ostatní pole platí dál) |
 | `PUT /instance/role` `{"role": "active"\|"viewer", "peer_epoch"?: int}` | Za tokenem: změna role; aktivace = epocha max(vlastní, `peer_epoch`) + 1, deaktivace epochu nemění, táž role `changed: false` |
-| `POST /instance/requests` `{"kind": "update_pc"\|"ibkr_login"}`, `PUT /instance/requests/{kind}` `{id, state, detail?}` | Za tokenem: požadavek z UI pro úlohu hostitele do `data/local/requests/` (201; čekající požadavek téhož druhu vrátí 200 beze změny). Úloha hostitele zapíše průběh `running` a výsledek `done`/`failed` (404 cizí `id`, 409 uzavřený požadavek) |
+| `POST /instance/requests` `{"kind": "update_pc"\|"ibkr_login"\|"sync_snapshot"}`, `PUT /instance/requests/{kind}` `{id, state, detail?}` | Za tokenem: požadavek z UI pro úlohu hostitele do `data/local/requests/` (201; čekající požadavek téhož druhu vrátí 200 beze změny). `sync_snapshot` v roli prohlížení 409 „snímek pro synchronizaci dělá jen aktivní stroj“ a nic nezapíše (F19b #2067). Úloha hostitele zapíše průběh `running` a výsledek `done`/`failed` (404 cizí `id`, 409 uzavřený požadavek); `sync_snapshot` má v `detail` stavu `done` id snímku |
 | `POST /internal/status`, `POST /internal/publish` | **Ingest z enginu** — vyžaduje hlavičku `X-GEXLens-Token` (#542). Od #949 tu API vyhodnocuje **provozní alerty** `AlertEngine.observe_connection` / `observe_disk` (výpadek spojení s IBKR, obsazení disku přes limit) — ze **snímku** statusu, ne z těla requestu (engine posílá jen změněné klíče); obě hlášky jsou hranové. Výpadek spojení se při zavřeném trhu podle rozvrhu CME nehlásí a hrana se nenatahuje — trvá-li i po otevření, ohlásí ho první status po otevření (#1307, kap. 5). Stejně při vypnutém přepínači „IBKR na serveru“ (`ibkr_on_server: false` ve snímku, #1977): Gateway stojí záměrně; po zapnutí se výpadek ohlásí, dokud se Gateway nepřihlásí. Nečitelný soubor stroje (`null`) výpadek neskrývá. Změnu přepínače hlídač i stavová lišta převezmou s dalším stavem z enginu (do minuty, `PUT /settings` stav nepublikuje). Hlídač enginu `_watch_connection_stall` („IBKR nedostupné už X min“) přepínač zatím nečte (#2052). Do té doby byl `AlertEngine` mrtvý kód; pravidla `price_cross` / `cum_delta_jump` / `dominant_strike_change` odstraněna jako překonaná (`LevelProximityWatcher`), `POST /alerts` je přestává přijímat, CRUD `/alerts` zůstává |
 | `PUT /settings/{key}` | Zápis nastavení + `pg_notify` na kanál watchlistu (#992) — engine se probudí do sekund. Jen klíče z `WRITABLE_SETTINGS`, jinak 422. Validace podle klíče: přepínače Telegramu bool, seznamy zdrojů zpráv seznam řetězců, parametry účtu plánu QQQ kladné číslo nebo `null` (kap. 4, #1743). **Nastavení stroje** (#1848) jde do `data/local/instance_settings.json`, ne do PG: `ibkr_host` neprázdný text, `ibkr_port` celé číslo 1–65535, `ibkr_client_id` 0–999, `ibkr_on_server` bool, `peer_url` `http(s)://…`; `null` klíč odebere, neplatná hodnota 422 a soubor beze změny (kap. 5 Role stroje) |
 | `GET /backup/postgres` | Stream `pg_dump -Fc` — vyžaduje `X-GEXLens-Token` (#542) |
@@ -2444,7 +2445,9 @@ v `data\logs\` a `data\reports\walkforward-nightly.log`):
 Jen na serveru běží navíc **služba Gateway** (`scripts/systemd/gexlens-gateway.{path,service,timer}`, #1850, #1976):
 IB Gateway podle role stroje a přepínače „IBKR na serveru“ s nejvýš 3 pushi IB Key za kolo loginu, nedělní login
 22:30 Europe/Prague, požadavek přihlášení `ibkr_login` z UI, hlídání živosti API Gateway a krok každých 5 min
-(kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník.
+(kap. 14). Na PC protějšek nemá, TWS přihlašuje vlastník. Jen na serveru je také **služba snímku**
+(`scripts/systemd/gexlens-sync-snapshot.{path,service}`, F19b #2067): snímek teď do repa serveru z požadavku
+`sync_snapshot` (kap. 14 „Snímek teď z požadavku“).
 Úlohy hostitele na serveru běží jako `gex` a do `data/local` a `data/reports` zapisují přes skupinu `gexlens`
 (gid 10001), protože kontejnery vracejí `data/` na `10001:10001` (#542).
 
@@ -2609,6 +2612,7 @@ zprovoznění serveru jsou v epice #1094 (bootstrap #1802). Co k tomu má repo d
 | Walk-forward | `scripts/systemd/gexlens-walkforward.{service,timer}` | náhrada Task Scheduleru; po–pá 23:30 Europe/Prague, `Persistent=true`; instaluje `bootstrap.sh`, časovač zapne až migrace F12 #1809 (`sudo systemctl enable --now gexlens-walkforward.timer`; `.venv` zakládá `bootstrap.sh`) |
 | Úklid Dockeru a hlídka místa | `scripts/systemd/gexlens-docker-cleanup.{service,timer}` | `docker-cleanup.ps1` jako `gex` v sobotu 08:00 Europe/Prague; málo místa = alert `disk_low` do zvonku a jednotka `failed`; instaluje a zapíná `bootstrap.sh` (#1567); ruční běh nanečisto `sudo -u gex pwsh -File /srv/gexlens/scripts/docker-cleanup.ps1 -WhatIf`, stav `systemctl list-timers 'gexlens-*'` |
 | Gateway podle role a přepínače | `scripts/systemd/gexlens-gateway.{path,service,timer}`, `scripts/gateway-control.ps1` | viz „Služba Gateway“ níže (#1850, #1976) |
+| Snímek teď z požadavku | `scripts/systemd/gexlens-sync-snapshot.{path,service}`, `scripts/sync-snapshot.ps1` | viz „Snímek teď z požadavku“ níže (F19b #2067) |
 | Hlídač serveru | `scripts/systemd/gexlens-watchdog.{service,timer}`, `scripts/server-watchdog.ps1` | viz „Hlídač serveru“ níže (#1806); celý server dole hlídá alarm Oracle |
 | Ostatní úlohy hostitele | kap. 13.6 | co z Task Scheduleru PC na serveru odpadá a co chybí (záloha PG #1566) |
 | Přístup k UI | `tailscale serve --bg --https=443 http://127.0.0.1:8080` (nastaví `bootstrap.sh`; na PC `scripts/tailscale-serve-pc.ps1`, viz „PC v tailnetu“ níže) | `GEXLENS_BIND_ADDR` zůstává loopback, `GEXLENS_ALLOWED_ORIGINS=https://<host>.<tailnet>.ts.net` (bootstrap ho doplní do `.env`); na veřejném rozhraní nic dovnitř, SSH přes Tailscale |
@@ -3379,6 +3383,51 @@ uživatele `restic`, přečte zálohu, ale stejně tak už teď přímo `data/` 
      soubor do `keys/`). Na serveru má `stat -c '%G %a' /srv/restic/repo/keys/*` skupinu
      `gexlens` a právo čtení pro skupinu, `ops … restic --insecure-no-password key list` ho
      vypíše (uid 10001 ho přečte). Pak z PC `peer-restic key remove <id nového klíče>`.
+
+### Snímek teď z požadavku (F19b #2067, ADR-0063 body 4 a 13)
+Synchronizace (F19c #2068) potřebuje čerstvý snímek aktivního serveru v jeho repu. Stálý proces
+`ops` na to není: stálý Python kontejner by držel ~290–330 MiB (Rozhodnuto 22. 12. v #1094, 2 A;
+dodatek ADR-0063 bod 13). Snímek proto spustí požadavek přes jednotku systemd:
+1. PC nebo vlastník pošle s tokenem API serveru `POST /api/instance/requests`
+   `{"kind": "sync_snapshot"}`. V roli prohlížení API odmítne 409 s důvodem a nic nezapíše.
+   Jinak zapíše `data/local/requests/sync_snapshot.json` (`pending`). Na čekající nebo běžící
+   požadavek vrátí týž požadavek (200), takže druhý snímek souběžně nevznikne.
+2. `gexlens-sync-snapshot.path` zápis zachytí a spustí `gexlens-sync-snapshot.service`
+   (`scripts/sync-snapshot.ps1`, jako `gex`). Druhý běh téže služby systemd nepustí.
+3. Služba odmítne snímek (`failed` s důvodem, repo beze změny), když běží noční záloha
+   (`gex-ops-nightly`, F7b #1805 se stejným jménem jako na PC) nebo jiný snímek
+   (`gex-ops-snapshot`). Požadavek `running` na startu služby znamená přerušený běh (restart
+   serveru, pád služby): kontejner `gex-ops-snapshot` odstraní a požadavek uzavře jako `failed`.
+   Proto služba běží i po startu systému.
+4. Jinak zapíše `running` a spustí
+   `docker compose -f compose.yml -f compose.server.yml run --rm --no-deps -T --name gex-ops-snapshot ops python -m gexlens_api.ops snapshot`.
+   Image je revize běžícího API (`GEXLENS_OPS_IMAGE` z `docker inspect gex-api-1`, #1939). Po
+   startu systému služba na API čeká nejvýš 5 min. `ops` zkontroluje roli (snímek jen na aktivním
+   stroji) a zapíše meta (dump PG, konfigurace, manifest). Pak `restic backup /snapshot --tag snapshot`
+   zapíše snímek do `/repo` se stropem `cpus: 1.0`.
+5. Výsledek: `done` s id snímku (64 hex) v `detail`, jinak `failed` s důvodem z `ops` (řádek
+   „Snímek selhal: …“). Po 60 min skončí `failed` „nedoběhl“ a kontejner odstraní;
+   `TimeoutStartSec` jednotky je 75 min, aby výsledek stihl zapsat skript. Zapisuje přes
+   `PUT /instance/requests/sync_snapshot` (6 pokusů po 10 s, API se může restartovat), protože
+   `requests/` je pro `gex` jen ke čtení.
+
+Stav požadavku vrací `GET /instance` (`last_request` = nejnovější požadavek ze všech druhů)
+a během běhu i opakovaný `POST`. Každý snímek nese nový dump PG. Retence snímků v repu
+serveru přijde s noční zálohou serveru (F7b #1805), do té doby snímky přibývají.
+
+**Snímek v RTH:** `ops` má strop jednoho jádra ze dvou, `pg_dump` ale čte přes proces kontejneru
+`postgres`, který strop nemá. Že enginu nepřeteče ani jedna minuta, se ověřuje z logu sweepů enginu
+serveru, naživo a jen po dotazu vlastníka (AC F19b).
+
+**Kontrola a ruční zásahy (na serveru):**
+- log: `journalctl -u gexlens-sync-snapshot | grep -E 'pwsh\[[0-9]+\]: \['` (pwsh píše do journalu
+  i bloky skriptu, #1987);
+- nanečisto: `sudo -u gex pwsh -NoProfile -File /srv/gexlens/scripts/sync-snapshot.ps1 -WhatIf`
+  vypíše rozhodnutí a příkaz `ops`, stav požadavku nemění;
+- požadavek zůstal `pending` (služba nenaběhla, Docker stál) nebo `running` bez běžící služby:
+  `sudo systemctl start gexlens-sync-snapshot.service` ho zpracuje, resp. uzavře jako přerušený;
+- snímky v repu:
+  `docker compose -f compose.yml -f compose.server.yml run --rm --no-deps -T ops restic --insecure-no-password snapshots --tag snapshot`.
 
 ### Návrat zpět (rollback)
 
