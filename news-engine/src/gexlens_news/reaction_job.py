@@ -28,6 +28,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from gexlens_engine.compute.settle import settle_ts, trading_session_date
 from gexlens_engine.compute.setups import gex_regime
+from gexlens_engine.storage.partition_read import read_replaced
 from gexlens_engine.storage.sentiment import (
     REACTION_DAILY_WINDOWS,
     REACTION_WINDOWS,
@@ -111,7 +112,10 @@ class LevelsRegimeReader:
             try:
                 import pyarrow.parquet as pq
 
-                table = pq.read_table(candidates[0], columns=["ts_min", "flip", "total_gex"])
+                table = read_replaced(
+                    candidates[0],
+                    lambda p: pq.read_table(p, columns=["ts_min", "flip", "total_gex"]),
+                )
                 for record in table.to_pylist():
                     rows.append(
                         (
@@ -123,6 +127,7 @@ class LevelsRegimeReader:
                 rows.sort(key=lambda item: item[0])
             except Exception:
                 logger.exception("Levels partice %s nečitelná — režim bez dat", candidates[0])
+                return []  # selhané čtení se necachuje, další volání čte znovu (#1528)
         self._cache[key] = rows
         return rows
 

@@ -16,6 +16,15 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-23 — `os.replace` přes bind mount Docker Desktopu není atomický pro čtenáře z jiného kontejneru (#1528, #1562).**
+  Engine zveřejňuje partice přes `.tmp` + `os.replace`, v jeho kontejneru tak částečný soubor nevznikne.
+  API a news-engine čtou tytéž soubory přes bind mount a ve chvíli výměny čtení selže čtyřmi způsoby:
+  `FileNotFoundError` (soubor při `exists()` byl, při čtení ne), errno 61 „No data available“,
+  „Page was smaller“ a „Couldn't deserialize thrift“. V uložených logech news-enginu 10. 10.–4. 11. 16×,
+  v API 1× (HTTP 500 na `/candles`). News-engine místo dne vracel prázdný seznam a ten šel do cache.
+  → Čtení partice z jiného kontejneru jde přes `storage/partition_read.read_replaced` (omezené
+  opakování, pak výjimka). Chybějící partice (`exists()`) je den bez dat, chyba čtení je výjimka
+  a selhané čtení se necachuje.
 - **2026-12-21 — restart kvůli heslu PG znovu vytvořil kontejnery a s nimi zmizely jejich logy (#1896).**
   Po výměně hesla šel restart přes `docker compose up`, který kontejnery znovu vytvořil. `docker logs`
   patří kontejneru, takže zmizel log enginu PC od so 19. 12. 14:19 do po 21. 12. 14:57 SEČ a log

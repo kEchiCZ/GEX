@@ -1,6 +1,7 @@
 """Integrační test dopočtu reakcí (#276): DB + parquet archiv + kontaminace."""
 
 import datetime as dt
+import errno
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from sqlalchemy import create_engine, insert, select
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.compute.marketclock import is_market_closed
+from gexlens_engine.storage import partition_read
 from gexlens_engine.storage.sentiment import (
     ReactionWindow,
     ensure_sentiment_schema,
@@ -19,7 +21,7 @@ from gexlens_engine.storage.sentiment import (
     reaction_ret,
     unpivot_reaction,
 )
-from gexlens_news.bars import BarsRepository
+from gexlens_news.bars import BarsRepository, CachedBars
 from gexlens_news.contamination import CONTAMINATION_REFRESH_LOOKBACK, ContaminationJob
 from gexlens_news.reaction_job import ReactionJob, _base_spot
 from gexlens_news.reactions import Bar
@@ -1019,3 +1021,58 @@ def test_k1_chybejici_posledni_bar_okna_zkrati_usek(tmp_path: Path) -> None:
 
 
 NOW_AFTER = dt.timedelta(hours=3)
+
+
+# --- Chyba čtení partice není den bez barů (#1528) ---
+
+
+def break_partitions(monkeypatch: pytest.MonkeyPatch, names: set[str], exc: OSError) -> None:
+    """Čtení vyjmenovaných partic selže, jako když je engine právě vyměňuje."""
+    monkeypatch.setattr(partition_read, "RETRY_DELAYS_S", (0.0, 0.0))
+    real = pq.read_table
+
+    def read_table(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path).name in names:
+            raise exc
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", read_table)
+
+
+def test_load_day_partice_zmizi_mezi_exists_a_ctenim_neni_prazdny_den(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_bars(tmp_path / "data", "ES", DAY)
+    names = {f"{DAY.isoformat()}.parquet"}
+    break_partitions(monkeypatch, names, FileNotFoundError(errno.ENOENT, "No such file"))
+    repository = BarsRepository(tmp_path / "data")
+    with pytest.raises(FileNotFoundError):
+        repository.load_day("ES", DAY)
+    # Chybějící partice dál znamená den bez barů
+    assert repository.load_day("ES", DAY + dt.timedelta(days=1)) == []
+
+
+def test_cached_bars_necachuje_selhane_cteni(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_bars(tmp_path / "data", "ES", DAY)
+    names = {f"{DAY.isoformat()}.parquet"}
+    break_partitions(monkeypatch, names, OSError("Page was smaller (539) than expected (545)"))
+    bars = CachedBars(tmp_path / "data")
+    with pytest.raises(OSError, match="Page was smaller"):
+        bars.load_day("ES", DAY)
+    names.clear()  # výměna souboru skončila
+    assert len(bars.load_day("ES", DAY)) == 24 * 60
+
+
+def test_daily_sessions_necachuje_radu_nad_selhanym_ctenim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, job = make_daily_env(tmp_path)
+    names = {f"{(DAY + dt.timedelta(days=1)).isoformat()}.parquet"}
+    break_partitions(monkeypatch, names, OSError(errno.ENODATA, "No data available"))
+    with pytest.raises(OSError, match="No data available"):
+        job.daily_sessions("ES")
+    names.clear()
+    fresh = ReactionJob(engine, BarsRepository(tmp_path / "data"), daily_window_days=(1, 2))
+    assert job.daily_sessions("ES") == fresh.daily_sessions("ES")
