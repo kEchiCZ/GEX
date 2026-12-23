@@ -66,18 +66,18 @@ signálu znovu nepoužívá (dedup okno = lookback kandidátů 8 h > max τ).
 
 ## Dodatek 2026-12-23: výsledek signálu měří touž funkcí jako reakce zprávy (#1796)
 
-**Stav:** navrženo (PR s labelem `needs-decision`)
+**Stav:** přijato 23. 12. 2026 (vlastník: varianta A, retro přepis a smazání 44 řádků)
 
 - **Kontext:** `SignalJob._evaluate_outcomes` bral za základ bar minuty signálu, jehož close
   je cena až po signálu. Za konec bral bar M + w a vyhodnocoval ho už v `ts + w`, tedy dřív,
   než se uzavřel (provizorní close, ADR-0005). Stejná chyba jako u základu reakce zprávy
   (#1502, ADR-0043 doplněk 13. 11.).
-- **Rozhodnutí (návrh):** výsledek okna w jde přes `signal_job.signal_window_return` →
+- **Rozhodnutí:** výsledek okna w jde přes `signal_job.signal_window_return` →
   `reactions.compute_reactions`. Základ je close posledního baru uzavřeného nejpozději v čase
   signálu, konec je close posledního baru minut [M, M + w). Měří se až `SETTLE_MARGIN` (1 min)
   po konci okna.
-- **Signál bez souvislého trhu (k rozhodnutí):**
-  - **A (doporučeno):** výsledek nemá, když základ není bar minuty M − 1 (signál v první
+- **Signál bez souvislého trhu (rozhodnuto A):**
+  - **A (zvoleno):** výsledek nemá, když základ není bar minuty M − 1 (signál v první
     minutě po otevření nebo po díře v barech) nebo když po signálu trh zavřel dřív, než přišel
     další bar. Výhoda: výnos neobsahuje gap, který signál obchodovat nemohl, a místo starší
     ceny zůstane mezera. Nevýhoda: 11 z 202 signálů (5 %, všechny ve 23:00 UTC po denní pauze)
@@ -97,7 +97,8 @@ signálu znovu nepoužívá (dedup okno = lookback kandidátů 8 h > max τ).
   | 15 | 0,545 | 0,529 | 22 | 23 | 1,53 |
   | 60 | 0,495 | 0,466 | 30 | 31 | 1,79 |
 
-- **Historie:** přepočet uložených outcomes je samostatné rozhodnutí (zápis do PG po záloze).
-  `--apply` přepíše 760 řádků se změněnou hodnotou. 44 řádků (11 signálů × 4 okna), které
-  nová definice změřit nemůže, zůstanou se starou hodnotou, dokud se nerozhodne jinak.
+- **Historie (rozhodnuto 23. 12.):** uložené outcomes se po záloze PG a po nasazení news-enginu
+  s touto změnou přepíší `scripts/measure_signal_outcomes_1796.py --apply` (k 23. 12. 760 řádků
+  se změněnou hodnotou). 44 řádků (11 signálů × 4 okna), které nová definice změřit nemůže, se
+  smažou podle (signal_id, okno), aby úspěšnost signálů nemíchala dvě definice.
 
