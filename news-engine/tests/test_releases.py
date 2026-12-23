@@ -80,6 +80,142 @@ def test_shluk_po_minute_a_jen_high_medium() -> None:
     assert same.headline.id == 6
 
 
+def at(stamp: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(stamp).replace(tzinfo=UTC)
+
+
+def test_dohanejici_polozka_minutu_pred_releasem_do_shluku_nejde() -> None:
+    """Golden #1831: řádky `news_events` produkce (id, čas, titulek, odhad, actual, FF dopad).
+
+    Opožděný starší měsíc přišel bez odhadu minutu před aktuálním releasem téže řady;
+    dřív to byly dva shluky téhož pohybu (6 řádků `release_moves` navíc).
+    """
+    nfp = [  # 2025-12-16: říjen bez odhadu 13:29, listopad 13:30 (NFP)
+        event(
+            107129,
+            "USD Average Hourly Earnings m/m",
+            impact="medium",
+            at=at("2025-12-16 13:29"),
+            actual=0.4,
+        ),
+        event(
+            107130,
+            "USD Non-Farm Employment Change",
+            impact="medium",
+            at=at("2025-12-16 13:29"),
+            actual=-105000,
+        ),
+        event(
+            107132, "USD Core Retail Sales m/m", at=at("2025-12-16 13:30"), forecast=0.2, actual=0.4
+        ),
+        event(107134, "USD Retail Sales m/m", at=at("2025-12-16 13:30"), forecast=0.1, actual=0),
+        event(107135, "USD Unemployment Rate", at=at("2025-12-16 13:30"), forecast=4.5, actual=4.6),
+        event(
+            18172369,
+            "USD Average Hourly Earnings m/m",
+            at=at("2025-12-16 13:30"),
+            forecast=0.3,
+            actual=0.1,
+        ),
+        event(
+            18172370,
+            "USD Non-Farm Employment Change",
+            at=at("2025-12-16 13:30"),
+            forecast=51000,
+            actual=64000,
+        ),
+    ]
+    ppi = [  # 2026-01-14 (PPI)
+        event(107448, "USD Core PPI m/m", impact="medium", at=at("2026-01-14 13:29"), actual=0.3),
+        event(107449, "USD PPI m/m", impact="medium", at=at("2026-01-14 13:29"), actual=0.1),
+        event(
+            107451, "USD Core Retail Sales m/m", at=at("2026-01-14 13:30"), forecast=0.4, actual=0.5
+        ),
+        event(107453, "USD Retail Sales m/m", at=at("2026-01-14 13:30"), forecast=0.5, actual=0.6),
+        event(
+            107454,
+            "USD Current Account",
+            impact="low",
+            at=at("2026-01-14 13:30"),
+            forecast=-235e9,
+            actual=-226e9,
+        ),
+        event(18172378, "USD Core PPI m/m", at=at("2026-01-14 13:30"), forecast=0.2, actual=0),
+        event(18172379, "USD PPI m/m", at=at("2026-01-14 13:30"), forecast=0.2, actual=0.2),
+    ]
+    pce = [  # 2026-01-22 (PCE)
+        event(
+            107587,
+            "USD Core PCE Price Index m/m",
+            impact="medium",
+            at=at("2026-01-22 14:59"),
+            actual=0.2,
+        ),
+        event(
+            107588, "USD Personal Income m/m", impact="low", at=at("2026-01-22 14:59"), actual=0.1
+        ),
+        event(
+            107589, "USD Personal Spending m/m", impact="low", at=at("2026-01-22 14:59"), actual=0.5
+        ),
+        event(
+            18172383,
+            "USD Core PCE Price Index m/m",
+            at=at("2026-01-22 15:00"),
+            forecast=0.2,
+            actual=0.2,
+        ),
+        event(
+            18172384,
+            "USD Personal Income m/m",
+            impact="low",
+            at=at("2026-01-22 15:00"),
+            forecast=0.4,
+            actual=0.3,
+        ),
+        event(
+            18172385,
+            "USD Personal Spending m/m",
+            impact="low",
+            at=at("2026-01-22 15:00"),
+            forecast=0.5,
+            actual=0.5,
+        ),
+    ]
+    clusters = cluster_releases(nfp + ppi + pce)
+    assert [(c.ts, c.headline.id, c.family) for c in clusters] == [
+        (at("2025-12-16 13:30"), 18172370, "NFP"),
+        (at("2026-01-14 13:30"), 18172378, "PPI"),
+        (at("2026-01-22 15:00"), 18172383, "PCE"),
+    ]
+    assert [item.id for item in clusters[0].events] == [18172370, 107134, 107132, 107135, 18172369]
+    assert [item.id for item in clusters[1].events] == [18172378, 18172379, 107453, 107451]
+
+
+def test_bez_odhadu_zustava_bez_releasu_tez_rady_minutu_pozdeji() -> None:
+    later = T + dt.timedelta(minutes=1)
+    clusters = cluster_releases(
+        [
+            # Obě minuty bez odhadu (týdenní ADP) — nic se nevyřazuje
+            event(1, "USD ADP Weekly Employment Change", impact="medium"),
+            event(2, "USD ADP Weekly Employment Change", impact="medium", at=later),
+            # Jiná řada s odhadem minutu později dohánějící položku nedělá
+            event(3, "USD Richmond Manufacturing Index", impact="medium"),
+            event(4, "USD JOLTS Job Openings", at=later, forecast=7.1e6),
+            # Táž řada s odhadem až za 2 minuty
+            event(5, "USD New Home Sales", impact="medium"),
+            event(6, "USD New Home Sales", at=T + dt.timedelta(minutes=2), forecast=7e5),
+            # Řádek s odhadem minutu před releasem téže řady zůstává
+            event(7, "USD Core PPI m/m", forecast=0.2),
+            event(8, "USD Core PPI m/m", at=later, forecast=0.2),
+        ]
+    )
+    assert [sorted(item.id for item in c.events) for c in clusters] == [
+        [1, 3, 5, 7],
+        [2, 4, 8],
+        [6],
+    ]
+
+
 def test_znamenko_prekvapeni_s_polaritou() -> None:
     assert event(1, "USD Core CPI m/m", forecast=0.3, actual=0.4).surprise_sign() == 1
     assert event(1, "USD Core CPI m/m", forecast=0.3, actual=0.2).surprise_sign() == -1

@@ -12,7 +12,8 @@ měření reakcí (`release_moves_job.py`) i upozornění před releasem
   ho přepisuje regexový klasifikátor (#1291, #1293).
 * **Shluk** = všechny USD releasy s dopadem High/Medium ve stejné minutě; nesou
   identickou reakci trhu. **Headline** shluku je první řada podle `SERIES_RANK`
-  (pořadí v `SERIES`), pak High před Medium.
+  (pořadí v `SERIES`), pak High před Medium. Dohánějící položka (řada bez odhadu
+  minutu před releasem téže řady s odhadem) do shluku nejde (#1831).
 * **Rodina** = rodina headline řady (CPI, NFP, FOMC, …); rodina bez záznamu
   v `FAMILY_OF_SERIES` se neměří ani neohlašuje.
 """
@@ -34,6 +35,9 @@ USD_PREFIX = "USD "
 IMPACT_HIGH = "high"
 #: Dopady, které tvoří shluk releasu (malými písmeny)
 QUALIFYING_IMPACTS = frozenset({"high", "medium"})
+#: Dohánějící položka FF (opožděný starší měsíc po výpadku úřadu) leží bez odhadu o tolik
+#: před aktuálním releasem téže řady s odhadem (#1831, ADR-0044 dodatek 2026-12-23)
+CATCH_UP_LEAD = dt.timedelta(minutes=1)
 
 #: Řada → (skupina, polarita). Pořadí je zároveň pořadí headline (`SERIES_RANK`).
 SERIES: dict[str, tuple[str, int]] = {
@@ -211,11 +215,25 @@ class ReleaseCluster:
 
 
 def cluster_releases(events: Iterable[ReleaseEvent]) -> list[ReleaseCluster]:
-    """Shluky po minutě, chronologicky; uvnitř headline první (stabilně k (čas, id))."""
+    """Shluky po minutě, chronologicky; uvnitř headline první (stabilně k (čas, id)).
+
+    Dohánějící položka — řada bez odhadu `CATCH_UP_LEAD` před releasem téže řady
+    s odhadem — do shluků nejde: nese týž pohyb trhu jako aktuální release a statistika
+    velikosti by ho započetla dvakrát (#1831, ADR-0044 dodatek 2026-12-23).
+    """
+    qualifying = [
+        event
+        for event in sorted(events, key=lambda item: (item.ts, item.id))
+        if event.impact in QUALIFYING_IMPACTS
+    ]
+    forecasted = {
+        (event.series, event.minute) for event in qualifying if event.forecast is not None
+    }
     by_minute: dict[dt.datetime, list[ReleaseEvent]] = defaultdict(list)
-    for event in sorted(events, key=lambda item: (item.ts, item.id)):
-        if event.impact in QUALIFYING_IMPACTS:
-            by_minute[event.minute].append(event)
+    for event in qualifying:
+        if event.forecast is None and (event.series, event.minute + CATCH_UP_LEAD) in forecasted:
+            continue
+        by_minute[event.minute].append(event)
     return [
         ReleaseCluster(ts=minute, events=tuple(sorted(members, key=release_rank)))
         for minute, members in sorted(by_minute.items())
