@@ -170,11 +170,15 @@ def test_jednotky_snimku_a_bootstrap() -> None:
     assert "ExecStart=/usr/bin/pwsh -NoProfile -File /srv/gexlens/scripts/sync-snapshot.ps1" in (
         service
     )
-    # systemd nesmí skript zabít dřív, než zapíše výsledek po vlastním limitu snímku
+    # systemd nesmí skript zabít dřív, než zapíše výsledek po vlastních limitech
     script = SCRIPT.read_text(encoding="utf-8")
     assert "[int]$RunTimeoutMinutes = 60," in script
-    assert "[int]$ApiWaitMinutes = 5" in script
-    assert "TimeoutStartSec=75min" in service
+    assert "[int]$ApiWaitMinutes = 5," in script
+    assert "[int]$MaxRounds = 2" in script
+    assert "TimeoutStartSec=140min" in service
+    assert 140 >= 2 * 60 + 5 + 10
+    # vlastní zápisy stavu a opakovaný POST nesmí .path vyřadit limitem startů
+    assert "StartLimitIntervalSec=0" in service
     bootstrap = (REPO / "scripts" / "server" / "bootstrap.sh").read_text(encoding="utf-8")
     enabled = next(
         line for line in bootstrap.splitlines() if line.startswith("readonly UNITS_ENABLE=")
@@ -227,13 +231,23 @@ esac
 
 class _Api(BaseHTTPRequestHandler):
     calls: list[dict[str, Any]] = []
+    #: Po `done` zapíše nový čekající požadavek: POST mezi výsledkem a koncem služby
+    after_done: list[tuple[Path, dict[str, Any]]] = []
 
-    def do_PUT(self) -> None:  # noqa: N802 — jméno metody dává http.server
+    def do_GET(self) -> None:  # noqa: N802 — jméno metody dává http.server
+        self.send_response(200 if self.path == "/health" else 404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_PUT(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         type(self).calls.append(
             {"path": self.path, "token": self.headers.get("X-GEXLens-Token"), **body}
         )
+        if body.get("state") == "done" and type(self).after_done:
+            target, request_ = type(self).after_done.pop()
+            target.write_text(json.dumps(request_), encoding="utf-8")
         payload = json.dumps(body).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -245,15 +259,19 @@ class _Api(BaseHTTPRequestHandler):
         return
 
 
+FakeApi = tuple[str, list[dict[str, Any]], list[tuple[Path, dict[str, Any]]]]
+
+
 @pytest.fixture
-def fake_api() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+def fake_api() -> Iterator[FakeApi]:
     calls: list[dict[str, Any]] = []
-    handler = type("Api", (_Api,), {"calls": calls})
+    after_done: list[tuple[Path, dict[str, Any]]] = []
+    handler = type("Api", (_Api,), {"calls": calls, "after_done": after_done})
     server = HTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}", calls
+        yield f"http://127.0.0.1:{server.server_address[1]}", calls, after_done
     finally:
         server.shutdown()
         server.server_close()
@@ -261,10 +279,8 @@ def fake_api() -> Iterator[tuple[str, list[dict[str, Any]]]]:
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="služba snímku je jen pro Linux")
 @needs_pwsh
-def test_pruchody_skriptu_snimku(
-    tmp_path: Path, fake_api: tuple[str, list[dict[str, Any]]]
-) -> None:
-    api_base, calls = fake_api
+def test_pruchody_skriptu_snimku(tmp_path: Path, fake_api: FakeApi) -> None:
+    api_base, calls, after_done = fake_api
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy2(SCRIPT, repo / "scripts" / SCRIPT.name)
@@ -282,12 +298,16 @@ def test_pruchody_skriptu_snimku(
         FAKE_DIR=str(fake),
         FAKE_SNAPSHOT_ID=SNAPSHOT_ID,
         GEXLENS_API_TOKEN="tok",
+        # spuštění přes systemd (ručně skript bez INVOCATION_ID odmítne)
+        INVOCATION_ID="test",
     )
+    target = requests_dir / "sync_snapshot.json"
 
-    def run(request_: dict[str, Any] | None) -> subprocess.CompletedProcess[str]:
+    def run(
+        request_: dict[str, Any] | None, *extra: str, systemd: bool = True
+    ) -> subprocess.CompletedProcess[str]:
         calls.clear()
         (fake / "docker.log").unlink(missing_ok=True)
-        target = requests_dir / "sync_snapshot.json"
         if request_ is None:
             target.unlink(missing_ok=True)
         else:
@@ -295,11 +315,11 @@ def test_pruchody_skriptu_snimku(
         assert PWSH is not None
         return subprocess.run(
             [PWSH, "-NoProfile", "-File", str(repo / "scripts" / SCRIPT.name)]
-            + ["-ApiBase", api_base, "-ApiWaitMinutes", "0"],
+            + ["-ApiBase", api_base, "-ApiWaitMinutes", "0", *extra],
             capture_output=True,
             text=True,
             encoding="utf-8",
-            env=env,
+            env=env if systemd else {k: v for k, v in env.items() if k != "INVOCATION_ID"},
             timeout=180,
             check=False,
         )
@@ -308,11 +328,14 @@ def test_pruchody_skriptu_snimku(
         log = fake / "docker.log"
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
-    def states() -> list[tuple[str, str | None]]:
+    def states(ids: frozenset[str] = frozenset({"abc123"})) -> list[tuple[str, str | None]]:
         assert {call["path"] for call in calls} <= {"/instance/requests/sync_snapshot"}
         assert {call["token"] for call in calls} <= {"tok"}
-        assert {call["id"] for call in calls} <= {"abc123"}
+        assert {call["id"] for call in calls} <= ids
         return [(call["state"], call["detail"]) for call in calls]
+
+    def composes() -> list[str]:
+        return [line for line in docker_log() if line.startswith("compose ")]
 
     # Bez požadavku a s uzavřeným požadavkem (spustí ho i vlastní zápis stavu): nic
     for idle in (None, _request("done", detail=SNAPSHOT_ID)):
@@ -353,7 +376,7 @@ def test_pruchody_skriptu_snimku(
     assert busy.returncode == 1
     assert [state for state, _ in states()] == ["failed"]
     assert "noční záloha" in str(states()[0][1])
-    assert not [line for line in docker_log() if line.startswith("compose ")]
+    assert composes() == []
     (fake / "busy").unlink()
 
     # Požadavek running na startu = přerušený běh: zbylý kontejner pryč, failed, žádný snímek
@@ -362,4 +385,31 @@ def test_pruchody_skriptu_snimku(
     assert [state for state, _ in states()] == ["failed"]
     assert "přerušen" in str(states()[0][1])
     assert docker_log()[-1] == "rm -f gex-ops-snapshot"
-    assert not [line for line in docker_log() if line.startswith("compose ")]
+    assert composes() == []
+
+    # Nový požadavek mezi výsledkem a koncem služby (systemd spuštění sloučil): týž běh ho vezme
+    after_done.append((target, _request(id="def456", requested_at="2026-12-23T18:05:00Z")))
+    rounds = run(_request())
+    assert rounds.returncode == 0, rounds.stdout + rounds.stderr
+    assert [(call["id"], call["state"]) for call in calls] == [
+        ("abc123", "running"),
+        ("abc123", "done"),
+        ("def456", "running"),
+        ("def456", "done"),
+    ]
+    assert len(composes()) == 2
+
+    # Ručně bez systemd odmítne: běžící snímek by vzal jako přerušený a zabil ho
+    manual = run(_request("running"), systemd=False)
+    assert manual.returncode == 1
+    assert "systemctl start gexlens-sync-snapshot.service" in manual.stdout
+    assert calls == []
+    assert docker_log() == []
+
+    # Nanečisto (i ručně): rozhodnutí a příkaz ops, stav požadavku ani snímek beze změny
+    dry = run(_request(), "-WhatIf", systemd=False)
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "WhatIf: GEXLENS_OPS_IMAGE=sha256:obraz-api docker compose" in dry.stdout
+    assert calls == []
+    assert composes() == []
+    assert json.loads(target.read_text(encoding="utf-8"))["state"] == "pending"

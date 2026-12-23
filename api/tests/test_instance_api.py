@@ -6,6 +6,7 @@ se ověřuje HTTP vrstva a middleware jen pro čtení v roli prohlížení.
 
 import datetime as dt
 import json
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -446,6 +447,28 @@ def test_snimek_ted_vysledek_s_id_snimku(client: TestClient, settings: Settings)
     assert done.json()["detail"] == snapshot_id
     last = client.get("/instance").json()["last_request"]
     assert (last["kind"], last["state"], last["detail"]) == ("sync_snapshot", "done", snapshot_id)
+
+
+def test_otevreny_snimek_opakovany_pozadavek_znovu_spusti_sluzbu(
+    client: TestClient, settings: Settings
+) -> None:
+    # Službu snímku spouští jen zápis souboru (.path bez časovače): opakovaný POST otevřený
+    # požadavek přepíše týmž obsahem, ať nedokončený požadavek nezůstane otevřený navždy
+    created = client.post("/instance/requests", json={"kind": "sync_snapshot"}, headers=AUTH)
+    client.post("/instance/requests", json={"kind": "ibkr_login"}, headers=AUTH)
+    snapshot = local(settings) / "requests" / "sync_snapshot.json"
+    login = local(settings) / "requests" / "ibkr_login.json"
+    for path in (snapshot, login):
+        os.utime(path, (0, 0))
+
+    again = client.post("/instance/requests", json={"kind": "sync_snapshot"}, headers=AUTH)
+    client.post("/instance/requests", json={"kind": "ibkr_login"}, headers=AUTH)
+
+    assert (again.status_code, again.json()) == (200, created.json())
+    assert json.loads(snapshot.read_text(encoding="utf-8")) == created.json()
+    assert snapshot.stat().st_mtime > 0
+    # ostatní druhy mají vlastní časovač nebo úlohu: soubor se nepřepisuje
+    assert login.stat().st_mtime == 0
 
 
 def test_snimek_ted_v_prohlizeni_odmitnut_a_nic_nezapise(

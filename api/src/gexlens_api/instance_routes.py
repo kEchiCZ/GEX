@@ -493,8 +493,14 @@ def build_instance_router(
     def instance_request(body: RequestIn, response: Response) -> dict[str, object]:
         """Zapíše požadavek pro úlohu hostitele; čekající požadavek téhož druhu vrátí (200).
 
-        Snímek pro synchronizaci v roli prohlížení odmítne hned (409, F19b #2067) a nic
-        nezapíše. Nečitelnou roli nechá na `ops snapshot`, který ji kontroluje znovu.
+        Snímek pro synchronizaci (F19b #2067):
+        - v roli prohlížení ho odmítne hned (409) a nic nezapíše; nečitelnou roli nechá na
+          `ops snapshot`, který ji kontroluje znovu;
+        - otevřený požadavek přepíše týmž obsahem. Službu snímku spouští jen zápis souboru
+          (`gexlens-sync-snapshot.path`, bez časovače), takže požadavek, který služba nedokončila
+          (pád, vypršení, zápis výsledku při restartu API), by jinak zůstal otevřený navždy.
+          Když služba běží, systemd spuštění sloučí; když neběží, `pending` zpracuje
+          a `running` uzavře jako přerušený.
         """
         if body.kind is RequestKind.SYNC_SNAPSHOT:
             state, _ = cache.get()
@@ -507,6 +513,8 @@ def build_instance_router(
                 logger.error("Poškozený požadavek přepisuje nový požadavek: %s", exc)
                 current = None
             if current is not None and current.get("state") in OPEN_STATES:
+                if body.kind is RequestKind.SYNC_SNAPSHOT:
+                    write_local_object(data_dir, _request_name(body.kind), current)
                 response.status_code = 200
                 return current
             stamp = _iso(now())
