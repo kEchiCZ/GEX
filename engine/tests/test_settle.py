@@ -13,6 +13,8 @@ from gexlens_engine.compute.settle import (
     expiry_settle,
     is_early_close,
     is_trading_session,
+    next_trading_session,
+    previous_trading_session,
     session_time_utc,
     settle_ts,
     trading_session_date,
@@ -167,3 +169,18 @@ def test_svatek_neni_obchodni_den_zkracena_seance_ano() -> None:
     assert settle_ts(dt.date(2026, 11, 27)) == dt.datetime(2026, 11, 27, 18, 0, tzinfo=dt.UTC)
     assert expiry_settle("20261127") == dt.datetime(2026, 11, 27, 18, 0, tzinfo=dt.UTC)
     assert settle_ts(dt.date(2026, 11, 25)) == dt.datetime(2026, 11, 25, 21, 0, tzinfo=dt.UTC)
+
+
+def test_dalsi_a_predchozi_obchodni_den_preskoci_vikend_i_svatek() -> None:
+    """Sousední obchodní den (#2054): pondělí navazuje na pátek, svátek se přeskočí."""
+    friday, saturday, sunday, monday = (dt.date(2026, 11, day) for day in (20, 21, 22, 23))
+    assert next_trading_session(friday) == monday
+    assert next_trading_session(saturday) == next_trading_session(sunday) == monday
+    assert previous_trading_session(monday) == friday
+    assert previous_trading_session(sunday) == previous_trading_session(saturday) == friday
+    # Díkůvzdání ve čtvrtek 26. 11. 2026: středa ↔ pátek
+    assert next_trading_session(dt.date(2026, 11, 25)) == dt.date(2026, 11, 27)
+    assert previous_trading_session(dt.date(2026, 11, 27)) == dt.date(2026, 11, 25)
+    # svátek v pátek 3. 7. 2026 a víkend: čtvrtek ↔ pondělí
+    assert next_trading_session(dt.date(2026, 7, 2)) == dt.date(2026, 7, 6)
+    assert previous_trading_session(dt.date(2026, 7, 6)) == dt.date(2026, 7, 2)
