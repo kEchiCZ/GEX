@@ -3,10 +3,12 @@
 Běží jako krátkodobý kontejner `ops` (compose profil `ops`, Rozhodnuto 6. 12. 1 A
 v #1094): na PC ho spouští úloha hostitele `scripts/backup-nightly.ps1` ve 23:15,
 na serveru časovač (F7b #1805). Stálý proces není ani pro synchronizaci: snímek teď
-spustí požadavek `sync_snapshot` (F19b #2067, Rozhodnuto 22. 12. v #1094, 2 A).
+spustí požadavek `sync_snapshot` (F19b #2067, Rozhodnuto 22. 12. v #1094, 2 A) přes
+jednotku `gexlens-sync-snapshot.path` a skript `scripts/sync-snapshot.ps1`.
 
     python -m gexlens_api.ops nightly     záloha, retence, úklid pojistných DB, stav
-    python -m gexlens_api.ops snapshot    snímek teď (kroky 1–2) pro synchronizaci #1851
+    python -m gexlens_api.ops snapshot    snímek teď (kroky 1–2) pro synchronizaci #1851;
+                                          stdout `{"snapshot_id": …}`, chyba „Snímek selhal: …“
     python -m gexlens_api.ops peer-check  z PC přečte repo serveru přes sftp (F19a #1851)
     python -m gexlens_api.ops peer-restic <příkaz restic>  ruční správa repa serveru z PC
 
@@ -78,6 +80,8 @@ LOCAL_TZ = ZoneInfo("Europe/Prague")
 
 NIGHTLY_TAG = "nightly"
 SNAPSHOT_TAG = "snapshot"
+# Důvod odmítnutí snímku v roli prohlížení: `ops snapshot` i `POST /instance/requests` (F19b)
+SNAPSHOT_ACTIVE_ONLY = "snímek pro synchronizaci dělá jen aktivní stroj (ADR-0063 bod 2)"
 # Pojistné dumpy (obnova F3 a úklid níž) retence nemaže (#1800)
 PRED_TAG = "pred-obnovou"
 RETENTION = ("--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12")
@@ -592,7 +596,7 @@ def run_snapshot(
 ) -> str:
     """Snímek teď (#1851): kroky 1–2 noční zálohy s tagem `snapshot`; vrací id."""
     if read_instance(data_dir).role is not Role.ACTIVE:
-        raise OpsError("snímek pro synchronizaci dělá jen aktivní stroj (ADR-0063 bod 2)")
+        raise OpsError(SNAPSHOT_ACTIVE_ONLY)
     if not environ.get(REPOSITORY_ENV):
         raise OpsError(f"{REPOSITORY_ENV} chybí — snímek nemá kam zapsat")
     root = snapshot_root(data_dir)

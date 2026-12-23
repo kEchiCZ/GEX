@@ -8,8 +8,9 @@ HTTP vrstva a dvě věci, které patří API:
   (`viewer_write_allowed`) s 409 a adresou aktivního stroje. Výchozí role bez souboru je
   aktivní, takže API se chová jako dřív;
 - **požadavky z UI pro úlohy hostitele** (`data/local/requests/<druh>.json`): aktualizace PC
-  (#1807) a přihlášení IBKR na serveru (#1850). API nemá docker socket (#542); úloha hostitele
-  si požadavek vyzvedne a výsledek zapíše přes `PUT /instance/requests/{druh}`.
+  (#1807), přihlášení IBKR na serveru (#1850) a snímek teď pro synchronizaci (F19b #2067).
+  API nemá docker socket (#542); úloha hostitele si požadavek vyzvedne a výsledek zapíše přes
+  `PUT /instance/requests/{druh}`.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from gexlens_api.ops import SNAPSHOT_ACTIVE_ONLY
 from gexlens_engine.instance import (
     GATEWAY_STATE_FILE,
     IDLE_FILE,
@@ -326,6 +328,9 @@ class RequestKind(StrEnum):
     UPDATE_PC = "update_pc"
     #: nové přihlášení IB Gateway na serveru (#1850), služba Gateway serveru
     IBKR_LOGIN = "ibkr_login"
+    #: snímek teď do repa restic serveru pro synchronizaci (F19b #2067), služba snímku
+    #: serveru; `done` nese v `detail` id snímku, `failed` důvod
+    SYNC_SNAPSHOT = "sync_snapshot"
 
 
 class RequestState(StrEnum):
@@ -486,7 +491,15 @@ def build_instance_router(
 
     @router.post("/instance/requests", dependencies=guard, status_code=201)
     def instance_request(body: RequestIn, response: Response) -> dict[str, object]:
-        """Zapíše požadavek pro úlohu hostitele; čekající požadavek téhož druhu vrátí (200)."""
+        """Zapíše požadavek pro úlohu hostitele; čekající požadavek téhož druhu vrátí (200).
+
+        Snímek pro synchronizaci v roli prohlížení odmítne hned (409, F19b #2067) a nic
+        nezapíše. Nečitelnou roli nechá na `ops snapshot`, který ji kontroluje znovu.
+        """
+        if body.kind is RequestKind.SYNC_SNAPSHOT:
+            state, _ = cache.get()
+            if state is not None and state.role is Role.VIEWER:
+                raise HTTPException(409, SNAPSHOT_ACTIVE_ONLY)
         with requests_lock:
             try:
                 current = read_request(data_dir, body.kind)

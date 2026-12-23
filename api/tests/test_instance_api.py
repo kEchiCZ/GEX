@@ -20,6 +20,7 @@ from gexlens_api.full_backup import EXCLUDED_DIRS
 from gexlens_api.instance_routes import VIEWER_DETAIL, WRITE_METHODS, viewer_write_allowed
 from gexlens_api.main import create_app
 from gexlens_api.meta_repo import MetaRepository
+from gexlens_api.ops import SNAPSHOT_ACTIVE_ONLY
 from gexlens_engine.config import Settings
 from gexlens_engine.instance import (
     overlay_machine_settings,
@@ -417,6 +418,50 @@ def test_pozadavek_ceka_na_ulohu_hostitele(client: TestClient, settings: Setting
     fresh = client.post("/instance/requests", json={"kind": "update_pc"}, headers=AUTH)
     assert fresh.status_code == 201
     assert fresh.json()["id"] != request_id
+
+
+def test_snimek_ted_vysledek_s_id_snimku(client: TestClient, settings: Settings) -> None:
+    # F19b #2067: služba snímku serveru zapíše running a pak done s id snímku v detail
+    created = client.post("/instance/requests", json={"kind": "sync_snapshot"}, headers=AUTH)
+    assert created.status_code == 201
+    request_id = created.json()["id"]
+    snapshot_id = "4f" * 32
+
+    running = client.put(
+        "/instance/requests/sync_snapshot",
+        json={"id": request_id, "state": "running", "detail": "snímek běží"},
+        headers=AUTH,
+    )
+    # druhý požadavek během snímku druhý snímek nezaloží: vrátí běžící
+    repeated = client.post("/instance/requests", json={"kind": "sync_snapshot"}, headers=AUTH)
+    done = client.put(
+        "/instance/requests/sync_snapshot",
+        json={"id": request_id, "state": "done", "detail": snapshot_id},
+        headers=AUTH,
+    )
+
+    assert running.json()["state"] == "running"
+    assert (repeated.status_code, repeated.json()["id"]) == (200, request_id)
+    assert repeated.json()["state"] == "running"
+    assert done.json()["detail"] == snapshot_id
+    last = client.get("/instance").json()["last_request"]
+    assert (last["kind"], last["state"], last["detail"]) == ("sync_snapshot", "done", snapshot_id)
+
+
+def test_snimek_ted_v_prohlizeni_odmitnut_a_nic_nezapise(
+    client: TestClient, settings: Settings
+) -> None:
+    viewer_with_peer(settings)
+
+    refused = client.post("/instance/requests", json={"kind": "sync_snapshot"}, headers=AUTH)
+    other = client.post("/instance/requests", json={"kind": "update_pc"}, headers=AUTH)
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == SNAPSHOT_ACTIVE_ONLY
+    assert not (local(settings) / "requests" / "sync_snapshot.json").exists()
+    # ostatní požadavky v prohlížení projdou dál (aktualizace PC běží právě na prohlížení)
+    assert other.status_code == 201
+    assert client.post("/instance/requests", json={"kind": "sync_snapshot"}).status_code == 401
 
 
 def test_pozadavek_bez_tokenu_a_cizi_id(client: TestClient) -> None:
