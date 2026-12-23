@@ -10,6 +10,10 @@ Při velkém šumu předkládá varianty zpřísnění. Patří do sub-issue #14
 11 h. Kolik nepotvrzených zpráv později potvrdí tier 1–2, zatím změřit nejde, protože kopie se
 zaznamenávají teprve od 9. 10. 12:01 UTC. Přeměření je připomínka #1492.
 
+**Přeměření 23. 12. (#1492):** karta s pravidlem čerstvosti ukáže 12,9 nepotvrzené zprávy za
+seanci; později je potvrdí tier 1–2 jen u 12 % (medián náskoku 1,5 min). Pravidlo C zůstává,
+podrobně na konci reportu.
+
 ## Jak se měřilo
 
 Skript `scripts/measure_breaking_noise.py` jen čte PG. Testy čistých funkcí jsou
@@ -144,3 +148,42 @@ nepotvrzených změnit. Do rozhodnutí platí A.
 **Rozhodnuto 9. 10. večer: C** (vlastník v chatu, #1385 Rozhodnuto). Pravidlo je
 `breaking.ARTICLE_MAX_INGEST_DELAY` v `breaking.is_breaking` od E-6.28b (#1497), revize
 ADR-0059 bod 4 z 10. 10.
+
+## Přeměření 23. 12. 2026 (#1492)
+
+```
+measure_breaking_noise.py --days 30 --as-of 2026-12-23T00:00:00+00:00
+```
+
+Okno 23. 11.–22. 12. 2026, 20 celých obchodních seancí, PG produkce jen čtení. Základ variant
+je karta bez pravidla čerstvosti (A). Dnešní karta je C (Rozhodnuto 9. 10. večer).
+
+- **Na kartě:** 1 036 zpráv, z toho 490 potvrzených při vstupu a 546 nepotvrzených (53 %).
+  Dnešní karta (C) ukáže nepotvrzených 303, tedy 12,9 za celou seanci (9. 10.: 24,0).
+- **Od záznamu kopií:** z 546 nepotvrzených potvrdil tier 1–2 později 63 (12 %), medián
+  náskoku karty 1,5 min (n = 63). Všechny potvrdil kurátorovaný Bluesky a všechny byly
+  z `rss_news`. Finnhub, Alpaca ani IBKR BRFG pozdější potvrzení nemají.
+- **Předpoklad z 9. 10. platí:** potvrzení kopií je vzácné. Kopie je jen táž zpráva (týž titulek
+  nebo Jaccard ≥ 0,9), takže štítek „nepotvrzeno“ u 88 % zpráv nezmizí, i když o téže události
+  mezitím psal zdroj tier 1–2 jiným titulkem. To umí až shluk (E-6.6, E-6.17).
+
+| zdroj | nepotvrzené | později potvrzené | medián zpoždění `ts_ingested − ts_event` (min) | nad 60 min |
+|---|---|---|---|---|
+| `finnhub` | 281 | 0 | 186,0 | 225 (80 %) |
+| `rss_news` | 137 | 63 | 2,2 | 11 (8 %) |
+| `alpaca` | 98 | 0 | 0,9 | 0 (0 %) |
+| `ibkr_brfg` | 30 | 0 | 22,0 | 7 (23 %) |
+
+Skupiny nepotvrzených zpráv: geopolitika 335, makro data 101, centrální banky 77, ostatní 32,
+firmy 1.
+
+| varianta | celkem | průměr na celou obchodní seanci | mimo seance (víkend, svátky) |
+|---|---|---|---|
+| A — všechny | 546 | 22,4 | 83 |
+| B — jen `is_key` | 209 | 8,2 | 37 |
+| C — jen čerstvé (zpoždění ≤ 60 min), dnešní karta | 303 | 12,9 | 37 |
+| B + C | 77 | 3,1 | 14 |
+
+**Rozhodnuto 23. 12.: C ponechat** (vlastník v chatu, #1385 issuecomment-7997159353 bod 3).
+Nepotvrzené čerstvé zprávy nesou štítek a nic čerstvého neunikne. B + C by ubralo i čerstvé
+články s importance 2 (téma Fedu, cla, geopolitika bez eskalace).
