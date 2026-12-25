@@ -479,7 +479,7 @@ značky řádků logu enginu a sloupec `source` vstupní minuty, žádné ceny a
 |---|---|---|
 | A vstup, jen když engine vstupní minutu změřil živě | plyne jen z uložených minut | na 24 měřených oknech by vstup nevzala třikrát, ačkoli engine celé okno běžel; páteční signál by platil, jen když engine v neděli v 18:00 ET měří; netestuje, jestli byl signál včas známý |
 | B jako A a navíc vstup uvnitř první minuty | udrží vstup při startu enginu během první minuty | cena uvnitř minuty se neukládá (jen celé minuty); zápis z živého cyklu enginu odporuje bodům 1 a 9 |
-| **C vstup, když úloha den signálu uzavřela před vstupní minutou (zvoleno 23. 12.)** | signál je známý nejdřív 45 minut před vstupem a příkaz na otevření jde zadat v pauze nebo o víkendu; na stavu enginu ve vstupní minutě nezáleží; pravidlo nepotřebuje původ minut; na 24 měřených oknech by podmínka neselhala ani jednou | cena vstupu může být z minuty doplněné zpětně; ve zpětném dopočtu před prvním během úlohy se včasnost ověřit nedá; výsledek závisí na čase uzavření dne, takže ho nejde znovu odvodit jen z minut (zdrojem je uložený záznam, bod 7) |
+| **C vstup, když úloha den signálu uzavřela před vstupní minutou (zvoleno 23. 12.)** | signál je známý nejdřív 45 minut před vstupem a příkaz na otevření jde zadat v pauze nebo o víkendu; na stavu enginu ve vstupní minutě nezáleží; pravidlo nepotřebuje původ minut; na 24 měřených oknech by podmínka neselhala ani jednou | cena vstupu může být z minuty doplněné zpětně a z dat neplyne, že má stejný open jako minuta změřená živě (partice drží každou minutu jen jednou); ve zpětném dopočtu před prvním během úlohy se včasnost ověřit nedá; výsledek závisí na čase uzavření dne, takže ho nejde znovu odvodit jen z minut (zdrojem je uložený záznam, bod 7) |
 
 Session nenavrhla skutečné příkazy u brokera (bod 8: denní setup neobchoduje) ani pravidlo bez
 podmínky včasnosti (odporuje odpovědi z 22. 12.). Zvoleno C, přesně:
@@ -574,17 +574,27 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
 | **B úloha na pozadí: po skončení seance vždy, a dokud je obchod otevřený, nejvýš jednou za 5 minut (zvoleno 19. 12.)** | stav bloku je starý nejvýš minuty; táž čistá funkce nad novými minutami | čtení partice barů každých 5 minut, jen když obchod běží |
 | C v minutovém cyklu | okamžitě | práce navíc v cyklu, který nesmí čekat (#1337) |
 
+Tabulka je ve znění otázky z 19. 12. Po rozhodnutí z 23. 12. 2026 úloha neuzavřený den nepočítá
+jen nad novými minutami, ale pokaždé znovu od stavu po uzavření předchozího dne, a čte partice
+celého úseku dne (níže).
+
 - Úloha běží přes `background.BackgroundJob`, mimo minutový cyklus. Minutový cyklus +0 ms, nové
   market data lines 0, RAM beze změny.
 - **Spouští se z hlavní smyčky enginu** při každém jejím průchodu, stejně jako denní purge:
   i bez spojení s IBKR a při zavřeném trhu. Smyčka běží každou minutu i bez pipeline (#756)
-  a v denní pauze (#1337); pipeline při výpadku spojení zůstává a po startu bez IBKR vznikne
-  z cache discovery nebo z definic tastytrade (bod 5). Úloha tak den uzavře mezi časem rozhodnutí
-  a vstupní minutou i při výpadku IBKR. Uzavření dne čte jen uložené minuty; na IBKR čeká jen
-  ověření rollu (bod 5).
-- **Nasazení enginu v pauze Globexu** padá do okna mezi časem rozhodnutí a vstupní minutou.
-  Naběhne-li engine až ve vstupní minutě nebo po ní, je signál toho dne neprovedený pro pozdní
-  rozhodnutí (bod 6). Totéž platí, dokud pipeline symbolu neběží (bod 5).
+  a v denní pauze (#1337) a běžící pipeline při výpadku spojení zůstává. Dokud pipeline symbolu
+  běží, uzavře úloha den mezi časem rozhodnutí a vstupní minutou i při výpadku IBKR. Uzavření
+  dne čte jen uložené minuty; na IBKR čeká jen ověření rollu (bod 5).
+- **Kdy se uzavření zpozdí.** Bez běžící pipeline úloha symbol nevyhodnocuje (bod 5). Po startu
+  enginu bez spojení s IBKR vznikne pipeline jen degradovaně, s kotací tastytrade starou nejvýš
+  30 sekund (`tasty_spot_max_age_s`); při zavřeném trhu, tedy v celém okně mezi časem rozhodnutí
+  a vstupní minutou, to zaručené není. **Nasazení enginu v pauze Globexu** padá právě do tohoto
+  okna. Vznikne-li pipeline až ve vstupní minutě nebo po ní, je signál toho dne neprovedený pro
+  pozdní rozhodnutí (bod 6). Jestli uzavření skončeného dne běžící pipeline potřebuje, posoudí
+  fáze 2b a 2c (#2055, #2056).
+- **Po startu enginu** zapisuje minuty z doby výpadku startovní doplnění barů (`initial_backfill`)
+  až po stažení všech dnů. Den uzavřený dřív vznikne z minut uložených v tu chvíli a doplnění
+  ho už nezmění (bod 7). Jestli uzavření po startu na doplnění počká, rozhodne fáze 2b (#2055).
 - **Neuzavřený den** počítá úloha při každém běhu znovu od stavu po uzavření předchozího dne,
   ne od poslední vyhodnocené minuty: minuta doplněná po výpadku by jinak v řádcích dne chyběla
   (bod 7). Čte přitom partice barů úseku dne, tedy od konce předchozího obchodního dne (na jeho

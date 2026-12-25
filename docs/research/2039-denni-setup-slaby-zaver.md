@@ -432,6 +432,9 @@ nezmění, když se přidají minuty od `konec(D)` dál.
   vyřadí: bar 30. 11. 2026 začne minutou 00:00 UTC a nese příznak „neúplný“. Případný signál
   z 27. 11. 2026 je pak neprovedený, protože jeho vstupní minuta (29. 11. 2026 ve 23:00 UTC) je
   vyřazená a na pozdější minutě se nevstupuje.
+- **Minuty doplněné zpětně** (`ibkr_hist`, `tasty_candle`) se berou stejně jako minuty změřené
+  živě: platí z nich vstup, stop i výstup. Jestli má doplněná minuta stejný open jako živě
+  změřená, z dat neplyne: partice drží každou minutu jen jednou a srovnání chybí.
 - Před každým kontrolním bodem se nad obdobím pustí `scripts/scan_bar_jumps.py`. Nález třídy „špatný
   kontrakt“ nebo „díra v datech“, neúplný bar a rozdíl mezi uloženým denním barem a barem složeným
   z dnešních minut jsou výhrady; každá dostane v #2039 příčinu.

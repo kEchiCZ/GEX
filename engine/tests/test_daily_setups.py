@@ -863,8 +863,10 @@ def test_prvni_minuta_podle_rozvrhu_je_zacatek_baru_krome_svatku_bez_globexu() -
         dt.date(2030, 12, 26): et(2030, 12, 25, 18),
     }
     assert all(first == session_bounds(day)[0] for day, first in later.items())
-    with pytest.raises(ValueError, match="není obchodní den"):
-        ds.first_scheduled_minute(dt.date(2026, 12, 25))
+    # svátek, sobota a neděle bar nemají, tedy ani první minutu
+    for closed in (dt.date(2026, 12, 25), dt.date(2026, 12, 26), dt.date(2026, 12, 27)):
+        with pytest.raises(ValueError, match="není obchodní den"):
+            ds.first_scheduled_minute(closed)
 
 
 def _wednesday_signal(closed_at: dt.datetime | None) -> tuple[ds.DayResult, list[ds.DailyBar]]:
