@@ -337,6 +337,71 @@ async def test_engine_si_diru_vyzada_stop_v_dire_je_stop(tmp_path: Path) -> None
     assert len(requests.calls) == 1  # jedna žádost na díru
 
 
+async def test_engine_odmitnutou_zadost_o_diru_zopakuje_pristi_cyklus(tmp_path: Path) -> None:
+    """IBKR odpojené (#2099): `__main__.request_setup_bars` žádost odmítne bez pokusu o historical.
+
+    Engine si o tutéž díru řekne znovu příští cyklus, setup mezitím čeká a po
+    připojení a doplnění díry se vyhodnotí z partice.
+    """
+    stop_ts = dt.datetime(2026, 9, 3, 14, 56, tzinfo=dt.UTC)
+    settings = Settings(data_dir=tmp_path / "data")
+    writer = SnapshotWriter(settings)
+    connected = False
+
+    def ibkr_historical(since: dt.datetime, until: dt.datetime) -> None:
+        writer.write_bars_by_day(
+            "NQ",
+            [
+                bar(ts, high=29325.5, low=29246.5, close=29296.5, source=BAR_SOURCE_HISTORICAL)
+                if ts == stop_ts
+                else flat(ts, source=BAR_SOURCE_HISTORICAL)
+                for ts in _minutes(since, until + MINUTE)
+            ],
+        )
+
+    class WhileDisconnected(Requests):
+        def __call__(self, since: dt.datetime, until: dt.datetime) -> bool:
+            if connected:
+                return super().__call__(since, until)
+            self.calls.append((since, until))
+            return False
+
+    requests = WhileDisconnected(ibkr_historical)
+    engine, repository, settings, setup_id = _engine(tmp_path, requests)
+    runtime = _runtime()
+    for ts in _minutes(CREATED, CREATED + 2 * MINUTE):
+        live = [flat(ts)]
+        writer.write_bars_by_day("NQ", live)
+        await engine.on_minute(ts + MINUTE, ENTRY, live, runtime)
+    for ts in _minutes(CREATED + 3 * MINUTE, dt.datetime(2026, 9, 3, 15, 30, tzinfo=dt.UTC)):
+        await engine.on_minute(ts, TARGET + 10, [], runtime)
+    gap = (CREATED + 2 * MINUTE, dt.datetime(2026, 9, 3, 15, 29, tzinfo=dt.UTC))
+
+    live_bars = [
+        bar(
+            dt.datetime(2026, 9, 3, 15, 30, tzinfo=dt.UTC),
+            high=29537.75,
+            low=29525.25,
+            close=29535.0,
+        )
+    ] + [flat(dt.datetime(2026, 9, 3, 15, 31 + i, tzinfo=dt.UTC), 29535.0) for i in range(3)]
+    for i, item in enumerate(live_bars[:2]):
+        writer.write_bars_by_day("NQ", [item])
+        await engine.on_minute(item.ts + MINUTE, 29535.0, [item], runtime)
+        assert [s.id for s in repository.active_for("NQ")] == [setup_id]
+        assert requests.calls == [gap] * (i + 1)  # odmítnuto, příští cyklus znovu
+
+    connected = True
+    for item in live_bars[2:]:
+        writer.write_bars_by_day("NQ", [item])
+        await engine.on_minute(item.ts + MINUTE, 29535.0, [item], runtime)
+
+    assert requests.calls == [gap] * 3  # po přijetí už žádná další žádost
+    row = repository.list_for("NQ")[0]
+    assert row["status"] == "closed_stop"
+    assert str(row["closed_ts"]).startswith("2026-09-03T14:56")
+
+
 async def test_engine_nedoplnena_dira_po_cekani_zalogovana(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -1754,6 +1754,10 @@ async def create_pipeline(
         nonlocal setup_fill_task
         if setup_fill_task is not None and not setup_fill_task.done():
             return False
+        if not ib.isConnected():
+            # Bez spojení IBKR historical jen selže (#2099): odpojení je stav, ne pád.
+            # Odmítnutou žádost SetupEngine zopakuje příští cyklus a setup zatím čeká.
+            return False
         setup_fill_task = asyncio.ensure_future(backfill_setup_gap(since, until))
         return True
 
