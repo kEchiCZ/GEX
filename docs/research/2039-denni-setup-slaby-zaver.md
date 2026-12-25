@@ -4,7 +4,7 @@
 > zpráva #2040). Tady je jeho přepis nad minutovými bary aplikace: co přesně engine počítá, čím se měří
 > a podle čeho se po čase řekne, jestli pravidlo drží. Kde a jak denní setup v aplikaci žije, říká
 > ADR-0064 (přijato 19. 12. 2026). Zápis odpovídá variantám, které vlastník zvolil 17. až
-> 19. 12. 2026.
+> 23. 12. 2026.
 > Z dat po 25. 11. 2026 se do sloučení tohoto zápisu nepočítá žádný stav ani výsledek pravidla.
 > **Podle tohoto pravidla se neobchoduje:** stop je mimo rozpočet ADR-0038, setup je jen měřený.
 
@@ -13,6 +13,8 @@
 - **Pravidlo:** po obchodním dni, který zavřel ve spodní pětině svého rozpětí (IBS < 0,2), nákup
   1 mikra na open dalšího baru. Výstup na open po dni s IBS > 0,5, nejpozději po dvou dnech.
   Stop 2,5× denní ATR(20) pod závěrem dne signálu.
+- **Vstup** je jen na první minutě dalšího baru podle rozvrhu a jen když byl den signálu uzavřen
+  před ní. Jinak je signál neprovedený a později se nevstupuje.
 - **Denní bar** se skládá z minut aplikace: open, maximum a minimum z celé seance Globexu, závěr
   z poslední minuty před settle. Na datech do 25. 11. 2026 dává tato stavba stejný stav IBS < 0,2 jako
   měřená řada v 97,8 % seancí (ES) a 98,8 % (NQ).
@@ -26,10 +28,16 @@
 ## Označení
 
 - Setup `slaby_zaver`, varianta `v1`, **verze definice 1**. Změna čehokoli v tomto zápisu je nová verze
-  definice s vlastní řadou od svého začátku (ADR-0064 bod 7). Před prvním výpočtem byl zápis jednou
-  upraven: 20. 12. 2026 oddíl Ceny přes roll (kroky 3 a 4) a s ním příznak „neúplný“, pravidlo stopu
-  a Výhrady k datům, podle volby vlastníka. Z dat po
-  25. 11. 2026 se do té doby nic nepočítalo, proto je to stále verze 1.
+  definice s vlastní řadou od svého začátku (ADR-0064 bod 7). Před prvním výpočtem byl zápis dvakrát
+  upraven podle voleb vlastníka:
+  - 20. 12. 2026 oddíl Ceny přes roll (kroky 3 a 4) a s ním příznak „neúplný“, pravidlo stopu
+    a Výhrady k datům;
+  - 25. 12. 2026 vstup (#2094, volby z 22. a 23. 12. 2026): jen na první minutě dalšího baru podle
+    rozvrhu a jen při včasném rozhodnutí, neprovedený signál se třemi důvody a záznam neuzavřeného
+    dne. Upravené oddíly: Data (Další bar), Pravidlo, Co se ukládá a počítá, Začátek měření, Čím
+    se v1 liší od měření, Test shody a Výhrady k datům.
+
+  Z dat po 25. 11. 2026 se do té doby nic nepočítalo, proto je to stále verze 1.
 - Instrumenty: ES (obchod 1 MES, 5 $ za bod) a NQ (1 MNQ, 2 $ za bod), každý zvlášť.
 - Časy jsou v ET. Obchodování seance končí v 17:00 ET = 23:00 SEČ, další začíná v 18:00 ET = 0:00 SEČ
   (v týdnech, kdy mají USA letní čas a Evropa ne, o hodinu dřív).
@@ -72,17 +80,28 @@ začátek(D) = session_bounds(D)[0]            18:00 ET předchozího dne
   se vyřadily minuty jiného kontraktu (oddíl Ceny přes roll, krok 4). Den, kterému po vyřazení
   nezbyla žádná minuta před settle, bar nemá.
 
-**Další bar** po dni D je bar nejbližšího dalšího obchodního dne D⁺. Jeho **první minuta** je první
-uložená minuta s `ts_min ≥ začátek(D⁺)`. Platí `začátek(D⁺) ≥ konec(D)`, takže rozhodnutí o dni D
-nikdy nečte minutu, na které se plní.
+**Další bar** po dni D je bar nejbližšího dalšího obchodního dne D⁺. Platí
+`začátek(D⁺) ≥ konec(D)`, takže rozhodnutí o dni D nikdy nečte minutu, na které se plní. Plnění
+rozlišuje dvě minuty:
 
-| Den D | Další bar začíná |
-|---|---|
-| běžný den | týž večer v 18:00 ET |
-| pátek | v neděli v 18:00 ET |
-| den před svátkem v úterý až čtvrtek | týž večer v 18:00 ET (open sváteční seance) |
-| pátek před svátkem v pondělí | v neděli v 18:00 ET (open sváteční seance) |
-| čtvrtek před svátkem v pátek | v neděli v 18:00 ET (sváteční seance se přeskočí) |
+- **První uložená minuta dalšího baru** je první uložená minuta s `ts_min ≥ začátek(D⁺)`. Plní se
+  na ní výstup pravidlem a časem.
+- **Vstupní minuta** je první minuta dalšího baru podle rozvrhu: první minuta s
+  `ts_min ≥ začátek(D⁺)`, ve které je trh podle `compute/marketclock.is_market_closed` otevřený.
+  Vstup se plní jen na ní (oddíl Pravidlo). Původ minuty nerozhoduje: platí minuta změřená živě
+  i doplněná zpětně.
+
+| Den D | Další bar začíná | Vstupní minuta |
+|---|---|---|
+| běžný den | týž večer v 18:00 ET | začátek baru |
+| pátek | v neděli v 18:00 ET | začátek baru |
+| den před svátkem v úterý až čtvrtek | týž večer v 18:00 ET (open sváteční seance) | začátek baru |
+| pátek před svátkem v pondělí | v neděli v 18:00 ET (open sváteční seance) | začátek baru |
+| čtvrtek před svátkem v pátek | v neděli v 18:00 ET (sváteční seance se přeskočí) | začátek baru |
+| den před Vánocemi nebo Novým rokem v pondělí až čtvrtek | večer před svátkem v 18:00 ET (před pondělím v neděli) | 18:00 ET svátku: do té doby Globex neobchoduje |
+
+Rozvrh je odhad (`compute/marketclock.py`): mimořádné zavření burzy nezná. Vstupní minuta, která
+podle rozvrhu být má a uložená není, je chybějící vstupní minuta (oddíl Pravidlo).
 
 ### Ceny přes roll
 
@@ -169,13 +188,41 @@ ATR(D) = prostý průměr TR posledních 20 dnů s barem včetně D      (potře
    počítá, den bez baru ne.
 2. **Obchod je otevřený:** je-li `IBS(D) > 0,5`, obchod se zavře s důvodem „pravidlo“. Jinak, je-li
    D aspoň druhý den s barem od dne vstupu včetně, zavře se s důvodem „čas“. Zavírá se na open první
-   minuty dalšího baru. Nový signál v tomto kroku nevzniká, ani když se obchod zavírá.
+   uložené minuty dalšího baru, i doplněné zpětně. Nový signál v tomto kroku nevzniká, ani když se
+   obchod zavírá.
 3. **Bez pozice a bez čekajícího signálu:** je-li `IBS(D) < 0,2`, existuje 21 barů a `ATR(D) > 0`,
    vzniká signál se stopem `stop′ = C′(D) − 2,5 × ATR(D)`. Signál nevznikne, kdyby
    `C(D) − 2,5 × ATR(D) ≤ 0`.
 
-**Vstup:** open první minuty `m` dalšího baru. Je-li `open′(m) ≤ stop′`, obchod nevznikne a signál
-se zapíše jako neprovedený. Den vstupu je obchodní den, do jehož baru minuta `m` patří.
+**Uzavření dne:** den D uzavírá úloha (ADR-0064 bod 9): složí jeho bar, rozhodne a zapíše, nejdřív
+15 minut po konci obchodování. **Čas uzavření dne** je čas, kdy rozhodnutí spočítala. Dny, které
+skončily před prvním během úlohy (od 27. 11. 2026 do nasazení), uzavírá zpětný dopočet a čas
+uzavření nemají: kdy by je úloha uzavřela, ověřit nejde. Po prvním běhu se každý den uzavírá se
+skutečným časem, i po výpadku úlohy.
+
+**Vstup:** open vstupní minuty `m` (první minuta dalšího baru podle rozvrhu, oddíl Data), nikdy
+pozdější minuty. Signál vstoupí, když platí všechno:
+
+1. den signálu byl uzavřen před vstupní minutou (`čas uzavření < ts_min(m)`), nebo čas uzavření
+   nemá (zpětný dopočet);
+2. minuta `m` je při uzavření dne vstupu uložená a není vyřazená (oddíl Ceny přes roll, krok 4);
+   smí být doplněná zpětně;
+3. `open′(m) > stop′`.
+
+Jinak obchod nevznikne a signál se zapíše jako **neprovedený** s důvodem:
+
+| Důvod | Kdy | Zapíše se |
+|---|---|---|
+| pozdní rozhodnutí | den signálu byl uzavřen ve vstupní minutě nebo po ní | při uzavření dne signálu |
+| vstupní minuta chybí | minuta `m` při uzavření dne vstupu uložená není nebo je vyřazená | při uzavření dne vstupu |
+| open na stopu nebo pod ním | `open′(m) ≤ stop′` | na minutě `m` |
+
+Den vstupu je obchodní den, do jehož baru minuta `m` patří. Neprovedený signál se už nevezme, ani
+na pozdější minutě, ani po doplnění barů. Další signál neblokuje: rozhodnutí o dni vstupu ho už
+jako čekající nevidí.
+
+Podmínka včasného rozhodnutí platí jen pro vstup. Výstup pravidlem a časem se zapíše, i když úloha
+den uzavřela později; stop je známý od vstupu.
 
 **Stop:** každá uložená minuta od `m` včetně, v pořadí času, dokud je obchod otevřený: je-li
 `low′ ≤ stop′`, obchod končí za `min(stop′, open′)` té minuty. Platí pro všechny uložené minuty, tedy
@@ -185,6 +232,11 @@ přes roll, krok 4): bere se, jako by uložená nebyla.
 
 **Pořadí na jedné minutě:** výstup pravidlem nebo časem na open → vstup na open → test stopu minimem
 minuty. Výstup pravidlem nebo časem má před stopem na témže open přednost; cena je stejná.
+
+**Neuzavřený den:** dokud den není uzavřený, počítají se jeho řádky z minut uložených v tu chvíli,
+pokaždé znovu od stavu po uzavření předchozího dne. Vstup, stop i výstup se tak může objevit až po
+doplnění barů. Uzavřením dne vzniká záznam z minut uložených v tu chvíli a později se nemění; co
+se doplní až potom, ohlásí kontrola před kontrolním bodem (oddíl Výhrady k datům).
 
 **Roll uvnitř obchodu:** obchod otevřený před hranicí, který končí na minutě hranice nebo později,
 platí jeden náklad navíc. Stop se v upravených cenách nemění.
@@ -204,10 +256,14 @@ R   = USD / ((vstup′ − stop′) × b)
 
 ## Co se ukládá a počítá
 
-- **Řádek obchodu:** den signálu, IBS a ATR signálu, stop, čas a cena vstupu, čas a cena výstupu,
-  důvod (stop, pravidlo, čas), mezery rollů uvnitř obchodu, náklad, USD, R a čas výpočtu.
-- **Neprovedený signál** se zapíše s důvodem, ale není to obchod: do počtu, úspěšnosti, ΣR, USD ani
-  do denní řady nevstupuje. Karta ukazuje jejich počet zvlášť.
+- **Řádek obchodu:** den signálu a čas jeho uzavření, IBS a ATR signálu, stop, čas a cena vstupu,
+  čas a cena výstupu, důvod (stop, pravidlo, čas), mezery rollů uvnitř obchodu, náklad, USD, R
+  a čas výpočtu.
+- **Neprovedený signál** se zapíše s důvodem (pozdní rozhodnutí, vstupní minuta chybí, open na
+  stopu nebo pod ním), se vstupní minutou a s časem uzavření dne signálu, ale není to obchod: do
+  počtu, úspěšnosti, ΣR, USD ani do denní řady nevstupuje. Karta ukazuje jejich počet zvlášť.
+- **Čas uzavření dne** rozhoduje o vstupu (oddíl Pravidlo). U dnů ze zpětného dopočtu před prvním
+  během úlohy chybí. Výsledek proto nejde znovu odvodit jen z minut: zdrojem je uložený záznam.
 - **Denní řada** hodnoty 1 mikra `x(D)` pro každý obchodní den od 27. 11. 2026 podle kalendáře,
   i když v něm není pozice (pak 0 $):
 
@@ -239,8 +295,10 @@ t      = Sharpe × √(n / 252)
 - První den s rozhodnutím je **27. 11. 2026** (zkrácená seance po Dni díkůvzdání). Jeho bar začíná
   sváteční seancí 26. 11. (středa 25. 11. v 18:00 ET). Řada začíná bez pozice. Bary 29. 10. až
   25. 11. 2026 slouží jen jako historie ATR.
-- První možný vstup je open baru 30. 11. 2026 (neděle 29. 11. v 18:00 ET). Bez opravy partic
-  z #1997 se první hodina vyřadí a je to 19:00 ET (oddíl Výhrady k datům).
+- První možný vstup je open baru 30. 11. 2026 (vstupní minuta v neděli 29. 11. v 18:00 ET =
+  23:00 UTC). Bez opravy partic z #1997 je ta minuta vyřazená: případný signál z 27. 11. 2026 je
+  pak neprovedený a první možný vstup je vstupní minuta v pondělí 30. 11. v 18:00 ET (oddíl
+  Výhrady k datům).
 - Počítají se obchodní dny podle kalendáře: včetně zkrácených seancí a dnů, kde by bary chyběly.
   Závazné je datum bodu.
 
@@ -330,6 +388,7 @@ Pravděpodobnost výsledku jednoho pohledu podle toho, jaký Sharpe má pravidlo
 | Sváteční seance před víkendem | v řadě není, stop se v ní netestuje | bar nemá, stop se testuje | skutečný stop by platil (ADR-0064 bod 4) |
 | Mezera rollu | odhad z báze proti indexu | medián rozdílu close obou kontraktů ve stejných minutách (60 minut před hranicí, historie IBKR) | aplikace index nemá, má historii obou kontraktů; mezera je měření, ne odhad |
 | Vstup na open pod stopem | u příkazu se zastropovanou velikostí obchod vznikl a hned skončil (výsledek = −náklad) | obchod nevznikne | jedno chování pro všechny signály; rozdíl je nejvýš náklad jednoho obchodu |
+| Kdy signál vstoupí | vždy na open dalšího denního baru | jen na první minutě dalšího baru podle rozvrhu a jen když byl den signálu uzavřen před ní; jinak je signál neprovedený | obchod, do kterého v minutě vstupu nešlo vstoupit, se nebere, ani později (volby vlastníka z 22. a 23. 12. 2026); denní řada měření výpadek aplikace ani chybějící minutu nezná |
 | Náklad | pevně 0,744 b (ES) a 1,11 b (NQ) | z parametrů platných v čase vstupu, dnes stejná čísla | jeden zdroj poplatku v aplikaci |
 | Velikost | účet soutěže a pohled 1 mikro | jen 1 mikro | účet soutěže je mimo ADR-0038 |
 
@@ -347,7 +406,9 @@ a simulátor ve zmrazeném `scripts/measure_ai_contest_2029.py` (blob `8fabd77c`
 1 jednotky. Test:
 
 - vstupem je jedna řada denních barů se sloupcem součtu mezer rollů; funkce v1 dostanou tutéž řadu
-  a jako cestu ceny uvnitř dne jeden denní bar (open, maximum, minimum, závěr);
+  a jako cestu ceny uvnitř dne jeden denní bar (open, maximum, minimum, závěr), uložený jako jedna
+  minuta na první minutě baru podle rozvrhu. Dny se uzavírají bez času uzavření (zpětný dopočet),
+  takže žádný signál není neprovedený pro pozdní rozhodnutí ani pro chybějící vstupní minutu;
 - řada je syntetická s pevným semenem, aspoň 2 000 barů, a obsahuje: roll s mezerou uvnitř obchodu,
   open pod stopem během obchodu, open pod stopem na vstupu, bar bez rozpětí, výstup pravidlem
   i časem, signál hned po stopu. Upravený stop musí zůstat kladný (zmrazený simulátor jinak skončí
@@ -368,8 +429,9 @@ nezmění, když se přidají minuty od `konec(D)` dál.
   březnového kontraktu (#1997). Je to minuta prvního možného vstupu. Oprava partic před prvním
   výpočtem je doporučená (zápis do dat produkce, jen se svolením vlastníka; dnešní
   `scripts/backfill_bars.py` ji neumí, den bez měřených minut odmítne). Bez opravy se hodina
-  vyřadí: bar 30. 11. 2026 začne minutou 00:00 UTC, případný vstup se plní na ní a bar nese
-  příznak „neúplný“.
+  vyřadí: bar 30. 11. 2026 začne minutou 00:00 UTC a nese příznak „neúplný“. Případný signál
+  z 27. 11. 2026 je pak neprovedený, protože jeho vstupní minuta (29. 11. 2026 ve 23:00 UTC) je
+  vyřazená a na pozdější minutě se nevstupuje.
 - Před každým kontrolním bodem se nad obdobím pustí `scripts/scan_bar_jumps.py`. Nález třídy „špatný
   kontrakt“ nebo „díra v datech“, neúplný bar a rozdíl mezi uloženým denním barem a barem složeným
   z dnešních minut jsou výhrady; každá dostane v #2039 příčinu.
