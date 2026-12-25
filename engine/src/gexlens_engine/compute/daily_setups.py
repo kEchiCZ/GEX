@@ -13,8 +13,15 @@ bod 5), dostává je hotové.
   cenách `P′(t) = P(t) − G(t)`; `G(t)` je součet mezer hranic s časem ≤ t.
 - Vyřazená minuta se bere, jako by uložená nebyla: nevstupuje do baru, neplní se na ní vstup
   ani výstup a netestuje se na ní stop.
+- Vstup je jen na open první minuty dalšího baru podle rozvrhu (`first_scheduled_minute`),
+  nikdy později, a jen když volající den signálu uzavřel před ní (#2094). Původ minuty pravidlo
+  nečte: cena platí i z minuty doplněné zpětně.
+- Výstup pravidlem a časem je na open první uložené minuty dalšího baru, stop na každé uložené
+  minutě.
 - Pořadí na jedné minutě: výstup pravidlem nebo časem na open → vstup na open → test stopu
   minimem minuty.
+- Záznam dne vzniká jeho uzavřením (`evaluate_day`) z minut uložených v tu chvíli a ze stavu po
+  uzavření předchozího dne. Do té doby jsou řádky dne náhled (`advance`).
 - Obchodní den je jen `compute/settle.is_trading_session`.
 
 Podle pravidla se neobchoduje: stop je mimo rozpočet ADR-0038, setup je jen měřený.
@@ -27,7 +34,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Literal, Protocol
 
-from gexlens_engine.compute.marketclock import EARLY_CLOSE_CT, daily_close_utc
+from gexlens_engine.compute.marketclock import EARLY_CLOSE_CT, daily_close_utc, is_market_closed
 from gexlens_engine.compute.paper import POINT_VALUES
 from gexlens_engine.compute.settle import (
     CME_TZ,
@@ -72,6 +79,9 @@ _MINUTE = dt.timedelta(minutes=1)
 _DAY = dt.timedelta(days=1)
 
 ExitReason = Literal["stop", "rule", "time"]
+#: Proč signál nevstoupil: open vstupní minuty na stopu nebo pod ním · vstupní minuta při
+#: uzavření dne vstupu chybí nebo je vyřazená · den signálu uzavřen ve vstupní minutě nebo po ní
+UnfilledReason = Literal["stop", "missing", "late"]
 VerdictState = Literal["collapse", "proven", "rejected", "open"]
 
 
@@ -131,6 +141,25 @@ def bar_end(day: dt.date) -> dt.datetime:
     if is_early_close(day):
         return session_time_utc(day, EARLY_CLOSE_CT.hour, EARLY_CLOSE_CT.minute, CME_TZ)
     return daily_close_utc(day)
+
+
+def first_scheduled_minute(day: dt.date) -> dt.datetime:
+    """První minuta baru obchodního dne `day` podle rozvrhu Globexu (UTC): vstupní minuta.
+
+    Je to první minuta od `bar_start(day)`, ve které je trh podle `marketclock.is_market_closed`
+    otevřený. Běžně je to začátek baru (18:00 ET předchozího dne, pro pondělí v neděli, po svátku
+    v pondělí až čtvrtek otevření sváteční seance). Po svátku, kdy Globex neobchoduje (Vánoce,
+    Nový rok), je to až 18:00 ET toho svátku.
+
+    Rozvrh je odhad (mimořádné zavření burzy nezná): minuta, která podle něj být má a uložená
+    není, je pro vstup chybějící minuta.
+    """
+    ts, end = bar_start(day), bar_end(day)
+    while ts < end:
+        if not is_market_closed(ts):
+            return ts
+        ts += _MINUTE
+    raise ValueError(f"Bar dne {day} nemá podle rozvrhu žádnou minutu s otevřeným trhem")
 
 
 def trading_day_of(ts: dt.datetime) -> dt.date:
@@ -359,6 +388,9 @@ class Signal:
     ibs: float
     atr: float
     stop: float
+    #: Čas, kdy volající den signálu uzavřel (`evaluate_day`). None = zpětný dopočet před prvním
+    #: během úlohy: včasnost ověřit nejde a signál se bere jako včasný.
+    decided_at: dt.datetime | None = None
 
 
 def signal_of(bars: Sequence[DailyBar]) -> Signal | None:
@@ -407,27 +439,36 @@ class Trade:
 
 @dataclass(frozen=True)
 class UnfilledSignal:
-    """Neprovedený signál: první minuta dalšího baru otevřela na stopu nebo pod ním.
+    """Neprovedený signál s důvodem; později ani na jiné minutě se už nevstoupí.
+
+    - `stop`: vstupní minuta otevřela na stopu nebo pod ním;
+    - `missing`: vstupní minuta při uzavření dne vstupu mezi uloženými minutami není nebo je
+      vyřazená (jiný kontrakt);
+    - `late`: volající den signálu uzavřel až ve vstupní minutě nebo po ní.
 
     Není to obchod: do počtu, úspěšnosti, součtů ani do denní řady nevstupuje.
     """
 
     signal: Signal
+    #: Vstupní minuta: první minuta dalšího baru podle rozvrhu
     ts: dt.datetime
-    open: float
+    reason: UnfilledReason
+    #: Open vstupní minuty v upravených cenách; jen u důvodu `stop`
+    open: float | None = None
 
 
 @dataclass(frozen=True)
 class State:
     """Stav jedné řady (varianta × instrument): nejvýš jeden čekající signál nebo obchod."""
 
-    #: Signál, který čeká na první minutu dalšího baru
+    #: Signál, který čeká na vstupní minutu
     signal: Signal | None = None
     #: Otevřený obchod
     trade: Trade | None = None
-    #: Výstup rozhodnutý po skončení dne; plní se na open první minuty dalšího baru
+    #: Výstup rozhodnutý po skončení dne; plní se na open první uložené minuty dalšího baru
     exit_reason: Literal["rule", "time"] | None = None
-    #: Začátek dalšího baru: od něj se plní čekající vstup nebo výstup
+    #: Čekající signál: vstupní minuta (`first_scheduled_minute` dalšího baru), vstoupí se jen
+    #: na ní. Čekající výstup: začátek dalšího baru, plní se na první uložené minutě od něj.
     fill_from: dt.datetime | None = None
     #: Poslední vyhodnocená minuta; minuty do ní včetně se z tohoto stavu znovu nevyhodnocují
     evaluated_to: dt.datetime | None = None
@@ -443,7 +484,11 @@ def _on_minute(
     cost_at: Callable[[dt.datetime], float],
     outcomes: list[Trade | UnfilledSignal],
 ) -> State:
-    """Jedna minuta: výstup pravidlem nebo časem → vstup → stop."""
+    """Jedna minuta: výstup pravidlem nebo časem → vstup → stop.
+
+    Výstup se plní na první minutě od `fill_from`, vstup jen přesně na ní: minuta po vstupní
+    minutě signál nechá čekat a rozhodne až uzavření dne vstupu (`evaluate_day`).
+    """
     signal, trade, exit_reason, fill_from = (
         state.signal,
         state.trade,
@@ -459,9 +504,9 @@ def _on_minute(
         if exit_reason is not None and due:
             outcomes.append(replace(trade, exit_ts=minute.ts, exit=minute.open, reason=exit_reason))
             trade, exit_reason, fill_from = None, None, None
-    if signal is not None and due:
+    if signal is not None and minute.ts == fill_from:
         if minute.open <= signal.stop:
-            outcomes.append(UnfilledSignal(signal, minute.ts, minute.open))
+            outcomes.append(UnfilledSignal(signal, minute.ts, "stop", minute.open))
         else:
             trade = Trade(signal, minute.ts, minute.open, cost_at(minute.ts))
         signal, fill_from = None, None
@@ -509,12 +554,14 @@ def advance(
     boundaries: Sequence[RollBoundary] = (),
     excluded: Collection[dt.datetime] = (),
 ) -> tuple[State, list[Trade | UnfilledSignal]]:
-    """Vyhodnotí minuty neuzavřeného dne `day` uložené po `state.evaluated_to`, v pořadí času.
+    """Náhled neuzavřeného dne `day`: vyhodnotí jeho minuty uložené po `state.evaluated_to`.
 
-    Plní čekající vstup a výstup na open první minuty od `state.fill_from` a testuje stop na
-    každé minutě: má-li minimum ≤ stop, obchod končí za `min(stop, open)` té minuty. Platí i pro
-    minuty mimo bary (hodina po settle, pauza, sváteční seance). Vrací nový stav a uzavřené
-    obchody s neprovedenými signály; otevřený obchod zůstává ve stavu.
+    V pořadí času plní čekající výstup na open první minuty od `state.fill_from`, čekající vstup
+    jen na open vstupní minuty a testuje stop na každé minutě: má-li minimum ≤ stop, obchod končí
+    za `min(stop, open)` té minuty. Platí i pro minuty mimo bary (hodina po settle, pauza,
+    sváteční seance). Vrací nový stav a uzavřené obchody s neprovedenými signály; otevřený
+    obchod zůstává ve stavu. Signál, jehož vstupní minuta uložená není, čeká dál: o chybějící
+    minutě rozhodne až uzavření dne (`evaluate_day`).
 
     Čte jen minuty úseku dne (`day_segment`):
 
@@ -522,9 +569,11 @@ def advance(
       tak dělá ve stavu na jeho konci, naživo stejně jako při zpětném dopočtu;
     - minuty uzavřených dnů se nečtou nikdy, ani když se uložily až po jejich uzavření.
 
-    Minuta úseku, která se uloží až po vyhodnocení pozdější minuty (doplnění po výpadku), se
-    z průběžného stavu už nevyhodnotí, přestože do baru dne vstoupí. Započte se, když se den
-    vyhodnotí znovu ze stavu po uzavření předchozího dne: ten má `evaluated_to` před úsekem.
+    Řádky neuzavřeného dne se počítají z minut uložených v tu chvíli: se stavem po uzavření
+    předchozího dne (ten má `evaluated_to` před úsekem) vyhodnotí celý úsek, takže vstup, stop
+    i výstup na minutě doplněné po výpadku se v náhledu objeví. Průběžný stav z dřívějšího
+    volání minutu uloženou až po vyhodnocení pozdější minuty přeskočí; záznam dne z něj proto
+    nevzniká (`evaluate_day` ho odmítne).
 
     `cost_at(ts)` je náklad obchodu v USD z parametrů platných v čase vstupu `ts`.
     """
@@ -540,32 +589,35 @@ def decide(state: State, bars: Sequence[DailyBar]) -> State:
 
     1. Bar bez rozpětí: žádné rozhodnutí, ani výstup (do doby držení se počítá).
     2. Otevřený obchod: IBS > 0,5 → výstup pravidlem; jinak aspoň druhý den s barem od dne
-       vstupu včetně → výstup časem. Nový signál tu nevzniká, ani když se obchod zavírá.
-    3. Bez obchodu a bez čekajícího signálu: `signal_of`.
+       vstupu včetně → výstup časem. Plní se od začátku dalšího baru. Nový signál tu nevzniká,
+       ani když se obchod zavírá.
+    3. Bez obchodu a bez čekajícího signálu: `signal_of`; signál čeká na vstupní minutu
+       (`first_scheduled_minute` dalšího baru).
 
     Je to krok `evaluate_day`, který hlídá, že se den rozhoduje jednou a ve stavu na svém
-    konci. Den bez baru rozhodnutí nemá.
+    konci, a signálu zapíše čas uzavření dne. Signál z tohoto kroku čas nemá a bere se jako
+    včasný. Den bez baru rozhodnutí nemá.
     """
     bar = bars[-1]
     value = ibs(bar)
     if value is None:
         return state
-    fill_from = bar_start(next_trading_session(bar.day))
+    next_day = next_trading_session(bar.day)
     trade = state.trade
     if trade is not None:
         entry_day = trade.entry_day
         held = sum(1 for held_bar in bars if held_bar.day >= entry_day)
         if value > IBS_EXIT:
-            return replace(state, exit_reason="rule", fill_from=fill_from)
+            return replace(state, exit_reason="rule", fill_from=bar_start(next_day))
         if held >= MAX_HOLD_BARS:
-            return replace(state, exit_reason="time", fill_from=fill_from)
+            return replace(state, exit_reason="time", fill_from=bar_start(next_day))
         return state
     if state.signal is not None:
         return state
     signal = signal_of(bars)
     if signal is None:
         return state
-    return replace(state, signal=signal, fill_from=fill_from)
+    return replace(state, signal=signal, fill_from=first_scheduled_minute(next_day))
 
 
 @dataclass(frozen=True)
@@ -577,6 +629,27 @@ class DayResult:
     outcomes: list[Trade | UnfilledSignal]
 
 
+def _stamp_signal(
+    state: State,
+    day: dt.date,
+    closed_at: dt.datetime | None,
+    outcomes: list[Trade | UnfilledSignal],
+) -> State:
+    """Novému signálu dne `day` zapíše čas uzavření dne a ověří, že přišel včas.
+
+    Vstup platí jen s časem uzavření před vstupní minutou. Signál uzavřený ve vstupní minutě
+    nebo po ní je neprovedený hned; signál bez času (zpětný dopočet) se bere jako včasný.
+    """
+    signal, entry_ts = state.signal, state.fill_from
+    if signal is None or entry_ts is None or signal.day != day:
+        return state
+    signal = replace(signal, decided_at=closed_at)
+    if closed_at is not None and closed_at >= entry_ts:
+        outcomes.append(UnfilledSignal(signal, entry_ts, "late"))
+        return replace(state, signal=None, fill_from=None)
+    return replace(state, signal=signal)
+
+
 def evaluate_day(
     state: State,
     history: Sequence[DailyBar],
@@ -586,6 +659,7 @@ def evaluate_day(
     cost_at: Callable[[dt.datetime], float],
     boundaries: Sequence[RollBoundary] = (),
     excluded: Collection[dt.datetime] = (),
+    closed_at: dt.datetime | None = None,
 ) -> DayResult:
     """Uzavře skončený obchodní den, naživo i při zpětném dopočtu: minuty → bar → rozhodnutí.
 
@@ -594,20 +668,39 @@ def evaluate_day(
     rozhodnutí o dni nikdy nevidí minutu, na které se plní, a minuta uzavřeného dne záznam
     nezmění. Dny se uzavírají po řadě; už uzavřený nebo přeskočený den je chyba.
 
-    Se stavem po uzavření předchozího dne vyhodnotí celý úsek, stejně jako zpětný dopočet.
-    S průběžným stavem z `advance` jen minuty po poslední vyhodnocené; bar dne se vždy skládá
-    ze všech minut baru (viz `advance`).
+    `state` je stav po uzavření předchozího dne. Záznam dne tak vzniká ze všech minut úseku
+    uložených ve chvíli uzavření, i těch doplněných po výpadku, a později se nemění. Průběžný
+    stav z `advance` je chyba: minutu uloženou až po vyhodnocení pozdější minuty by přeskočil.
+
+    `closed_at` je čas, kdy volající den uzavírá, a rozhoduje o vstupu:
+
+    - nový signál ho nese (`Signal.decided_at`) a vstup platí jen s časem před vstupní minutou;
+      při uzavření ve vstupní minutě nebo po ní je signál neprovedený s důvodem `late`;
+    - None je zpětný dopočet před prvním během úlohy: signál se bere jako včasný.
+
+    Signál z předchozího dne, který do uzavření tohoto dne nevstoupil, protože vstupní minuta
+    mezi uloženými nevyřazenými minutami není, je neprovedený s důvodem `missing`.
     """
     _require_open_day(state, day)
     if history and history[-1].day >= day:
         raise ValueError(f"Historie barů sahá do {history[-1].day}, den {day} musí být novější")
     start, end = day_segment(day)
+    if state.evaluated_to is not None and state.evaluated_to >= start:
+        raise ValueError(
+            f"Den {day} se uzavírá ze stavu po uzavření předchozího dne, ne z průběžného stavu"
+            f" vyhodnoceného do {state.evaluated_to}"
+        )
+    if closed_at is not None and closed_at < end:
+        raise ValueError(f"Den {day} končí v {end}, uzavřít ho v {closed_at} nejde")
     current = (minute for minute in stored if start <= minute.ts < end)
     minutes = adjusted_minutes(current, boundaries, excluded)
     state, outcomes = _advance(state, minutes, boundaries, cost_at)
+    if state.signal is not None and state.fill_from is not None and state.fill_from < end:
+        outcomes.append(UnfilledSignal(state.signal, state.fill_from, "missing"))
+        state = replace(state, signal=None, fill_from=None)
     bar = _bar_from(day, minutes, excluded)
     if bar is not None:
-        state = decide(state, [*history, bar])
+        state = _stamp_signal(decide(state, [*history, bar]), day, closed_at, outcomes)
     return DayResult(replace(state, closed=day), bar, outcomes)
 
 

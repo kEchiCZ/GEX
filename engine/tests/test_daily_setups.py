@@ -1,4 +1,4 @@
-"""Denní setup „Slabý závěr“ v1 — čisté funkce `compute/daily_setups.py` (#2054, ADR-0064).
+"""Denní setup „Slabý závěr“ v1 — čisté funkce `compute/daily_setups.py` (#2054, #2094, ADR-0064).
 
 Jen syntetické minuty: z dat po 25. 11. 2026 se před prvním výpočtem (fáze 5, #2060) nic
 nepočítá. Shodu se zmrazeným skriptem měření ověřuje `test_daily_setups_frozen.py`.
@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 import pytest
 
 from gexlens_engine.compute import daily_setups as ds
+from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.settle import (
     ET_TZ,
     is_trading_session,
@@ -38,6 +39,8 @@ class M:
     high: float
     low: float
     close: float
+    #: Původ minuty jako v `derived/{symbol}/bars`; pravidlo ho nečte
+    source: str = "ibkr"
 
 
 def et(year: int, month: int, day: int, hour: int, minute: int = 0) -> dt.datetime:
@@ -352,15 +355,16 @@ def test_vyrazena_minuta_se_bere_jako_neulozena() -> None:
     # den, kterému po vyřazení nezbyla minuta před settle, bar nemá
     before_settle = {minute.ts for minute in minutes if minute.ts < et(2026, 11, 18, 16)}
     assert ds.build_daily_bar(WED, minutes, excluded=before_settle) is None
-    # na vyřazené minutě se neplní vstup a netestuje stop
-    state = signal_state(WED)
-    first = M(et(2026, 11, 18, 18), 4960.0, 4960.0, 4000.0, 4960.0)
-    second = M(et(2026, 11, 18, 18, 1), 4962.0, 4962.0, 4000.0, 4962.0)
-    third = flat(et(2026, 11, 18, 18, 2), 4962.0)
-    stored = [first, second, third]
-    state, done = run(state, stored, excluded={first.ts, second.ts})
+    # na vyřazené minutě se netestuje stop
+    entry = flat(et(2026, 11, 18, 18), 4960.0)
+    crash = M(et(2026, 11, 18, 18, 1), 4962.0, 4962.0, 4000.0, 4962.0)
+    after = flat(et(2026, 11, 18, 18, 2), 4962.0)
+    state, done = run(signal_state(WED), [entry, crash, after], excluded={crash.ts})
     assert done == [] and state.trade is not None
-    assert (state.trade.entry_ts, state.trade.entry) == (third.ts, 4962.0)
+    assert (state.trade.entry_ts, state.evaluated_to) == (entry.ts, after.ts)
+    # a neplní se na ní vstup: vyřazená vstupní minuta chybí a na další minutě se nevstoupí
+    state, done = run(signal_state(WED), [entry, crash, after], excluded={entry.ts})
+    assert done == [] and state.trade is None and state.signal is not None
 
 
 def test_ceny_pres_roll() -> None:
@@ -465,7 +469,7 @@ def test_vstup_na_stopu_nebo_pod_nim_je_neprovedeny_signal(open_price: float) ->
     state = signal_state(FRI)
     minute = M(et(2026, 11, 22, 18), open_price, open_price + 50.0, open_price - 5.0, open_price)
     state, done = run(state, [minute])
-    assert done == [ds.UnfilledSignal(state_signal(FRI), minute.ts, open_price)]
+    assert done == [ds.UnfilledSignal(state_signal(FRI), minute.ts, "stop", open_price)]
     assert state.signal is None and state.trade is None
     # neprovedený signál není obchod: do počtu, součtů ani do denní řady nevstupuje
     trades = [item for item in done if isinstance(item, ds.Trade)]
@@ -695,20 +699,34 @@ def test_evaluate_day_uzavira_dny_po_rade() -> None:
         ds.advance(first.state, FRI, stored, cost_at=cost_at)
     with pytest.raises(ValueError, match="musí být novější"):
         ds.evaluate_day(ds.State(), bars, WED, stored, cost_at=cost_at)
-    # den bez minut se uzavře bez baru a bez rozhodnutí
+    # den bez minut se uzavře bez baru a bez rozhodnutí; čekajícímu signálu chybí vstupní minuta
     empty = ds.evaluate_day(first.state, bars, THU, [], cost_at=cost_at)
-    assert (empty.bar, empty.outcomes, empty.state) == (None, [], replace(first.state, closed=THU))
+    missing = ds.UnfilledSignal(first.state.signal, et(2026, 11, 18, 18), "missing")
+    assert (empty.bar, empty.outcomes) == (None, [missing])
+    assert empty.state == replace(first.state, signal=None, fill_from=None, closed=THU)
+
+
+def _closing(day: dt.date) -> dt.datetime:
+    """Čas uzavření dne naživo: 15 minut po konci obchodování."""
+    return ds.bar_end(day) + dt.timedelta(minutes=15)
 
 
 def test_nazivo_po_castech_vyjde_stejne_jako_zpetny_dopocet() -> None:
     stored = _three_days()
-    start = ds.evaluate_day(ds.State(), history(WED), WED, stored, cost_at=cost_at)
-    assert start.bar is not None
+
+    def close(
+        state: ds.State, bars: list[ds.DailyBar], day: dt.date, minutes: list[M]
+    ) -> ds.DayResult:
+        return ds.evaluate_day(state, bars, day, minutes, cost_at=cost_at, closed_at=_closing(day))
+
+    # zpětně se stejnými časy uzavření: den po dni nad vším, co je uložené
+    start = close(ds.State(), history(WED), WED, stored)
+    assert start.bar is not None and start.state.signal is not None
+    assert start.state.signal.decided_at == _closing(WED) == et(2026, 11, 18, 17, 15)
     bars = [*history(WED), start.bar]
-    # zpětně: den po dni
-    thursday = ds.evaluate_day(start.state, bars, THU, stored, cost_at=cost_at)
+    thursday = close(start.state, bars, THU, stored)
     assert thursday.bar is not None and thursday.outcomes == []
-    friday = ds.evaluate_day(thursday.state, [*bars, thursday.bar], FRI, stored, cost_at=cost_at)
+    friday = close(thursday.state, [*bars, thursday.bar], FRI, stored)
     # čtvrtek se rozhoduje s otevřeným obchodem: slabý závěr nový signál nedá, stop v pauze
     # přijde až po rozhodnutí a patří pátku
     assert thursday.state.trade is not None and thursday.state.signal is None
@@ -716,23 +734,29 @@ def test_nazivo_po_castech_vyjde_stejne_jako_zpetny_dopocet() -> None:
     assert isinstance(stopped, ds.Trade)
     assert (stopped.reason, stopped.exit, stopped.exit_day) == ("stop", STOP, FRI)
     assert friday.state.trade is None
-    # naživo: průběžné běhy nad vším, co je zrovna uložené, a uzavření dne po jeho skončení
-    live, done = ds.advance(start.state, THU, stored[:5], cost_at=cost_at)
+
+    # naživo: náhledy nad tím, co je zrovna uložené, vždy ze stavu po uzavření předchozího dne
+    def stored_by(now: dt.datetime) -> list[M]:
+        return [minute for minute in stored if minute.ts < now]
+
+    live, done = ds.advance(start.state, THU, stored_by(et(2026, 11, 18, 18, 5)), cost_at=cost_at)
     assert done == [] and live.trade is not None
-    live, done = ds.advance(live, THU, stored, cost_at=cost_at)
+    assert live.trade.entry_ts == live.evaluated_to == et(2026, 11, 18, 18)
+    live, done = ds.advance(start.state, THU, stored, cost_at=cost_at)
     # minuta z pauzy čeká na uzavření čtvrtka, i když už je uložená
-    assert done == [] and live.trade is not None
+    assert done == [] and live.trade == thursday.state.trade
     assert live.evaluated_to == et(2026, 11, 19, 15, 59)
-    closed_thursday = ds.evaluate_day(live, bars, THU, stored, cost_at=cost_at)
-    assert closed_thursday == thursday
-    live, done = ds.advance(closed_thursday.state, FRI, stored[:7], cost_at=cost_at)
-    assert done == [stopped]
-    closed_friday = ds.evaluate_day(live, [*bars, thursday.bar], FRI, stored, cost_at=cost_at)
-    assert (closed_friday.state, closed_friday.bar) == (friday.state, friday.bar)
-    assert closed_friday.outcomes == []
+    # uzavření dne nad minutami uloženými v tu chvíli dá totéž co zpětný dopočet
+    assert close(start.state, bars, THU, stored_by(_closing(THU))) == thursday
+    live, done = ds.advance(thursday.state, FRI, stored_by(_closing(THU)), cost_at=cost_at)
+    assert done == [stopped] and live.trade is None
+    assert close(thursday.state, [*bars, thursday.bar], FRI, stored_by(_closing(FRI))) == friday
+    # záznam dne z průběžného stavu nevzniká
+    with pytest.raises(ValueError, match="ne z průběžného stavu"):
+        close(live, [*bars, thursday.bar], FRI, stored)
 
 
-def test_minuta_doplnena_pozdeji_se_zapocte_jen_ze_stavu_po_uzavreni_predchoziho_dne() -> None:
+def test_minuta_doplnena_pozdeji_se_zapocte_ze_stavu_po_uzavreni_predchoziho_dne() -> None:
     stored = _three_days()
     start = ds.evaluate_day(ds.State(), history(WED), WED, stored, cost_at=cost_at)
     assert start.bar is not None
@@ -746,18 +770,18 @@ def test_minuta_doplnena_pozdeji_se_zapocte_jen_ze_stavu_po_uzavreni_predchoziho
     (stopped,) = backfill.outcomes
     assert isinstance(stopped, ds.Trade)
     assert (stopped.reason, stopped.exit, stopped.exit_ts) == ("stop", STOP, late.ts)
-    # průběžný stav minutu vyhodnocenou „za sebou“ přeskočí, i když do baru dne vstoupí
+    # průběžný stav minutu vyhodnocenou „za sebou“ přeskočí; den se z něj proto neuzavírá
     live, done = ds.advance(start.state, THU, on_time, cost_at=cost_at)
     assert done == [] and live.trade is not None
     live, done = ds.advance(live, THU, complete, cost_at=cost_at)
     assert done == [] and live.trade is not None
-    closed = ds.evaluate_day(live, bars, THU, complete, cost_at=cost_at)
-    assert closed.outcomes == [] and closed.state.trade is not None
-    assert closed.bar is not None and closed.bar.low == 4700.0 < STOP
+    with pytest.raises(ValueError, match="ne z průběžného stavu"):
+        ds.evaluate_day(live, bars, THU, complete, cost_at=cost_at)
     # ze stavu po uzavření předchozího dne vyjde náhled i uzavření dne jako zpětný dopočet
     preview, done = ds.advance(start.state, THU, complete, cost_at=cost_at)
     assert done == [stopped] and preview.trade is None
     assert ds.evaluate_day(start.state, bars, THU, complete, cost_at=cost_at) == backfill
+    assert backfill.bar is not None and backfill.bar.low == 4700.0 < STOP
 
 
 def test_minuta_uzavreneho_dne_ulozena_po_uzavreni_zaznam_nezmeni() -> None:
@@ -777,6 +801,302 @@ def test_minuta_uzavreneho_dne_ulozena_po_uzavreni_zaznam_nezmeni() -> None:
     assert isinstance(stopped, ds.Trade)
     assert (stopped.exit_ts, stopped.exit_day) == (et(2026, 11, 19, 17, 5), FRI)
     assert ds.day_segment(FRI) == (et(2026, 11, 19, 17), et(2026, 11, 20, 17))
+
+
+# ── vstup: první minuta baru podle rozvrhu a včasné rozhodnutí (#2094) ───────
+@pytest.mark.parametrize(
+    ("day", "entry"),
+    [
+        # běžný den: týž večer v 18:00 ET
+        (WED, et(2026, 11, 18, 18)),
+        # pátek: nedělní otevření v 18:00 ET
+        (FRI, et(2026, 11, 22, 18)),
+        # svátek ve čtvrtek (Díkůvzdání) a v pondělí (MLK): otevření sváteční seance
+        (dt.date(2026, 11, 25), et(2026, 11, 25, 18)),
+        (dt.date(2027, 1, 15), et(2027, 1, 17, 18)),
+        # svátek v pátek (3. 7. a Velký pátek): sváteční seance se přeskočí, vstup je v neděli
+        (dt.date(2026, 7, 2), et(2026, 7, 5, 18)),
+        (dt.date(2027, 3, 25), et(2027, 3, 28, 18)),
+        # Vánoce a Nový rok ve čtvrtek: Globex neobchoduje, vstup až v 18:00 ET svátku
+        (dt.date(2025, 12, 24), et(2025, 12, 25, 18)),
+        (dt.date(2025, 12, 31), et(2026, 1, 1, 18)),
+        # Nový rok v pondělí: v neděli se neotevírá, vstup až v pondělí v 18:00 ET
+        (dt.date(2028, 12, 29), et(2029, 1, 1, 18)),
+        # zkrácená seance: po Díkůvzdání a na Štědrý den před Vánocemi v pátek
+        (dt.date(2026, 11, 27), et(2026, 11, 29, 18)),
+        (dt.date(2026, 12, 24), et(2026, 12, 27, 18)),
+        # týden změny času v USA: pátek v EDT a neděle v EST, na jaře naopak
+        (dt.date(2026, 10, 30), utc(2026, 11, 1, 23)),
+        (dt.date(2027, 3, 12), utc(2027, 3, 14, 22)),
+    ],
+)
+def test_vstupni_minuta_je_prvni_minuta_dalsiho_baru_podle_rozvrhu(
+    day: dt.date, entry: dt.datetime
+) -> None:
+    assert ds.first_scheduled_minute(next_trading_session(day)) == entry
+    assert signal_state(day).fill_from == entry
+    assert not is_market_closed(entry)
+
+
+def test_prvni_minuta_podle_rozvrhu_je_zacatek_baru_krome_svatku_bez_globexu() -> None:
+    later: dict[dt.date, dt.datetime] = {}
+    for day in ds.trading_days(dt.date(2024, 1, 1), dt.date(2030, 12, 31)):
+        first = ds.first_scheduled_minute(day)
+        assert ds.bar_start(day) <= first < ds.bar_end(day)
+        assert not is_market_closed(first)
+        if first != ds.bar_start(day):
+            # do té minuty je trh od začátku baru zavřený
+            assert is_market_closed(first - dt.timedelta(minutes=1))
+            assert is_market_closed(ds.bar_start(day))
+            later[day] = first
+    # bar po Vánocích a po Novém roce v pondělí až čtvrtek: první minuta je 18:00 ET svátku
+    assert later == {
+        dt.date(2024, 1, 2): et(2024, 1, 1, 18),
+        dt.date(2024, 12, 26): et(2024, 12, 25, 18),
+        dt.date(2025, 1, 2): et(2025, 1, 1, 18),
+        dt.date(2025, 12, 26): et(2025, 12, 25, 18),
+        dt.date(2026, 1, 2): et(2026, 1, 1, 18),
+        dt.date(2028, 12, 26): et(2028, 12, 25, 18),
+        dt.date(2029, 1, 2): et(2029, 1, 1, 18),
+        dt.date(2029, 12, 26): et(2029, 12, 25, 18),
+        dt.date(2030, 1, 2): et(2030, 1, 1, 18),
+        dt.date(2030, 12, 26): et(2030, 12, 25, 18),
+    }
+    assert all(first == session_bounds(day)[0] for day, first in later.items())
+    with pytest.raises(ValueError, match="není obchodní den"):
+        ds.first_scheduled_minute(dt.date(2026, 12, 25))
+
+
+def _wednesday_signal(closed_at: dt.datetime | None) -> tuple[ds.DayResult, list[ds.DailyBar]]:
+    """Středa se slabým závěrem uzavřená v čase `closed_at` a bary do středy včetně."""
+    result = ds.evaluate_day(
+        ds.State(), history(WED), WED, _three_days(), cost_at=cost_at, closed_at=closed_at
+    )
+    assert result.bar is not None
+    return result, [*history(WED), result.bar]
+
+
+#: Vstupní minuta signálu ze středy 18. 11. 2026
+ENTRY = et(2026, 11, 18, 18)
+
+
+def test_vcasny_signal_vstoupi_i_na_minute_doplnene_zpetne() -> None:
+    wednesday, bars = _wednesday_signal(_closing(WED))
+    signal = wednesday.state.signal
+    assert signal is not None and wednesday.outcomes == []
+    assert (signal.decided_at, wednesday.state.fill_from) == (et(2026, 11, 18, 17, 15), ENTRY)
+    # vstupní minutu doplnila historie IBKR až po výpadku: pravidlo původ nečte, cena platí
+    stored = [replace(m, source="ibkr_hist") if m.ts == ENTRY else m for m in _three_days()]
+    assert [m.source for m in stored if m.ts == ENTRY] == ["ibkr_hist"]
+    thursday = ds.evaluate_day(
+        wednesday.state, bars, THU, stored, cost_at=cost_at, closed_at=_closing(THU)
+    )
+    trade = thursday.state.trade
+    assert trade is not None and thursday.outcomes == []
+    assert (trade.entry_ts, trade.entry, trade.signal) == (ENTRY, 4960.0, signal)
+    # poslední minuta před vstupní minutou je ještě včas
+    last, _ = _wednesday_signal(ENTRY - dt.timedelta(minutes=1))
+    assert last.state.signal is not None and last.outcomes == []
+    # signál bez času je zpětný dopočet a bere se jako včasný
+    backfill, _ = _wednesday_signal(None)
+    assert backfill.state.signal is not None and backfill.state.signal.decided_at is None
+    entered = ds.evaluate_day(backfill.state, bars, THU, stored, cost_at=cost_at)
+    assert entered.state.trade is not None and entered.state.trade.entry_ts == ENTRY
+
+
+@pytest.mark.parametrize(
+    "delay", [dt.timedelta(0), dt.timedelta(minutes=1), dt.timedelta(hours=14)]
+)
+def test_rozhodnuti_ve_vstupni_minute_nebo_po_ni_je_neprovedeny_signal(
+    delay: dt.timedelta,
+) -> None:
+    on_time, bars = _wednesday_signal(_closing(WED))
+    assert on_time.state.signal is not None
+    late, _ = _wednesday_signal(ENTRY + delay)
+    signal = replace(on_time.state.signal, decided_at=ENTRY + delay)
+    assert late.outcomes == [ds.UnfilledSignal(signal, ENTRY, "late")]
+    assert (late.state.signal, late.state.fill_from, late.state.closed) == (None, None, WED)
+    assert late.bar == on_time.bar
+    # vstupní minuta je uložená, ale nevstoupí se na ní ani později
+    stored = _three_days()
+    preview, done = ds.advance(late.state, THU, stored, cost_at=cost_at)
+    assert done == [] and preview.trade is None
+    thursday = ds.evaluate_day(
+        late.state, bars, THU, stored, cost_at=cost_at, closed_at=_closing(THU)
+    )
+    assert thursday.outcomes == [] and thursday.state.trade is None
+    # řada je bez pozice a bez čekajícího signálu: slabý čtvrtek dá nový signál
+    assert thursday.state.signal is not None and thursday.state.signal.day == THU
+
+
+def test_patecni_signal_uzavreny_o_vikendu_je_vcas_do_nedelniho_otevreni() -> None:
+    sunday = et(2026, 11, 22, 18)
+    stored = [
+        flat(et(2026, 11, 19, 18), 5000.0),
+        M(et(2026, 11, 20, 10), 5000.0, 5010.0, 4950.0, 4960.0),
+        M(et(2026, 11, 20, 15, 59), 4960.0, 4962.0, 4952.0, 4955.0),
+    ]
+
+    def friday(closed_at: dt.datetime) -> ds.DayResult:
+        return ds.evaluate_day(
+            ds.State(), history(FRI), FRI, stored, cost_at=cost_at, closed_at=closed_at
+        )
+
+    # sobota v poledne je před nedělní vstupní minutou
+    saturday = friday(et(2026, 11, 21, 12))
+    assert saturday.outcomes == [] and saturday.state.fill_from == sunday
+    assert saturday.state.signal is not None
+    late = friday(sunday)
+    assert late.outcomes == [
+        ds.UnfilledSignal(replace(saturday.state.signal, decided_at=sunday), sunday, "late")
+    ]
+    # den nejde uzavřít dřív, než skončil
+    with pytest.raises(ValueError, match="uzavřít ho v"):
+        friday(et(2026, 11, 20, 16, 59))
+    assert friday(ds.bar_end(FRI)).state.signal is not None
+
+
+def test_chybejici_vstupni_minuta_je_neprovedeny_signal_a_pozdeji_se_nevstoupi() -> None:
+    wednesday, bars = _wednesday_signal(_closing(WED))
+    signal = wednesday.state.signal
+    assert signal is not None
+    missing = ds.UnfilledSignal(signal, ENTRY, "missing")
+    # první uložená minuta baru je až druhá minuta rozvrhu
+    second = flat(ENTRY + dt.timedelta(minutes=1), 4961.0)
+    without = sorted(
+        [*(m for m in _three_days() if m.ts != ENTRY), second], key=lambda minute: minute.ts
+    )
+    # náhled: signál čeká, na druhé ani na žádné další minutě se nevstoupí
+    preview, done = ds.advance(wednesday.state, THU, without, cost_at=cost_at)
+    assert done == [] and preview.trade is None and preview.signal == signal
+    assert preview.evaluated_to == et(2026, 11, 19, 15, 59)
+    thursday = ds.evaluate_day(
+        wednesday.state, bars, THU, without, cost_at=cost_at, closed_at=_closing(THU)
+    )
+    assert thursday.outcomes == [missing] and thursday.state.trade is None
+    # bar dne vstupu má první minutu až 18:01 ET a je neúplný
+    assert thursday.bar is not None and thursday.bar.incomplete
+    assert (thursday.bar.first_ts, thursday.bar.open) == (second.ts, 4961.0)
+    # neprovedený signál další signál neblokuje: slabý čtvrtek dá nový
+    assert thursday.state.signal is not None and thursday.state.signal.day == THU
+    # vstupní minuta vyřazená při ověření rollu (jiný kontrakt) je totéž
+    excluded = ds.evaluate_day(
+        wednesday.state, bars, THU, _three_days(), cost_at=cost_at, excluded={ENTRY}
+    )
+    assert excluded.outcomes == [missing] and excluded.state.trade is None
+    # den vstupu bez jediné minuty: signál je neprovedený, bar ani rozhodnutí nejsou
+    empty = ds.evaluate_day(wednesday.state, bars, THU, [], cost_at=cost_at)
+    assert (empty.outcomes, empty.bar, empty.state.signal) == ([missing], None, None)
+
+
+def test_vyrazena_prvni_hodina_baru_signal_neprovede() -> None:
+    # hodina z #1997: první hodina nedělní seance nese minuty jiného kontraktu a vyřadí se
+    friday_minutes = [
+        flat(et(2026, 11, 19, 18), 5000.0),
+        M(et(2026, 11, 20, 10), 5000.0, 5010.0, 4950.0, 4960.0),
+        M(et(2026, 11, 20, 15, 59), 4960.0, 4962.0, 4952.0, 4955.0),
+    ]
+    sunday = et(2026, 11, 22, 18)
+    hour = [flat(sunday + dt.timedelta(minutes=i), 5020.0) for i in range(60)]
+    monday_minutes = [
+        *hour,
+        flat(sunday + dt.timedelta(hours=1), 4960.0),
+        M(et(2026, 11, 23, 15, 59), 4960.0, 4990.0, 4955.0, 4985.0),
+    ]
+    friday = ds.evaluate_day(
+        ds.State(), history(FRI), FRI, friday_minutes, cost_at=cost_at, closed_at=_closing(FRI)
+    )
+    signal = friday.state.signal
+    assert friday.bar is not None and signal is not None
+    assert friday.state.fill_from == sunday
+    monday = ds.evaluate_day(
+        friday.state,
+        [*history(FRI), friday.bar],
+        MON,
+        monday_minutes,
+        cost_at=cost_at,
+        excluded={minute.ts for minute in hour},
+        closed_at=_closing(MON),
+    )
+    # na první použitelné minutě (19:00 ET) se nevstoupí: vstupní minuta je vyřazená
+    assert monday.outcomes == [ds.UnfilledSignal(signal, sunday, "missing")]
+    assert monday.state.trade is None
+    assert monday.bar is not None
+    assert (monday.bar.first_ts, monday.bar.excluded, monday.bar.incomplete) == (
+        sunday + dt.timedelta(hours=1),
+        60,
+        True,
+    )
+
+
+def test_vstup_doplneny_pred_uzavrenim_dne_se_v_zaznamu_objevi() -> None:
+    wednesday, bars = _wednesday_signal(_closing(WED))
+    signal = wednesday.state.signal
+    assert signal is not None
+    stored = _three_days()
+    noon = et(2026, 11, 19, 12)
+    # první běh: engine po výpadku měří až od rána, vstupní minuta uložená není → signál čeká
+    first_run = [m for m in stored if m.ts != ENTRY and m.ts < noon]
+    waiting, done = ds.advance(wednesday.state, THU, first_run, cost_at=cost_at)
+    assert done == [] and waiting.trade is None and waiting.signal == signal
+    # doplnění barů vstupní minutu přidá: náhled ze stavu po uzavření středy vstup ukáže
+    second_run = [m for m in stored if m.ts < noon]
+    preview, done = ds.advance(wednesday.state, THU, second_run, cost_at=cost_at)
+    assert done == [] and preview.trade is not None
+    assert (preview.trade.entry_ts, preview.trade.entry) == (ENTRY, 4960.0)
+    # průběžný stav z prvního běhu doplněnou minutu přeskočí, proto se z něj den neuzavírá
+    stale, done = ds.advance(waiting, THU, second_run, cost_at=cost_at)
+    assert done == [] and stale.trade is None
+    with pytest.raises(ValueError, match="ne z průběžného stavu"):
+        ds.evaluate_day(waiting, bars, THU, stored, cost_at=cost_at, closed_at=_closing(THU))
+    # uzavření dne nad minutami uloženými v tu chvíli: obchod v záznamu je
+    thursday = ds.evaluate_day(
+        wednesday.state, bars, THU, stored, cost_at=cost_at, closed_at=_closing(THU)
+    )
+    assert thursday.outcomes == [] and thursday.state.trade == preview.trade
+    # minuta doplněná až po uzavření dne záznam nezmění: signál zůstane neprovedený
+    late_fill = [m for m in stored if m.ts != ENTRY]
+    closed = ds.evaluate_day(
+        wednesday.state, bars, THU, late_fill, cost_at=cost_at, closed_at=_closing(THU)
+    )
+    assert closed.outcomes == [ds.UnfilledSignal(signal, ENTRY, "missing")]
+    assert closed.bar is not None
+    friday = ds.evaluate_day(
+        closed.state, [*bars, closed.bar], FRI, stored, cost_at=cost_at, closed_at=_closing(FRI)
+    )
+    taken = [item.signal.day for item in friday.outcomes if isinstance(item, ds.Trade)]
+    assert WED not in taken
+    assert friday.state.trade is None or friday.state.trade.signal.day == THU
+
+
+def test_vystup_se_plni_na_prvni_ulozene_minute_dalsiho_baru() -> None:
+    # výstup pravidlem podmínku vstupní minuty nemá: plní se na první uložené minutě baru,
+    # i když je až třetí podle rozvrhu a doplnila se zpětně
+    state, _ = open_trade(WED)
+    strong = daily(THU, 4960.0, 5000.0, 4950.0, 4995.0)
+    state = ds.decide(state, [*history(THU), strong])
+    assert (state.exit_reason, state.fill_from) == ("rule", et(2026, 11, 19, 18))
+    third = M(et(2026, 11, 19, 18, 2), 4990.0, 4991.0, 4989.0, 4990.0, source="ibkr_hist")
+    state, done = run(state, [third])
+    (trade,) = done
+    assert isinstance(trade, ds.Trade)
+    assert (trade.reason, trade.exit, trade.exit_ts) == ("rule", 4990.0, third.ts)
+    assert state.trade is None
+
+
+def test_po_svatku_bez_globexu_se_vstupuje_az_na_prvni_minute_podle_rozvrhu() -> None:
+    eve = dt.date(2025, 12, 24)  # zkrácená seance, 25. 12. Globex neobchoduje
+    entry = et(2025, 12, 25, 18)
+    state = signal_state(eve)
+    assert state.fill_from == entry != ds.bar_start(dt.date(2025, 12, 26))
+    # minuta uložená proti rozvrhu před vstupní minutou vstup nedá
+    stray = flat(et(2025, 12, 24, 19), 4960.0)
+    state, done = run(state, [stray])
+    assert done == [] and state.trade is None and state.signal is not None
+    state, done = run(state, [stray, flat(entry, 4961.0)])
+    assert done == [] and state.trade is not None
+    assert (state.trade.entry_ts, state.trade.entry) == (entry, 4961.0)
+    assert state.trade.entry_day == dt.date(2025, 12, 26)
 
 
 # ── roll uvnitř obchodu ──────────────────────────────────────────────────────

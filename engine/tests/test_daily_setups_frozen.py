@@ -4,7 +4,8 @@ Specifikace je v `docs/research/2039-denni-setup-slaby-zaver.md`, oddíl „Test
 skriptem“: čisté funkce z `compute/daily_setups.py` musí na stejných denních barech dát stejné
 obchody a stejnou denní řadu jako třída `Gemini` a simulátor ve `scripts/measure_ai_contest_2029.py`
 s pevnou velikostí 1 jednotky. Funkce v1 dostanou jako cestu ceny uvnitř dne jednu minutu s cenami
-denního baru, uloženou na začátku baru.
+denního baru, uloženou na první minutě baru podle rozvrhu: jen na ní se smí vstoupit (#2094).
+Dny se uzavírají bez času uzavření, tedy jako zpětný dopočet, ve kterém je každý signál včasný.
 
 Řada je syntetická s pevným semenem. Ceny leží na ticku 0,25 a mezery rollů na jeho polovině, jako
 u skutečných barů a mediánu jejich rozdílů; aritmetika upravených cen je pak přesná a rozhodnutí
@@ -270,8 +271,8 @@ class V1:
 
 
 def _run_v1(series: Series, cost: float) -> V1:
-    """Čisté funkce v1 den po dni: jedna minuta denního baru na začátku baru každého dne."""
-    stamps = [ds.bar_start(day) for day in series.days]
+    """Čisté funkce v1 den po dni: jedna minuta denního baru na první minutě baru podle rozvrhu."""
+    stamps = [ds.first_scheduled_minute(day) for day in series.days]
     minutes = [
         M(ts, float(o), float(h), float(lo), float(c))
         for ts, o, h, lo, c in zip(stamps, series.o, series.h, series.lo, series.c, strict=True)
@@ -382,11 +383,15 @@ def test_shoda_obchodu_a_denni_rady_se_zmrazenym_skriptem(
     kept = [t for t in measured if id(t) not in cut_ids]
     assert len(cut) >= 1 and sim.rejected >= 2
     assert len(v1.unfilled) == len(cut) + sim.rejected
+    # jediný důvod je open na stopu nebo pod ním: vstupní minuta nikdy nechybí a signál je včas
+    assert {item.reason for item in v1.unfilled} == {"stop"}
+    opens = [(item.open, item.signal.stop) for item in v1.unfilled if item.open is not None]
+    assert len(opens) == len(v1.unfilled)
     # mezi neprovedenými je i open přesně na stopu
-    assert any(item.open == item.signal.stop for item in v1.unfilled)
+    assert any(price == stop for price, stop in opens)
     unfilled_at = {index[ds.trading_day_of(item.ts)] for item in v1.unfilled}
     assert {t.entry_i for t in cut} <= unfilled_at
-    assert all(item.open <= item.signal.stop for item in v1.unfilled)
+    assert all(price <= stop for price, stop in opens)
 
     # obchody: bar a cena vstupu, stop, bar a cena výstupu, důvod, počet rollů a náklad
     assert len(v1.trades) == len(kept)
