@@ -414,6 +414,22 @@ def test_deploy_server_in_pause_runs_pull_then_script(tmp_path: Path) -> None:
     assert "-Force" not in call
 
 
+def test_deploy_server_on_cme_holiday_runs_without_force(tmp_path: Path) -> None:
+    """Vánoce 25. 12. 2026 (pá 9:00 CT, #2100).
+
+    Podle hodin Globexu je trh otevřený, podle marketclock zavřený: nasadí se bez -Force.
+    """
+    env, calls = _fake_ssh(tmp_path)
+    done = _run_deploy_server(
+        env, "-SshTarget", "gex@server", "-Tag", "sha-8e122b7", "-UtcNow", "2026-12-25T15:00:00"
+    )
+    assert done.returncode == 0, done.stderr
+    assert "Trh zavřený" in done.stdout
+    call = calls.read_text(encoding="utf-8")
+    assert "-Server -Tag sha-8e122b7" in call
+    assert "-Force" not in call
+
+
 def test_deploy_server_refuses_bad_tag_and_missing_target(tmp_path: Path) -> None:
     env, calls = _fake_ssh(tmp_path)
     bad_tag = _run_deploy_server(

@@ -139,7 +139,8 @@ function Show-InstanceVersions {
 # pátek 16:00 CT s denní pauzou 16:00–17:00 CT.
 . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
 $clock = Get-GlobexClock
-switch (Get-DeployWindowDecision -Closed $clock.Closed -Force $Force.IsPresent) {
+# Zavřený trh podle compute/marketclock, který zná svátky CME (#2100); hodiny jen pro popisek
+switch (Get-DeployWindowDecision -Closed (Test-MarketClosed) -Force $Force.IsPresent) {
     'refused' { throw "Trh je otevřený (CT $($clock.Label)) — restart by udělal díru ve sběru. Použij -Force jen vědomě." }
     'closed' { Write-Step "Trh zavřený (CT $($clock.Label)) — pokračuju." }
     'forced' { Write-Step "Trh OTEVŘENÝ (CT $($clock.Label)), -Force — pokračuju; restart udělá mezeru ve sběru." }

@@ -27,6 +27,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\GlobexClock.ps1')
 . (Join-Path $PSScriptRoot 'lib\Deploy.ps1')
+. (Join-Path $PSScriptRoot 'lib\DockerHost.ps1')
 
 $target = Resolve-DeployTag $Tag
 if (-not $SshTarget) { throw 'Chybí cíl SSH: nastav GEXLENS_SERVER_SSH (uživatel@stroj v tailnetu) nebo předej -SshTarget.' }
@@ -34,7 +35,9 @@ if (-not $SshTarget) { throw 'Chybí cíl SSH: nastav GEXLENS_SERVER_SSH (uživa
 if ($SshTarget -match '^-' -or $SshTarget -match '\s') { throw "Neplatný cíl SSH '$SshTarget'." }
 
 $clock = Get-GlobexClock -UtcNow $UtcNow
-switch (Get-DeployWindowDecision -Closed $clock.Closed -Force $Force.IsPresent) {
+# Zavřený trh podle compute/marketclock, který zná svátky CME (#2100); hodiny jen pro popisek
+$closed = Test-MarketClosed -UtcNow $UtcNow
+switch (Get-DeployWindowDecision -Closed $closed -Force $Force.IsPresent) {
     'refused' { throw "Trh je otevřený (CT $($clock.Label)) — server se nemění. Mimo pauzu jen s -Force a výslovným svolením vlastníka." }
     'closed' { Write-Host "Trh zavřený (CT $($clock.Label)) — nasazuji $($target.Tag) na server." }
     'forced' { Write-Host "Trh OTEVŘENÝ (CT $($clock.Label)), -Force — nasazuji $($target.Tag); restart udělá mezeru ve sběru serveru." }
