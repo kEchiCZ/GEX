@@ -248,6 +248,35 @@ def _walkforward(monkeypatch: pytest.MonkeyPatch) -> Any:
     return module
 
 
+def test_walkforward_bere_url_databaze_z_prostredi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2105: URL s heslem jde skriptu prostředím; argument je čitelný ve výpisu procesů."""
+    module = _walkforward(monkeypatch)
+    seen: list[str] = []
+
+    def fake_engine(url: str) -> Any:
+        seen.append(url)
+        raise RuntimeError("konec testu před prvním dotazem")
+
+    monkeypatch.setattr(module, "create_engine", fake_engine)
+    monkeypatch.setenv("GEXLENS_DATABASE_URL", "postgresql+psycopg://compose")
+    monkeypatch.setenv("GEXLENS_HOST_DATABASE_URL", "postgresql+psycopg://hostitel")
+    argv = ["--data", str(tmp_path)]
+    # URL hostitele má přednost před URL z compose sítě
+    with pytest.raises(RuntimeError, match="konec testu"):
+        module.main(argv)
+    monkeypatch.delenv("GEXLENS_HOST_DATABASE_URL")
+    with pytest.raises(RuntimeError, match="konec testu"):
+        module.main(argv)
+    assert seen == ["postgresql+psycopg://hostitel", "postgresql+psycopg://compose"]
+    # bez obou proměnných a bez --db končí chybou argumentů dřív, než sáhne na databázi
+    monkeypatch.delenv("GEXLENS_DATABASE_URL")
+    with pytest.raises(SystemExit):
+        module.main(argv)
+    assert len(seen) == 2
+
+
 def test_walkforward_v6_bere_seance_od_stinu_a_predava_mechaniku(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
