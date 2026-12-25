@@ -14,7 +14,8 @@
 # Jen na aktivním stroji (#1857, ADR-0063 bod 2): v prohlížení by report v data/reports/
 # přepsala synchronizace. Roli -Force nepřebíjí.
 # Připojení k DB: GEXLENS_HOST_DATABASE_URL, jinak se složí z GEXLENS_PG_PASSWORD
-# (prostředí nebo .env) a portu 55432; hodnotu nikdy nevypisuje.
+# (prostředí nebo .env) a portu 55432; hodnotu nikdy nevypisuje a Pythonu ji předává
+# prostředím, ne argumentem (#2105).
 [CmdletBinding()]
 param(
     [string]$Symbols = 'ES,NQ',
@@ -82,9 +83,20 @@ if (-not $dbUrl) {
 $out = Join-Path $repo "data/reports/walkforward-$(Get-Date -Format 'yyyy-MM-dd').md"
 
 Write-Step "Walk-forward $Symbols (IS $InSample / OOS $OutSample, $Metric) -> $out"
-uv run python scripts/walkforward_setups.py --db $dbUrl --symbols $Symbols --in-sample $InSample `
-    --out-sample $OutSample --metric $Metric --out $out --keep-days $KeepDays
-if ($LASTEXITCODE -ne 0) { throw "walkforward_setups.py skončil s kódem $LASTEXITCODE" }
+# URL s heslem jde procesu prostředím, ne argumentem (#2105): argumenty jsou po celou dobu
+# běhu čitelné ve výpisu procesů. `walkforward_setups.py` bere GEXLENS_HOST_DATABASE_URL jako
+# výchozí --db. Po běhu se proměnná vrátí, aby URL nezůstala v prostředí volajícího shellu.
+$previousDbUrl = $env:GEXLENS_HOST_DATABASE_URL
+$env:GEXLENS_HOST_DATABASE_URL = $dbUrl
+try {
+    uv run python scripts/walkforward_setups.py --symbols $Symbols --in-sample $InSample `
+        --out-sample $OutSample --metric $Metric --out $out --keep-days $KeepDays
+    $exitCode = $LASTEXITCODE
+}
+finally {
+    $env:GEXLENS_HOST_DATABASE_URL = $previousDbUrl
+}
+if ($exitCode -ne 0) { throw "walkforward_setups.py skončil s kódem $exitCode" }
 
 # Verdikt do konzole (řádky souhrnné tabulky), ať je vidět bez otevírání souboru
 Get-Content $out | Select-String -Pattern '^\| (ES|NQ|portfolio)' | ForEach-Object { $_.Line }

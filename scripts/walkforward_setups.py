@@ -22,8 +22,11 @@ Mechanika replaye (`--mechanics`, výchozí mechanika kódu) určuje zdroj CumΔ
 proto v6 bere seance až od `SHADOW_FROM` (`--from` nesmí být dřív).
 
 Použití (z hostitele je compose PG na portu 55432, ne na URL z .env — viz
-`scripts/walkforward-nightly.ps1`, který URL složí bez výpisu hesla):
-    uv run python scripts/walkforward_setups.py --db "postgresql+psycopg://gexlens:…@127.0.0.1:55432/gexlens"
+`scripts/walkforward-nightly.ps1`, který URL složí bez výpisu hesla). URL se čte
+z proměnné `GEXLENS_HOST_DATABASE_URL` (`postgresql+psycopg://gexlens:…@127.0.0.1:55432/gexlens`),
+jinak z `GEXLENS_DATABASE_URL`. Argumentem `--db` ji nepředávej: argumenty procesu jsou
+po dobu běhu čitelné ve výpisu procesů i s heslem (#2105).
+    uv run python scripts/walkforward_setups.py
         [--symbols ES,NQ] [--grid configs/walkforward_grid.json]
         [--in-sample 20] [--out-sample 5] [--metric sharpe|sum_r]
         [--mechanics 5|6] [--from 2026-09-21]
@@ -199,7 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--symbols", default="ES,NQ")
-    parser.add_argument("--db", default=os.environ.get("GEXLENS_DATABASE_URL", ""))
+    parser.add_argument(
+        "--db",
+        default=os.environ.get("GEXLENS_HOST_DATABASE_URL")
+        or os.environ.get("GEXLENS_DATABASE_URL", ""),
+        help="URL databáze; výchozí z GEXLENS_HOST_DATABASE_URL, jinak z GEXLENS_DATABASE_URL",
+    )
     parser.add_argument("--data", default=bt.ROOT, help="kořen dat (derived/, snapshots/)")
     parser.add_argument("--grid", default=str(DEFAULT_GRID))
     parser.add_argument("--in-sample", type=int, default=WalkForwardParams.in_sample_days)
@@ -231,7 +239,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.keep_days is not None and args.keep_days < 1:
         parser.error("--keep-days aspoň 1 (0 by smazalo i právě zapsaný report)")
     if not args.db:
-        parser.error("--db nebo GEXLENS_DATABASE_URL (Max Pain z OI archivu + baseline ze store)")
+        parser.error(
+            "chybí GEXLENS_HOST_DATABASE_URL, GEXLENS_DATABASE_URL nebo --db"
+            " (Max Pain z OI archivu + baseline ze store)"
+        )
     prints = args.mechanics >= 6
     start: dt.date | None = args.start
     if prints:

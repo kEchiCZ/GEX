@@ -437,6 +437,21 @@ HOST_TASKS = (
 )
 
 
+def test_nocni_walkforward_nepredava_url_databaze_argumentem() -> None:
+    # Argumenty procesu jsou po dobu běhu čitelné ve výpisu procesů i s heslem (#2105):
+    # URL jde Pythonu prostředím a po běhu se proměnná vrací
+    script = (REPO / "scripts" / "walkforward-nightly.ps1").read_text(encoding="utf-8")
+    code = [line.strip() for line in script.splitlines() if not line.lstrip().startswith("#")]
+    start = next(i for i, line in enumerate(code) if "walkforward_setups.py" in line)
+    command = " ".join(code[start : start + 2])  # příkaz pokračuje na dalším řádku
+    assert "--db" not in command and "$dbUrl" not in command
+    assert "$env:GEXLENS_HOST_DATABASE_URL = $dbUrl" in code
+    assert "$env:GEXLENS_HOST_DATABASE_URL = $previousDbUrl" in code
+    # `$dbUrl` se jinde jen skládá a testuje: žádný výpis ani argument příkazu
+    allowed = ("$dbUrl = ", "if (-not $dbUrl) {", "$env:GEXLENS_HOST_DATABASE_URL = $dbUrl")
+    assert [line for line in code if "$dbUrl" in line and not line.startswith(allowed)] == []
+
+
 def test_ulohy_hostitele_ctou_roli() -> None:
     # Všechny tři úlohy se ptají téže rozhodovací funkce (#1857), žádná kopie parseru
     for name, task in HOST_TASKS:

@@ -16,6 +16,15 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-26 — heslo k PG bylo čitelné ve výpisu procesů (#2105).**
+  Noční `walkforward-nightly.ps1` složil URL databáze z `GEXLENS_PG_PASSWORD` a předal ji Pythonu
+  argumentem `--db`. Skript hodnotu nikam nevypisoval, takže pravidlo „obsah `.env` se nevypisuje“
+  vypadalo splněné. Argumenty procesu jsou ale po celou dobu běhu čitelné ve výpisu procesů
+  s příkazovou řádkou: 25. 12. se tak heslo dostalo do výstupu nástroje, který před testy
+  kontroloval běžící procesy.
+  → Tajemství se procesu předává prostředím, ne argumentem (`GEXLENS_HOST_DATABASE_URL` je výchozí
+  `--db`); test hlídá, že noční skript `$dbUrl` argumentem nepředává. Běžící procesy kontrolovat
+  bez příkazových řádek (`tasklist` bez `/V`).
 - **2026-12-23 — `os.replace` přes bind mount Docker Desktopu není atomický pro čtenáře z jiného kontejneru (#1528, #1562).**
   Engine zveřejňuje partice přes `.tmp` + `os.replace`, v jeho kontejneru tak částečný soubor nevznikne.
   API a news-engine čtou tytéž soubory přes bind mount a ve chvíli výměny čtení selže čtyřmi způsoby:
