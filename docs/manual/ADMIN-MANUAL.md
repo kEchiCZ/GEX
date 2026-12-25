@@ -263,7 +263,7 @@ Zdroj: proměnné prostředí `GEXLENS_*` a `.env` (viz `.env.example`). Validuj
 | `GEXLENS_TASTY_COMPARISON_WRITE` | true | **Dočasný** zápis porovnávacích řádků do `feed_comparison` (#613). Vypnout po vyhodnocení M7 fáze 2 — tally pro detektor a fallbacky běží dál, takže se tím NEztrácí odolnost proti výpadku IBKR. Surová historie do 22. 8. je zhuštěná do `feed_comparison_daily` (#965, kap. 3) |
 | `GEXLENS_TASTY_MAX_ENTRIES` / `GEXLENS_TASTY_ADHOC_RESERVE_ENTRIES` | 25 000 / 2 000 | **Rozpočet DXLink subskripce** (#982, ADR-0027): server počítá položky `symbol × event` na spojení a strop je 25 000 (změřeno sondou `tasty_probe.py sizecap`, 2. 9.) — produkce 6 236 symbolů × 4 eventy = 24 944, takže ad-hoc pohled přetekl a odmítnuté symboly tiše mlčely. `tasty/budget.py` odebírá **per účel jen eventy, které se čtou** (wide Quote+Summary — jde o OI; extended, ad-hoc a snímek plánu `plan_chain` Quote+Greeks+Summary; odběr kontraktů plánu `plan_quotes` Quote+Greeks; řetěz a podklad vše), produkce ≈ 18 400 položek; wide/extended smí jen po `strop − rezerva`. Rezervu čerpají ad-hoc pohledy a krátké snímky řetězu QQQ pro plán opce v 9:15 a 9:31 ET (#1740, #1768, kap. 5 „Plán opce QQQ ze scénáře dne“): snímek ~520 položek se vejde i vedle ad-hoc pohledu se stropem striků (481 symbolů) a extended kvůli němu nic neztratí. Z rezervy bere i odběr kontraktů plánu a podkladu QQQ od vzniku plánu do close (`plan_quotes`, #1747): 2 kontrakty a podklad = 6 položek. Deterministický ořez při přetečení: extended od nejvzdálenější expirace/striku, pak wide od okraje — řetěz/podklad/ad-hoc/snímek plánu/odběr plánu nikdy. `/status.tasty_budget` nese využití, ořez a `size_exceeded` (server nahlásil `subscription size is too big`; heal se na to nespouští) |
 | `GEXLENS_TASTY_SHADOW` | — | **ZASTARALÉ (#763)**, nechávej nenastavené. Hlídalo obojí naráz, takže „vypínám doběhnuté měření" tiše bralo i fallbacky. Když je nastaven, řídí `GEXLENS_TASTY_ENABLED` a engine to při startu ohlásí varováním |
-| `GEXLENS_TASTY_CLIENT_SECRET` / `_REFRESH_TOKEN` | — | OAuth2 grant **výhradně scope `read`** (ADR-0025); dev grant patří do `.env.dev` pod standardními názvy. Obsah `.env` se nikdy nevypisuje do konzole |
+| `GEXLENS_TASTY_CLIENT_SECRET` / `_REFRESH_TOKEN` | — | OAuth2 grant **výhradně scope `read`** (ADR-0025); dev grant patří do `.env.dev` pod standardními názvy. PC a server mají každý vlastní refresh token, client secret je společný (#2098, kap. „Vydání a odvolání grantu (#620)“). Obsah `.env` se nikdy nevypisuje do konzole |
 | `GEXLENS_CROSSCHECK_ENABLED` | true | Křížová kontrola IBKR × tasty (#517 fáze A) — pasivní, bez requestů a linek navíc. Bez zapnuté tasty větve se tiše nezapne |
 | `GEXLENS_CROSSCHECK_SHARE_THRESHOLD` / `_MINUTES` / `_COOLDOWN_MINUTES` | 0.70 / 3 / 15 | Prahy **měřené** na shadow historii, ne odhadnuté — viz níže. `_MINUTES` pod 3 = falešný poplach každou třetí minutu |
 | `GEXLENS_CROSSCHECK_CHANGE_THRESHOLD` | 0.30 | Rozlišovač „tichý trh × mrtvá záloha" (#764): podíl kontraktů s **měnícími se** IBKR hodnotami, od kterého je trh živý a mlčící tasty porucha → alert `feed_backup_dead`. Měřeno nad 4 833 min (13.–19. 8.): pauza CME má medián změn ~0, aktivní trh p5 ≈ 0,38–0,42; s prahem 0,30 vyšlo **0 planých poplachů** (bez rozlišovače 6 epizod, všechny v pauze CME 21–22 UTC) |
@@ -1815,7 +1815,7 @@ Z [ADR-0001](../adr/0001-ibkr-account-limits.md) (měřeno živě na účtu):
 Naměřené limity a pasti feedu: **ADR-0027** (6 000+ symbolů na subskripci,
 REST ≥ 6 req/s, povinné KEEPALIVE, dekádová kolize futures candle symbolů).
 Přístup výhradně **OAuth2 scope `read`** — nikdy `/sessions`, nikdy `trade`
-(ADR-0025); granty oddělené pro dev a produkci. Shadow mód (#613) porovnává
+(ADR-0025); granty oddělené pro dev, PC a server (#2098). Shadow mód (#613) porovnává
 oba feedy do `feed_comparison`, nic nepublikuje; vyhodnocení
 `scripts/feed_comparison_report.py`.
 
@@ -1832,9 +1832,10 @@ engine vůbec zná — seznam je v kapitole 4.
 
 #### Vydání a odvolání grantu (#620)
 
-Granty jsou **dva na jednom účtu** — zvlášť pro dev a zvlášť pro produkci
-(ADR-0025). Jde je odvolat nezávisle, takže zabití dev přístupu nechá produkci
-běžet dál.
+Granty jsou **tři na jednom účtu**: dev, PC a server (ADR-0025, od 25. 12. 2026
+#2098). **Každý stroj má vlastní refresh token, client secret aplikace je pro
+všechny tři společný.** Granty jde odvolat nezávisle, takže zabití dev přístupu
+nebo grantu jednoho stroje nechá ostatní běžet dál.
 
 **Vydání**
 
@@ -1843,13 +1844,15 @@ běžet dál.
    o důvěru v kód, ale o to, že právo, které aplikace nemá, nelze zneužít.
    `openid` jen tehdy, pokud ho autorizační tok vyžaduje.
 3. **Client secret se ukáže jen jednou.** Kdo ho v tu chvíli neuloží, musí vydat
-   grant znovu — zpětně se přečíst nedá.
-4. Hodnoty zapsat do `.env` (produkce), resp. `.env.dev` (dev), pod klíči
-   `GEXLENS_TASTY_CLIENT_SECRET` a `GEXLENS_TASTY_REFRESH_TOKEN`. Nikdy do repa
-   ani natvrdo do compose. Před zápisem ověř, že soubor **končí novým řádkem** —
-   append bez něj přilepí klíč k předchozí hodnotě.
-5. Restartovat dotčený stack. Refresh token neexpiruje, access token (15 min) si
-   engine obnovuje sám.
+   grant znovu — zpětně se přečíst nedá. Secret patří aplikaci, ne grantu: kdo ho
+   přegeneruje, zapisuje nový na **všechny tři** stroje.
+4. Hodnoty zapsat do `.env` stroje, pro který grant je (PC a server mají každý
+   svůj), resp. `.env.dev` (dev), pod klíči `GEXLENS_TASTY_CLIENT_SECRET`
+   a `GEXLENS_TASTY_REFRESH_TOKEN`. Refresh token jednoho stroje se na druhý
+   nekopíruje. Nikdy do repa ani natvrdo do compose. Před zápisem ověř, že soubor
+   **končí novým řádkem** — append bez něj přilepí klíč k předchozí hodnotě.
+5. Restartovat engine dotčeného stroje (na produkci se svolením vlastníka).
+   Refresh token neexpiruje, access token (15 min) si engine obnovuje sám.
 
 **Ověření, že grant platí**
 
@@ -1863,8 +1866,30 @@ běžet dál.
 
 V **Manage** odvolat příslušný grant. Engine tím přijde o obnovu access tokenu,
 tastytrade větev přestane fungovat a s ní i křížová kontrola (#517 A), oba
-fallbacky (#614) a OI fill (#664) — IBKR cesta běží dál. Aktivní zdroj je vidět
-v hlavičce jantarovým chipem, takže ztráta nezůstane tichá (ADR-0025 pravidlo 5).
+fallbacky (#614) a OI fill (#664) — IBKR cesta běží dál. Jantarový chip
+v hlavičce svítí jen při **aktivním fallbacku**, tedy při výpadku IBKR. Ztrátu
+tasty při zdravém IBKR ukáže `/status` (`tasty_connected: false`) a alert
+křížové kontroly „Mrtvá tastytrade záloha“. Ten 24. 12. 2026 přišel jen 2× za
+40 h výpadku a neplatný grant engine zvlášť nehlásí (nález #2103).
+
+**Po vynuceném resetu hesla tastytrade** (23. 12. 2026, #2098) tastytrade granty
+deaktivuje. Obnova access tokenu pak vrací `400` s tělem
+`{"error_code": "invalid_grant", "error_description": "Grant deactivated"}`.
+V logu enginu je jen `HTTPStatusError: Client error '400 Bad Request' for url
+'https://api.tastytrade.com/oauth/token'` s tracebackem, každou minutu. Běžící
+stream DXLink dodává data dál, dokud nevyprší quote token z posledního připojení
+(na PC 23. 12. ve 22:00 grant neplatný, stream stál od 24. 12. 01:00). Starý
+grant se neobnoví, postup je:
+
+1. Změnit heslo účtu (tastytrade ho po incidentu vynutí při přihlášení).
+2. Přegenerovat client secret aplikace: po resetu je potřeba nový secret i nové granty.
+3. Vydat nové granty pro dev, PC a server, každý jen se scope `read` (výše
+   „Vydání“, body 1–3).
+4. Na každý stroj zapsat nový `GEXLENS_TASTY_CLIENT_SECRET` (společný) a jeho
+   vlastní `GEXLENS_TASTY_REFRESH_TOKEN`.
+5. Restartovat engine na PC i na serveru, na produkci se svolením vlastníka.
+6. Ověřit podle tabulky výše na obou strojích. V logu nového kontejneru nesmí
+   být `400` na `/oauth/token`.
 
 **Rotace při podezření na únik:** nejdřív **odvolat**, teprve pak vydávat nový.
 Opačné pořadí nechává uniklý token platný po celou dobu, kdy se vyplňuje `.env`.
@@ -2116,6 +2141,7 @@ Pipeline se založí sama, jakmile se spojení objeví. Restart enginu není pot
 | Graf zamrzl, engine hlásí connected | Souběh s mobilem (error 10197) — market data jsou per uživatel. Od #614 přebírá data tastytrade: do 30 s cena, do 3 min celý řetěz; v hlavičce svítí jantarový chip. Zamrzne-li i tak, ověř tasty větev: `docker compose logs engine | grep -i tasty`. |
 | CumΔ stojí, zbytek jede | Očekávané chování při fallbacku řetězu (#614) — tasty denní objem v sémantice IBKR nedodává, tak se nevymýšlí. Skončí návratem na IBKR. |
 | V logu není ani řádek `tasty` | Chybí grant v `.env` (`GEXLENS_TASTY_CLIENT_SECRET`, `_REFRESH_TOKEN`) nebo je vypnutý `GEXLENS_TASTY_ENABLED` (od #763; zastaralý `GEXLENS_TASTY_SHADOW`, je-li nastaven, ho přebíjí a engine to hlásí varováním), viz kap. 11. |
+| V logu enginu každou minutu `HTTPStatusError: Client error '400 Bad Request' for url 'https://api.tastytrade.com/oauth/token'` | Grant je neplatný (`invalid_grant`, např. po vynuceném resetu hesla tastytrade 23. 12. 2026). Sám se nespraví: nový client secret a nové granty podle „Vydání a odvolání grantu (#620)“, pak restart enginu. Stream DXLink běží do vypršení quote tokenu, pak tasty stojí (#2098, #2103). |
 | `Error 200, reqId 5/6` po startu | Známé (#734): `BRFUPDN` a `DJ` nemají celofeedovou pásku. Není to porucha, zprávy tečou z `BRFG` a `DJNL`. |
 | Zvonek `greeks_bs_fallback` / vysoké `greeks_bs_share` ve /status | TWS přestala dodávat model greeks a engine je dopočítává BS modelem z mid (#547) — data tečou dál, jen z jiného modelu (přesně bouře #862: 29 h na BS, vyléčil až restart TWS). `/status.greeks_bs_share` nese podíl per symbol; alert přijde po 15 min epizody nad 20 %. Při plném fallbacku (>80 % ≥ 30 min) zasáhne engine sám (#877, varianta C): 1. pokus vynucená obnova subskripcí (bez díry), 2. pokus reconnect — **výhradně mimo US RTH**; každý pokus hlásí zvonek. Vypnutí zásahů: `GEXLENS_BS_FALLBACK_RECONNECT=false` (alert zůstává). Nepomůže-li ani reconnect, restartuj TWS. |
 | `Hlídač tasty streamu (#1228)` nebo `Hlídač opčního univerza (#1604)` v logu, alert `feed_silent` | Při otevřeném trhu mlčí tastytrade nad práh (US RTH 3 min, Globex 10 min, `GEXLENS_TASTY_SILENT_WATCHDOG`). **Celý stream** včetně podkladu (`symbol` `*`): vynucené přepojení, backoff 5 min. **Jen opční řetěz jednoho instrumentu**, podklad tiká (`symbol` ES/NQ, #1604): napřed `DXLink: cílená resubskripce N symbolů` jen univerza aktivního řetězu (bez díry ve futures a druhém instrumentu); když při dalším tiku pořád mlčí, vynucené přepojení; pak backoff 5 min. Alert jen na začátku epizody; epizoda končí, až eventy univerza chodí aspoň práh po posledním zásahu (snímek po resubskripci nestačí). Měří se poslední event univerza (`TastyChainCache.last_event_among`, týž predikát `watchdog.universe_silence` jako trade větev CumΔ) od openu seance, po rollu od změny expirace a po (re)connectu až od dokončení plné subskripce (`DXLink subskripce kompletní`, během ní se eventy neodbavují). Mlčí-li i podklad, zasahuje jen hlídač #1228 (i v jeho backoffu). Po přepojení v tiku další instrumenty nezasahují; zastaralé trasy po rollu se přeskočí do obnovy plánu. Po 2 vynucených přepojeních bez důkazu života hlídač v epizodě dál nezasahuje a jednou zaloguje `… mlčí i po 2 přepojeních — další zásah až s novou epizodou (#2062)`; žebřík se obnoví s důkazem života, po zavřeném trhu nebo se změnou expirace (roll). 18. 12. 2026 mlčela třída vypořádaná v SOQ a bez stropu šlo 55 přepojení do rollu. Kontrakt se na streamer symbol mapuje podle trading class (`ChainSymbols.by_class`, #2062): třída, kterou tasty na dané datum nemá, je mezera, ne jiný kontrakt. Zkontroluj `tasty_symbol_breakdown` a odmítnutí ve `tasty_stream_last_error`. |
