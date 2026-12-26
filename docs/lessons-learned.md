@@ -429,6 +429,19 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 2. Diagnostika (zastavil jsem se u první hypotézy)
 
+- **2026-12-26 — počet startů enginu změřený grepem z logů byl špatně a šel do otázky pro vlastníka (#2055, #2039).**
+  Do otázky „kdy úloha po startu enginu uzavře den“ jsem napsal, že z 21 startů skončilo
+  startovní doplnění barů v 18 a ve 3 neskončilo. Správně je 50 startů a doplnění skončilo ve
+  všech (ES 31 až 96 s, NQ 33 až 145 s). Za start jsem bral první řádek uloženého souboru: dva
+  výpisy Dockeru ale začínají uprostřed běhu, jeden soubor nese i víc startů téhož kontejneru
+  a u jednoho logu grep na slovo s diakritikou minul řádek kvůli jinému kódování. Chybu našla
+  až další session, když čísla ověřovala před zápisem do ADR-0064; na volbě vlastníka nic
+  neměnila, podklad k ní ale neplatil.
+  → Start procesu poznat podle řádku, který se loguje jen po startu, ne podle prvního řádku
+  souboru; v lozích hledat po bajtech a jen části bez diakritiky; číslo, které jde do otázky
+  pro vlastníka, měřit skriptem s testem (`scripts/measure_startup_backfill_2055.py`), ne
+  jednorázovým grepem.
+
 - **2026-12-19 — číslo z issue vyložené jinak, než ho kód počítá (#2045, #1991).** Do ADR-0064
   jsem z #1991 převzal „open se liší o 282–286 b“ jako rozdíl dvou kontraktů v jedné minutě
   a postavil na tom tvrzení, že odhad mezery rollu je o 5 b vedle. Jsou to hodinová maxima shody

@@ -269,6 +269,7 @@ Zdroj: proměnné prostředí `GEXLENS_*` a `.env` (viz `.env.example`). Validuj
 | `GEXLENS_CROSSCHECK_CHANGE_THRESHOLD` | 0.30 | Rozlišovač „tichý trh × mrtvá záloha" (#764): podíl kontraktů s **měnícími se** IBKR hodnotami, od kterého je trh živý a mlčící tasty porucha → alert `feed_backup_dead`. Měřeno nad 4 833 min (13.–19. 8.): pauza CME má medián změn ~0, aktivní trh p5 ≈ 0,38–0,42; s prahem 0,30 vyšlo **0 planých poplachů** (bez rozlišovače 6 epizod, všechny v pauze CME 21–22 UTC) |
 | `GEXLENS_DISK_FREE_WARN_GB` / `_CRIT_GB` / `GEXLENS_DB_SIZE_ALERT_GB` | 15 / 5 / 4 | Dohled nad volným místem (#773): alert `disk_space` do zvonečku (varování/kriticky) + výpis největších tabulek. Měří se SKUTEČNÉ volné místo disku s datovým adresářem (bind mount ukazuje čísla hostitele) a velikost PG přes `pg_database_size`. Obsazení hostitelského disku WSL vhdx (u nás `D:\Programy\Docker\DockerDesktopWSL`, PG volume uvnitř) z kontejneru změřit nejde — protože ale vhdx leží na témže disku jako data, jeho růst měřené volné místo ukusuje přímo; práh na velikost DB je časná výstraha na tahouna růstu. Vhdx se po úklidu sám nezmenší — kompaktace vyžaduje zastavený Docker (`wsl --shutdown` + `Optimize-VHD`/diskpart). Stejná čísla plní patičku UI (`Disk X / Y`), která do té doby ukazovala `— / —` |
 | `GEXLENS_PROBE_ENABLED` | true | Aktivní IBKR sonda (#517 fáze B): na alert `ibkr_suspect` jednorázový snapshot front future → rozliší výpadek farmy („čekej") od potichu mrtvých subskripcí (cílená obnova bez reconnectu). Neběží periodicky; vlastní cooldown 10 min a pouští se jen s rezervou ≥ 2 market data lines |
+| `GEXLENS_DAILY_SETUPS_ENABLED` | false | Denní setup „Slabý závěr“ (#2039, ADR-0064): úloha na pozadí a tabulky `daily_setup_*` v PG (kap. 5 „Denní setup „Slabý závěr““). Vypnuto do prvního výpočtu (fáze 5, #2060): engine schéma nezaloží a nic nepočítá. Před zapnutím na produkci záloha PG |
 | `GEXLENS_TASTY_SPOT_FALLBACK` | true | Cena podkladu z tastytrade, když IBKR přestane posílat ticky (#614 fáze 2a) |
 | `GEXLENS_TASTY_SPOT_STALE_AFTER_S` / `_RECOVER_AFTER_S` / `_MAX_AGE_S` | 30 / 60 / 30 | Hystereze spotu: kdy převzít, kdy vrátit, max stáří tasty kotace. Návrat je delší než převzetí schválně — kmitání zdroje stojí víc než o půl minuty pozdější návrat |
 | `GEXLENS_TASTY_CHAIN_FALLBACK` | true | Fallback **celého opčního řetězu** (#614 fáze 2b). Spouští ho verdikt křížové kontroly, takže dědí její měřené prahy |
@@ -1503,6 +1504,60 @@ plánu dne vyplněné; v logu API žádné WARNING „snímek … se nepodařilo
 ani logu) a `test_push_photos.py` (heatmapa do 3 min, záložní graf po 3 min, ES bez fotky,
 plán při vzniku a sestavený v 9:31, popisek bez parametrů účtu).
 
+### Denní setup „Slabý závěr“: úloha na pozadí a záznam (#2055, ADR-0064 body 5, 7 a 9)
+
+Měřený denní setup (#2039) mimo intradenní šablony: pravidlo a metriky jsou v
+`docs/research/2039-denni-setup-slaby-zaver.md`, čisté funkce v `compute/daily_setups.py`.
+Podle pravidla se neobchoduje a úloha nic neposílá (žádný push, alert ani zvonek); jen loguje
+a píše záznam.
+
+- **Zapnutí:** `GEXLENS_DAILY_SETUPS_ENABLED=true`. Výchozí je vypnuto do prvního výpočtu ve
+  fázi 5 (#2060): engine tabulky nezaloží a úlohu nespouští. Před zapnutím na produkci záloha PG
+  (`pwsh scripts/backup-postgres.ps1`).
+- **Kde běží:** hlavní smyčka enginu spouští `DailySetupJob.run` (`daily_setups.py`) při každém
+  průchodu přes `BackgroundJob("Denní setupy (#2039)")`, i bez spojení s IBKR a při zavřeném
+  trhu. Běh je ve vlákně a čte jen partice `derived/{symbol}/bars` a PG. Minutový cyklus na něj
+  nečeká; dokud běh neskončil, další se nespustí.
+- **Uzavření dne:** nejdřív 15 minut po konci obchodování (17:15 ET, zkrácená seance 13:30 ET).
+  Úloha načte minuty úseku dne (od konce předchozího obchodního dne: běžně dva dny UTC, přes
+  víkend čtyři, se svátkem u víkendu pět), přečte hodiny a den uzavře ze stavu po uzavření
+  předchozího dne. Bar, řádky signálů a stav řady zapíše jednou transakcí; uzavřený den se už
+  nemění, ani když se minuty doplní později.
+- **Zpětný dopočet:** po řadě všechny skončené dny bez řádku. Řada začíná 29. 10. 2026 (dvacet
+  dnů historie ATR, jen bary), první den s rozhodnutím je 27. 11. 2026. Dny, které skončily před
+  prvním během úlohy (`daily_setup_state.started_at`), čas uzavření nemají a jejich signál se
+  bere jako včasný; později uzavřený den nese skutečný čas, a je-li až ve vstupní minutě nebo po
+  ní, je signál neprovedený (`late`).
+- **Neuzavřený den:** s čekajícím signálem nebo otevřeným obchodem počítá úloha náhled nejvýš
+  jednou za 5 minut, pokaždé znovu od stavu po uzavření předchozího dne. Prozatímní řádek je
+  v `daily_setup_state.preview`; řádky v `daily_setup_trades` mění až uzavření dne. Bez signálu
+  a bez obchodu úloha mezi uzavřeními partice nečte.
+- **Startovní doplnění barů:** po založení pipeline (start enginu, roll expirace opcí, přepojení)
+  úloha s uzavřením dne počká, až její startovní doplnění barů skončí nebo selže
+  (`InstrumentPipeline.startup_backfill_done`). Nejdéle čeká do posledního průchodu smyčky před
+  vstupní minutou, pak den uzavře z minut uložených v tu chvíli. Naběhne-li engine až po vstupní
+  minutě, čeká na konec doplnění dál. V 50 startech enginu 9. 11. až 25. 12. 2026 skončilo
+  doplnění vždy, ES do 96 a NQ do 145 sekund (`scripts/measure_startup_backfill_2055.py`).
+- **Stav symbolu** (`daily_setup_state.status`, `reason`, `detail`):
+
+  | `status` | `reason` | Kdy |
+  |---|---|---|
+  | `running` | — | symbol se vyhodnocuje |
+  | `waiting` | `no_pipeline` | pipeline symbolu neběží; neví se, který kontrakt se měří (ADR-0064 bod 5) |
+  | `waiting` | `no_contract` | tabulka `daily_setup_rolls` nemá řádek symbolu (plní ji #2056) |
+  | `waiting` | `roll_verification` | ověřování přepnutí kontraktu den ještě neprošlo |
+  | `waiting` | `startup_backfill` | běží startovní doplnění barů pipeline |
+  | `halted` | `roll` | záznam stojí, důvod z `daily_setup_rolls.halt_reason` je v `detail` |
+  | `halted` | `error` | vyhodnocení symbolu spadlo; text chyby je v `detail` a jednou v logu, další běh to zkusí znovu a druhý symbol běží dál |
+
+- **Log:** `Denní setup ES 2026-11-27 uzavřen: bar z N minut, …`, změna stavu
+  `Denní setup ES: waiting (startup_backfill)`. Den bez baru se loguje jako „mezera dat“ na
+  úrovni INFO.
+- **Jak ověřit:** `select symbol, status, reason, detail, closed_day, evaluated_to from
+  daily_setup_state` a poslední řádky `daily_setup_bars`; délka minutového cyklu se zapnutím
+  nemění. Testy `engine/tests/test_daily_setup_job.py` (syntetické partice a sqlite)
+  a `test_daily_setups.py` (čisté funkce).
+
 ## 6. Datové formáty a persistence
 
 ### Parquet (`GEXLENS_DATA_DIR`; retence — ADR-0029)
@@ -1614,6 +1669,10 @@ Zálohu smaž až po ověření a se souhlasem vlastníka. Při chybě se soubor
 | `setup_params` | Verzované prahy šablon setupů (#794 fáze 2, ADR-0033): append-only, poslední řádek platí; `created_by` (`engine` seed / `ui` / `script`), povinná `note`, `mechanics_version`, `params` JSON. Engine při prvním startu založí seed z `.env` + defaultů (od té chvíle **store přebíjí `.env`** klíče `GEXLENS_SETUP_*`), novou verzi přečte po NOTIFY nebo v k-tém cyklu. Setupy nesou `params_version` (NULL = před store). |
 | `adhoc_view` | Most UI → engine pro ad-hoc pohled (#521 C), viz kap. 12 |
 | `option_plans` | Plán opce QQQ ke scénáři dne NQ (ADR-0062 K2 A, #1742, kap. 5 „Plán opce QQQ ze scénáře dne“). Řádek vznikne jednou v 9:15 ET a JSON z 9:15 se zpětně nepřepisuje: `scenario_id` (unikátní, bez cizího klíče, protože scénář smí uživatel smazat), `day`, `created_at` (štítek minuty scénáře, u restartu čas startu), `rules_version`. `status` je `sestaven` (z ranního snímku, nebo celý z 9:31 — pak nese `plan.repricing.plan`), nebo `bez opce`. `verdict` je hlavní slovo verdiktu hlavního plánu (`čeká` / `neobchodovat`, K12 A), u plánu bez opce NULL. Sloupce popisují aktuální stav plánu (vlastník 11. 11., #1738), stav z 9:15 zůstává v JSON. Platný plán řádku je `plan.repricing.plan`, když existuje (pak je `plan.main` null), jinak `plan.main` a `plan.shadows` (ADR-0062 K4 bod 10). Vybírá ho jediná čistá funkce `storage/option_plans_store.effective_plan` (API #1743, vyhodnocení F3, obrázek F4b). JSON `plan` nese `slot`, `reasons`, `levels_nq` (úrovně scénáře), `chain` (zdroj, čas, spot, poměr a pokrytí obou expirací; `zero_dte.quoted_share` patří k P1 stínu B, Rozhodnuto 10. 11.), `main` (celý plán, `compute/option_plan.plan_to_json`) a `shadows` (`entry_b`, `wick_test`). Přecenění v 9:31 ET (#1769) přidá jednou klíč `repricing`: `slot`, `reasons` (proč se ceny nezapsaly, nebo proč plán zůstal bez opce), `chain` (snímek 9:31), `prices` (sady cen úplného plánu podle klíčů `main`, `entry_b`, `wick_test`: bid, ask, IV, delta, `quote_ts`, `at_targets`) a `plan` (celý plán z 9:31 u plánu bez opce z 9:15: `levels_nq`, `main`, `shadows`). `evaluated_at` a `result` zapíše jednou vyhodnocení po close (F3 #1748, kap. 5): `result` = `rules_version`, `main` a `shadows` (`entry_b`, `wick_test`), každá část se `status`, `reasons`, `entry`, `trigger_b`, `outcome`, `events` (druh, čas, cena QQQ), `bars` / `bars_expected` a `variants` (`kind`, `entry_quote`, `pricing` = P3 a P4 při spoušti se zaplacenou cenou z ask a modelem s IV kotace: `paid`, `at_stop`, `at_tp1`, `at_tp2`, `rr`, `rr_strict`, `loss_at_stop_usd`, `drawdown_usd`, `model_label`; `budget`, `exit_tp1` a `exit_hold` s naměřeným bid a `pnl_usd`, `gaps`); schéma se tím nemění. `image_path` a `image_bytes` zapisuje API s PNG plánu (F4b #1744, kap. 5): cesta `scenarios/QQQ/{den}/plan-{id}-{stav}.png` a velikost pro hlídání místa. Sloupec `image_bytes` přidá dopředná migrace v `ensure_schema` (`ALTER TABLE … ADD COLUMN`, výchozí 0), proto před nasazením F4b záloha PG. `live_alerts` (JSON, NULL = žádný) nese odeslané přechody živého stavu `[{event, ts, sent_at, final}]` (F3b #1757, `claim_live_alert`, kap. 5). Přidá ho táž dopředná migrace, proto před nasazením F3b záloha PG. API ho přepošle beze změny v `GET /option-plans` (F4d #1841). Tabulku zakládá engine při startu (`ensure_schema`), před prvním nasazením záloha PG. API ji čte (`GET /option-plans`, kap. 7) a zapisuje jen sloupce PNG; `ensure_schema` volá i API při prvním dotazu, kdyby startovalo před enginem |
+| `daily_setup_bars` | Denní bary denního setupu „Slabý závěr“ (#2055, ADR-0064 bod 7), PK (`symbol`, `day`): řádek za každý uzavřený obchodní den. Ceny `open`/`high`/`low`/`close` jsou upravené o mezery rollů (`gap_sum` = součet mezer v minutě závěru, skutečný závěr = `close + gap_sum`); `minutes`, `excluded` (minuty vyřazené při ověření rollu), `first_ts`, `close_ts`, `incomplete`, `computed_at`. Den bez baru (mezera dat) má pole baru NULL. Bez delete API; uzavřený den se nepřepisuje |
+| `daily_setup_trades` | Signály a obchody denního setupu, PK (`variant`, `definition`, `symbol`, `signal_day`): `decided_at` = čas uzavření dne signálu (NULL = zpětný dopočet před prvním během úlohy), `ibs`, `atr`, `stop`, `status` (`pending` čeká na vstupní minutu, `open`, `closed`, `unfilled`), `entry_ts`/`entry`/`cost`, `exit_ts`/`exit`, `reason` (obchod `stop`/`rule`/`time`; neprovedený signál `late`/`missing`/`stop`, u něj je `entry_ts` vstupní minuta a `entry` její open jen u důvodu `stop`), `rolls` JSON (hranice rollů uvnitř obchodu), `computed_at`. Ceny jsou upravené; USD a R se neukládají, počítají se při čtení z `compute/daily_setups`. Řádek se mění jen dopředu (`pending` → `open` → `closed`), skončený a neprovedený nikdy |
+| `daily_setup_rolls` | Přepnutí kontraktu pro denní setup, PK (`symbol`, `new_contract` = kontraktní měsíc `YYYYMM`): `old_contract` (NULL = výchozí stav, ne přepnutí), `detected_at`, `boundary_ts` a `gap` (první minuta nového kontraktu a mezera; zapisují se spolu), `excluded` JSON (vyřazené minuty), `verified_through` (poslední ověřený den), `verified_at` (konec ověřování), `halt_reason` (proč záznam stojí). Úloha tabulku jen čte; zapisuje ji zjištění a ověření rollu (#2056). Bez řádku se symbol nevyhodnocuje |
+| `daily_setup_state` | Stav řady denního setupu, PK `symbol`; není to záznam, přepisuje se: `started_at` (první běh úlohy, zapisuje se jednou), `closed_day` a `checkpoint` JSON (stav po posledním uzavřeném dni, ze kterého úloha po restartu pokračuje), `status` (`running`/`waiting`/`halted`), `reason` a `detail` (důvod čekání nebo stání), `evaluated_to` (poslední vyhodnocená minuta), `preview` JSON (prozatímní řádek neuzavřeného dne), `updated_at` |
 | `watchlist`, `alerts`, `annotations`, `settings` | CRUD přes API |
 
 ### Úplná záloha jedním balíčkem (#1799, epika #1094)

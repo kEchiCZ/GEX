@@ -26,6 +26,9 @@
     Aplikace to pak zpětně po doplnění barů doplní.“ Téhož dne „Ano“ na otázku „Mám vstup zapsat
     podle C?“ a „Ano“ na otázku „Potvrzuješ obě?“ (#2039 Rozhodnuto 22. a 23. 12.,
     issuecomment-7995699538, issuecomment-7997133911 a issuecomment-8011970284).
+  - 26. 12. 2026, uzavření dne po startu enginu (bod 9; zapsáno s fází 2b, #2055): „Jinak ano,
+    udelej to podle B jak doporučuješ.“ na otázku „Mám úlohu ve fázi 2b postavit podle B?“
+    (#2039 Rozhodnuto 26. 12., issuecomment-8079174550).
 - **Datum:** 2026-12-18, přijato 2026-12-19
 - **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
   (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
@@ -80,7 +83,7 @@ Co z toho plyne:
 - **Engine:** čisté funkce v `compute/` (bar seance, IBS, denní ATR, rozhodnutí, plnění, denní řada)
   a úloha na pozadí (bod 9). Šablona to není: žádný záznam v `TEMPLATE_REGISTRY`, žádná confidence,
   žádné stádium Auto / Stín / Zkouška.
-- **Úložiště:** tři tabulky bez delete API (bod 7).
+- **Úložiště:** tři tabulky záznamu a stav řady, bez delete API (bod 7).
 - **API:** čtecí endpoint bloku, žádný zápis: přepnutí kontraktu a hranici rollu zapisuje engine
   sám (bod 5). Endpointy `/setups*` se nemění. Součty výkonové karty počítá při čtení čistá funkce
   z `compute/`, stejně jako `GET /setups/summary` (ADR-0030, dodatek 2026-09-28). Je to výjimka
@@ -508,29 +511,41 @@ podmínky včasnosti (odporuje odpovědi z 22. 12.). Zvoleno C, přesně:
 Vlastník 19. 12. nejdřív odpověděl B a týž den volbu změnil na A: B nejde dohromady s úlohou na
 pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno A, přesně:
 
-- **Tabulky** (názvy a sloupce upřesní sub-issue fáze 2, tady jen k čemu jsou):
-  - denní bary: symbol, obchodní den, open, maximum, minimum, závěr, mezera rollu před barem, počet
-    minut, počet vyřazených minut (bod 5), první a poslední minuta před settle a čas výpočtu.
-    Slouží pravidlu, měřítku držení a denní řadě.
-  - obchody: varianta, verze definice, symbol, den signálu a čas jeho uzavření, stav, stop, čas
-    a cena vstupu, čas a cena výstupu, důvod (u neprovedeného signálu důvod, proč nevstoupil),
-    mezery rollů uvnitř obchodu, náklad, kontext (IBS, ATR, stav positioningu u signálu pro v2)
-    a čas výpočtu.
-  - přepnutí kontraktu: symbol, starý a nový kontrakt, čas zjištění a výsledek ověření: hranice
-    (první minuta nového kontraktu), mezera a čas ověření, nebo důvod, proč záznam stojí (bod 5).
+- **Tabulky** (`storage/daily_setups_store.py`, fáze 2b #2055):
+  - denní bary (`daily_setup_bars`): symbol, obchodní den, open, maximum, minimum, závěr, mezera
+    rollu před barem, počet minut, počet vyřazených minut (bod 5), první a poslední minuta před
+    settle a čas výpočtu. Slouží pravidlu, měřítku držení a denní řadě. Řádek má každý uzavřený
+    den; den bez baru (mezera dat) ho má s prázdnými cenami.
+  - obchody (`daily_setup_trades`): varianta, verze definice, symbol, den signálu a čas jeho
+    uzavření, stav (čeká, otevřený, skončený, neprovedený), stop, čas a cena vstupu, čas a cena
+    výstupu, důvod (u neprovedeného signálu důvod, proč nevstoupil), mezery rollů uvnitř obchodu,
+    náklad, kontext (IBS, ATR, stav positioningu u signálu pro v2) a čas výpočtu. USD a R řádek
+    nenese: počítají je při čtení tytéž čisté funkce z uložených polí (bod 1).
+  - přepnutí kontraktu (`daily_setup_rolls`): symbol, starý a nový kontrakt, čas zjištění
+    a výsledek ověření: hranice (první minuta nového kontraktu), mezera, vyřazené minuty, poslední
+    ověřený den a čas konce ověření, nebo důvod, proč záznam stojí (bod 5). Fáze 2b tabulku jen
+    čte, zapisuje ji fáze 2c (#2056). Hranice a mezera se zapisují spolu; dokud ověřování neskončilo,
+    smí úloha uzavřít jen dny do posledního ověřeného.
+  - stav řady (`daily_setup_state`, jeden řádek na symbol) není záznam, přepisuje se: stav po
+    posledním uzavřeném dni, ze kterého úloha po restartu pokračuje, čas prvního běhu úlohy,
+    stav symbolu pro blok (běží, čeká, stojí s důvodem), čas poslední vyhodnocené minuty a náhled
+    neuzavřeného dne.
 - **Klíče:** bar = symbol × obchodní den; obchod = varianta × verze definice × symbol × den signálu;
   přepnutí = symbol × nový kontrakt. Zápis jen když řádek chybí. Co uzavření dne zapsalo, se
-  nemění: uzavřený obchod vůbec, otevřený jen dopředu (výstup). Řádek přepnutí nese do konce
+  nemění: uzavřený obchod vůbec, otevřený jen dopředu (výstup). Den se zapisuje jednou transakcí
+  (bar, řádky signálů a stav řady) a jen když navazuje na poslední uzavřený den záznamu; jinak se
+  nezapíše nic. Řádek přepnutí nese do konce
   ověřování stav (čeká, nebo stojí s důvodem) a prozatímní hranici; po jeho konci se hranice
   a mezera nemění.
 - **Čas uzavření dne rozhoduje o vstupu** (bod 6). Ukládá se u signálu, tedy u obchodu
   i u neprovedeného signálu; u dnů ze zpětného dopočtu před prvním během úlohy chybí. Výsledek
-  proto nejde znovu odvodit jen z minut.
+  proto nejde znovu odvodit jen z minut. První běh úlohy se ukládá s prvním řádkem stavu řady,
+  takže ho pozná i běh po restartu uprostřed zpětného dopočtu.
 - **Neuzavřený den:** řádky dne, který ještě není uzavřený, se počítají z minut uložených v tu
   chvíli, pokaždé znovu od stavu po uzavření předchozího dne (bod 9). Vstup, stop i výstup se
   tak může objevit až po doplnění barů a do uzavření dne se řádky mohou změnit. Uzavřením dne
   (nejdřív 15 minut po konci obchodování) vzniká záznam z minut uložených v tu chvíli a potom se
-  nemění.
+  nemění. Náhled žije ve stavu řady jako prozatímní řádek signálu; do řádků obchodů nesahá.
 - **Zpětný dopočet:** úloha zpracuje po řadě všechny skončené obchodní dny, které bar ještě nemají.
   První den s rozhodnutím je 27. 11. 2026, bez pozice. Dvacet dnů před ním (29. 10. až
   25. 11. 2026) slouží jen jako historie ATR.
@@ -590,11 +605,47 @@ celého úseku dne (níže).
   30 sekund (`tasty_spot_max_age_s`); při zavřeném trhu, tedy v celém okně mezi časem rozhodnutí
   a vstupní minutou, to zaručené není. **Nasazení enginu v pauze Globexu** padá právě do tohoto
   okna. Vznikne-li pipeline až ve vstupní minutě nebo po ní, je signál toho dne neprovedený pro
-  pozdní rozhodnutí (bod 6). Jestli uzavření skončeného dne běžící pipeline potřebuje, posoudí
-  fáze 2b a 2c (#2055, #2056).
+  pozdní rozhodnutí (bod 6).
+- **Proč uzavření dne běžící pipeline potřebuje** (rozbor fáze 2b, #2055). Minuty podkladu
+  zapisuje bez pipeline jediná cesta v enginu: rekonstrukce ze svíček tasty jednou po startu
+  (`_candle_gap_backfill`), nejvýš 24 hodin zpět od začátku seance. Tasty bez pipeline vyhodnocuje
+  front kontrakt při změně dne UTC (`tasty/symbols.front_epoch`), v den rollu tedy asi 21 hodin
+  před IBKR, a stráž #1232 porovnává jen s měřenými minutami téže partice. Rekonstrukce tak může
+  do díry zapsat svíčky nového kontraktu dřív, než přepnutí kdokoli zjistí. Uzavření dne bez
+  pipeline by proto potřebovalo druhou cestu, jak poznat měřený kontrakt. Fáze 2b ji nestaví
+  a pravidlo z bodu 5 platí; jestli ji postavit, je otázka pro vlastníka u fáze 2c (#2056).
+  V uložených logách enginu (50 startů procesu 9. 11. až 25. 12. 2026,
+  `scripts/measure_startup_backfill_2055.py`) start bez IBKR není.
 - **Po startu enginu** zapisuje minuty z doby výpadku startovní doplnění barů (`initial_backfill`)
   až po stažení všech dnů. Den uzavřený dřív vznikne z minut uložených v tu chvíli a doplnění
-  ho už nezmění (bod 7). Jestli uzavření po startu na doplnění počká, rozhodne fáze 2b (#2055).
+  ho už nezmění (bod 7). Vlastník 26. 12. 2026 rozhodl, že úloha na doplnění počká:
+
+  | Varianta | + | − |
+  |---|---|---|
+  | A uzavřít hned v prvním průchodu smyčky | nejjednodušší | po restartu přes obchodní hodiny záznam z neúplných minut, i když doplnění dorazí do dvou minut |
+  | **B počkat, až startovní doplnění symbolu skončí nebo selže, nejdéle do posledního průchodu smyčky před vstupní minutou (zvoleno 26. 12.)** | záznam vznikne i z doplněných minut; včasnost vstupu hlídá strop | úloha potřebuje od pipeline stav startovního doplnění |
+  | C počkat pevnou dobu po startu | bez vazby na pipeline | odhad místo signálu |
+
+  Zvoleno B, přesně:
+
+  - **Stav doplnění** nese pipeline (`InstrumentPipeline.startup_backfill_done`): úloha
+    `initial_backfill` skončila, selhala, nebo ji zastavení pipeline zrušilo. Hlavní smyčka
+    z něj při každém průchodu udělá snímek (`startup_backfills`) a předá ho běhu úlohy. Platí
+    pro každou nově založenou pipeline, tedy i po rollu expirace opcí v settle.
+  - **Strop** je vstupní minuta signálu posledního skončeného dne. Průchod smyčky je poslední
+    před ní, když další celá minuta je vstupní minuta nebo pozdější (`last_pass_before`). V něm
+    úloha uzavře po řadě všechny skončené dny, i když doplnění ještě běží.
+  - **Po vstupní minutě** (engine naběhl až po ní) už není co stihnout: signál toho dne je pozdní
+    tak jako tak. Úloha proto na konec doplnění čeká dál, aby záznam vznikl z doplněných minut.
+    Nejdéle to trvá do stropu dalšího skončeného dne. Je to čtení session, které rozhodnutí B
+    výslovně neříká.
+  - **Náhled** neuzavřeného dne na doplnění nečeká, je prozatímní a počítá se pokaždé znovu.
+  - Měření (`scripts/measure_startup_backfill_2055.py`, 50 startů procesu enginu 9. 11. až
+    25. 12. 2026): doplnění skončilo ve všech, ES za 31 až 96 sekund a NQ za 33 až 145 sekund;
+    žádné neselhalo. Ve 14 startech v denní pauze Globexu to bylo 31 až 88 sekund (ES) a 33 až
+    93 sekund (NQ). Strop by v těchto datech nezabral ani jednou. Otázka z 26. 12. uváděla
+    21 startů a tři nedokončená doplnění; to byla chyba měření (dva uložené logy začínají
+    uprostřed běhu a jeden řádek minul grep kvůli kódování), na pořadí variant nic nemění.
 - **Neuzavřený den** počítá úloha při každém běhu znovu od stavu po uzavření předchozího dne,
   ne od poslední vyhodnocené minuty: minuta doplněná po výpadku by jinak v řádcích dne chyběla
   (bod 7). Čte přitom partice barů úseku dne, tedy od konce předchozího obchodního dne (na jeho
@@ -607,6 +658,10 @@ celého úseku dne (níže).
   neplatí.
 - Blok vždy ukazuje čas poslední vyhodnocené minuty.
 - Úloha není hlídač dat: při zavřeném trhu ani při chybějících barech nic neposílá.
+- **Zapnutí:** úlohu i schéma tabulek zapíná `GEXLENS_DAILY_SETUPS_ENABLED` (výchozí vypnuto).
+  Do prvního výpočtu ve fázi 5 (#2060) je vypnutá, takže nasazení enginu z `main` nic nezaloží
+  ani nespočítá. Chyba vyhodnocení symbolu se zaloguje jednou, symbol stojí s důvodem ve stavu
+  řady a další běh to zkusí znovu; druhý symbol běží dál.
 
 ## Důsledky
 
@@ -631,8 +686,8 @@ celého úseku dne (níže).
   minuta starého kontraktu za hranicí se vyřadí, velký blok minut jiného kontraktu (známé omezení
   z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
-- SPEC kap. 11 má řádek modulu už teď (zatím jen rozhodnutí a definice v1). Manuál (#628) přijde
-  s fází 3, kdy vznikne záložka.
+- SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055);
+  uživatelský manuál (#628) přijde s fází 3, kdy vznikne záložka.
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 

@@ -1003,3 +1003,27 @@ def test_tabulky_nemaji_delete_api_a_zaznam_je_v_ctyrech_tabulkach(tmp_path: Pat
     }
     assert DailySetupRepository(db).first_run_at() == after_decision(LAST)
     assert next_trading_session(LAST) == dt.date(2026, 12, 17)
+
+
+async def test_startovni_doplneni_je_skoncene_i_po_chybe_a_po_zruseni() -> None:
+    """Pipeline hlásí stav úlohy `initial_backfill`: `done()` platí po konci, chybě i zrušení."""
+    release = asyncio.Event()
+
+    async def backfill(fail: bool) -> None:
+        await release.wait()
+        if fail:
+            raise RuntimeError("IBKR historii nevydal")
+
+    class Pipeline:
+        def __init__(self, task: asyncio.Task[None]) -> None:
+            self.startup_backfill_done = task.done
+
+    tasks = {name: asyncio.create_task(backfill(name == "NQ")) for name in ("ES", "NQ", "YM")}
+    pipelines = {name: Pipeline(task) for name, task in tasks.items()}
+    await asyncio.sleep(0)
+    assert startup_backfills(pipelines) == {"ES": False, "NQ": False, "YM": False}
+
+    tasks["YM"].cancel()  # zastavení pipeline doplnění ruší
+    release.set()
+    await asyncio.gather(*tasks.values(), return_exceptions=True)
+    assert startup_backfills(pipelines) == {"ES": True, "NQ": True, "YM": True}

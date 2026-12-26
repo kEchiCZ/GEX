@@ -548,6 +548,9 @@ class InstrumentPipeline:
     read_news_ticks: Callable[[], Sequence[NewsTickLike]] | None = None
     # Re-backfill dnešních barů po návratu streamu (#221); None = backfill nezapojen
     backfill_today: Callable[[], Awaitable[None]] | None = None
+    # Skončilo startovní doplnění barů této pipeline (i chybou nebo zrušením)? Úloha denního
+    # setupu na ně čeká s uzavřením dne (ADR-0064 bod 9, #2055); bez doplnění není na co čekat
+    startup_backfill_done: Callable[[], bool] = lambda: True
     # Obnova mrtvého reqRealTimeBars streamu po stall (#1082); None = jen alert
     restart_bars: Callable[[], Awaitable[None]] | None = None
     # Živý fallback barů z dxFeed Candle během stall (#614 doplněk): doplní
