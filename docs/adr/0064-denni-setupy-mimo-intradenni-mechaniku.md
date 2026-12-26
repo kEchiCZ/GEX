@@ -632,13 +632,15 @@ celého úseku dne (níže).
     `initial_backfill` skončila, selhala, nebo ji zastavení pipeline zrušilo. Hlavní smyčka
     z něj při každém průchodu udělá snímek (`startup_backfills`) a předá ho běhu úlohy. Platí
     pro každou nově založenou pipeline, tedy i po rollu expirace opcí v settle.
-  - **Strop** je vstupní minuta signálu posledního skončeného dne. Průchod smyčky je poslední
-    před ní, když další celá minuta je vstupní minuta nebo pozdější (`last_pass_before`). V něm
-    úloha uzavře po řadě všechny skončené dny, i když doplnění ještě běží.
-  - **Po vstupní minutě** (engine naběhl až po ní) už není co stihnout: signál toho dne je pozdní
-    tak jako tak. Úloha proto na konec doplnění čeká dál, aby záznam vznikl z doplněných minut.
-    Nejdéle to trvá do stropu dalšího skončeného dne. Je to čtení session, které rozhodnutí B
-    výslovně neříká.
+  - **Strop** je vstupní minuta signálu posledního skončeného dne. Úloha čeká, jen dokud před ní
+    přijde ještě další průchod smyčky, tedy dokud další celá minuta leží před vstupní minutou
+    (`another_pass_before`). V posledním průchodu před ní uzavře po řadě všechny skončené dny,
+    i když doplnění ještě běží. Známé omezení: zpozdí-li se průchod smyčky přes celou minutu,
+    poslední průchod před vstupní minutou nenastane a signál toho dne je pozdní.
+  - **Po vstupní minutě** (engine naběhl až po ní) strop už uplynul: úloha nečeká a den uzavře
+    hned z minut uložených v tu chvíli. Signál toho dne je pozdní tak jako tak. Jestli má úloha
+    v tom případě na konec doplnění počkat (v měření níže trvalo nejdéle 145 sekund), rozhodnutí
+    B neříká; je to otázka pro vlastníka v #2039.
   - **Náhled** neuzavřeného dne na doplnění nečeká, je prozatímní a počítá se pokaždé znovu.
   - Měření (`scripts/measure_startup_backfill_2055.py`, 50 startů procesu enginu 9. 11. až
     25. 12. 2026): doplnění skončilo ve všech, ES za 31 až 96 sekund a NQ za 33 až 145 sekund;
@@ -662,6 +664,10 @@ celého úseku dne (níže).
   Do prvního výpočtu ve fázi 5 (#2060) je vypnutá, takže nasazení enginu z `main` nic nezaloží
   ani nespočítá. Chyba vyhodnocení symbolu se zaloguje jednou, symbol stojí s důvodem ve stavu
   řady a další běh to zkusí znovu; druhý symbol běží dál.
+- **Stav symbolu:** tabulku přepnutí čte úloha při každém běhu, takže stojící záznam je vidět
+  hned, i když není co počítat. Že pipeline neběží, zapíše až při druhém běhu po sobě: roll
+  expirace opcí v settle ji na minutu zastavuje každý den. Po restartu enginu čas poslední
+  vyhodnocené minuty ani náhled z bloku nezmizí.
 
 ## Důsledky
 

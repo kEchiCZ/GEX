@@ -142,14 +142,14 @@ daily_setup_state = Table(
     Column("started_at", DateTime(timezone=True), nullable=False),
     # Poslední uzavřený obchodní den a stav řady po něm (`State` jako JSON)
     Column("closed_day", Date, nullable=True),
-    Column("checkpoint", JSON, nullable=True),
+    Column("checkpoint", JSON(none_as_null=True), nullable=True),
     Column("status", String(16), nullable=False),
     Column("reason", String(32), nullable=True),
     Column("detail", Text, nullable=True),
     # Poslední vyhodnocená minuta (uzavřením dne nebo náhledem)
     Column("evaluated_to", DateTime(timezone=True), nullable=True),
     # Náhled neuzavřeného dne: prozatímní řádek čekajícího signálu nebo běžícího obchodu
-    Column("preview", JSON, nullable=True),
+    Column("preview", JSON(none_as_null=True), nullable=True),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -711,23 +711,25 @@ class DailySetupRepository:
         status: SeriesStatus,
         reason: str | None,
         detail: str | None,
-        evaluated_to: dt.datetime | None,
-        preview: TradeRow | None,
+        shown: tuple[dt.datetime | None, TradeRow | None] | None,
         updated_at: dt.datetime,
         started_at: dt.datetime,
     ) -> None:
         """Přepíše stav symbolu pro blok; na uzavřené dny ani na stav řady po nich nesahá.
 
-        `started_at` (první běh úlohy) se zapíše jen s novým řádkem.
+        `shown` je čas poslední vyhodnocené minuty a náhled neuzavřeného dne; None = oba
+        sloupce zůstávají, jak jsou. `started_at` (první běh úlohy) se zapíše jen s novým řádkem.
         """
         values: dict[str, object] = {
             "status": status,
             "reason": reason,
             "detail": detail,
-            "evaluated_to": evaluated_to,
-            "preview": None if preview is None else trade_row_to_json(preview),
             "updated_at": updated_at,
         }
+        if shown is not None:
+            evaluated_to, preview = shown
+            values["evaluated_to"] = evaluated_to
+            values["preview"] = None if preview is None else trade_row_to_json(preview)
         with self._engine.begin() as conn:
             changed = conn.execute(
                 update(daily_setup_state)

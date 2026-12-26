@@ -13,7 +13,8 @@ ve vlákně, minutový cyklus na ni nečeká a IBKR nevolá. Čte partice barů 
   jen ve stavu symbolu, do řádků obchodů nesahá.
 - **Kdy symbol nevyhodnocuje:** pipeline symbolu neběží; tabulka přepnutí kontraktu nemá řádek,
   čeká na ověření nebo stojí (plní ji #2056); po startu enginu běží startovní doplnění barů.
-  Na doplnění čeká s uzavřením dne nejdéle do posledního průchodu smyčky před vstupní minutou.
+  Na doplnění čeká s uzavřením dne nejdéle do posledního průchodu smyčky před vstupní minutou;
+  po ní už nečeká.
 - Úloha není hlídač dat: nic neposílá, jen loguje a píše stav symbolu pro blok.
 """
 
@@ -160,12 +161,14 @@ def roll_inputs(rows: Sequence[RollRow]) -> RollInputs:
     )
 
 
-def last_pass_before(entry: dt.datetime, now: dt.datetime) -> bool:
-    """Je průchod hlavní smyčky v čase `now` poslední před vstupní minutou `entry`?
+def another_pass_before(entry: dt.datetime, now: dt.datetime) -> bool:
+    """Přijde po průchodu hlavní smyčky v čase `now` ještě další před vstupní minutou `entry`?
 
     Smyčka běží jednou za minutu, takže další průchod přijde nejdřív s další celou minutou.
+    Známé omezení: zpozdí-li se průchod přes celou minutu, poslední průchod před vstupní
+    minutou nenastane a den se uzavře až po ní.
     """
-    return now < entry <= now.replace(second=0, microsecond=0) + _MINUTE
+    return now.replace(second=0, microsecond=0) + _MINUTE < entry
 
 
 @dataclass(frozen=True)
@@ -212,6 +215,8 @@ class DailySetupJob:
         self._series: dict[str, _Series] = {}
         self._first_run: dt.datetime | None = None
         self._errors: dict[str, str] = {}
+        #: Symboly, které v minulém běhu neměly pipeline
+        self._absent: set[str] = set()
 
     def run(self, backfills: Mapping[str, bool]) -> None:
         """Jeden běh: uzavře skončené dny a spočítá náhled neuzavřeného dne každého symbolu.
@@ -233,15 +238,13 @@ class DailySetupJob:
         if series is None:
             series = self._series[symbol] = self._load(symbol)
         if backfill_done is None:
-            # Bez pipeline se neví, který kontrakt se měří (ADR-0064 bod 5)
-            self._save_status(symbol, series, "waiting", WAIT_NO_PIPELINE)
+            # Bez pipeline se neví, který kontrakt se měří (ADR-0064 bod 5). Stav se zapíše až
+            # při druhém běhu po sobě: roll expirace opcí v settle pipeline na minutu zastaví
+            if symbol in self._absent:
+                self._save_status(symbol, series, "waiting", WAIT_NO_PIPELINE)
+            self._absent.add(symbol)
             return
-        now = self._clock()
-        closed = series.state.closed
-        closing_due = closed is None or now >= ds.decision_time(next_trading_session(closed))
-        if not (closing_due or self._preview_due(series, now)):
-            self._save_status(symbol, series, "running")
-            return
+        self._absent.discard(symbol)
         rolls = roll_inputs(self._repository.rolls(symbol))
         if rolls.start is None:
             self._save_status(symbol, series, "waiting", WAIT_NO_CONTRACT)
@@ -249,28 +252,22 @@ class DailySetupJob:
         if rolls.halt is not None:
             self._save_status(symbol, series, "halted", HALT_ROLL, rolls.halt)
             return
-        waiting = None
-        if closing_due:
-            waiting = self._close_days(symbol, series, rolls, rolls.start, backfill_done, first_run)
-        # Stav po uzavřených dnech: `close_day` zapsal čas poslední minuty a náhled smazal
-        last = series.status
-        evaluated_to = last.evaluated_to if last is not None else None
-        preview = last.preview if last is not None else None
+        waiting = self._close_days(symbol, series, rolls, rolls.start, backfill_done, first_run)
+        shown: tuple[dt.datetime | None, TradeRow | None] | None = None
         now = self._clock()
         if self._preview_due(series, now):
             if rolls.verifying:
-                # Od zjištění přepnutí do konce ověřování se den vyhodnotí až po svém skončení
-                preview = None
+                # Od zjištění přepnutí do konce ověřování se den vyhodnotí až po svém skončení:
+                # náhled se nepočítá a starý se nedrží
+                last = series.status
+                shown = (last.evaluated_to if last is not None else None, None)
+                waiting = waiting or WAIT_ROLL
             else:
                 preview, evaluated_to = self._preview(symbol, series, rolls)
+                shown = (evaluated_to, preview)
                 series.previewed_at = now
         self._save_status(
-            symbol,
-            series,
-            "running" if waiting is None else "waiting",
-            waiting,
-            evaluated_to=evaluated_to,
-            preview=preview,
+            symbol, series, "running" if waiting is None else "waiting", waiting, shown=shown
         )
 
     def _close_days(
@@ -291,10 +288,9 @@ class DailySetupJob:
         current = ds.trading_day_of(now)
         if day >= current or now < ds.decision_time(day):
             return None
-        if not backfill_done and not last_pass_before(ds.first_scheduled_minute(current), now):
+        if not backfill_done and another_pass_before(ds.first_scheduled_minute(current), now):
             # Rozhodnutí vlastníka z 26. 12. 2026 (B): po startu počkat na doplněné minuty,
-            # nejdéle do posledního průchodu smyčky před vstupní minutou. Po vstupní minutě
-            # už není co stihnout a čeká se na konec doplnění
+            # nejdéle do posledního průchodu smyčky před vstupní minutou
             return WAIT_BACKFILL
         cost_at = self._cost_at(symbol)
         while day < current:
@@ -309,7 +305,12 @@ class DailySetupJob:
             if day < ds.MEASUREMENT_START:
                 # Jen historie ATR: bar bez rozhodnutí, řada začíná bez pozice
                 bar = ds.build_daily_bar(day, minutes, rolls.boundaries, rolls.excluded)
-                result = ds.DayResult(replace(before, closed=day), bar, [])
+                start, end = ds.day_segment(day)
+                read_to = max(
+                    (m.ts for m in minutes if start <= m.ts < end and m.ts not in rolls.excluded),
+                    default=before.evaluated_to,
+                )
+                result = ds.DayResult(replace(before, closed=day, evaluated_to=read_to), bar, [])
             else:
                 result = ds.evaluate_day(
                     before,
@@ -364,7 +365,14 @@ class DailySetupJob:
         state = self._repository.checkpoint(symbol) or ds.State()
         since = state.trade.entry_day if state.trade is not None else None
         bars = self._repository.recent_bars(symbol, count=ds.ATR_BARS, since=since)
-        return _Series(state=state, bars=bars)
+        # Poslední zapsaný stav symbolu: po restartu se čas poslední minuty ani náhled neztratí
+        stored = self._repository.status(symbol)
+        status = None
+        if stored is not None:
+            status = _Status(
+                stored.status, stored.reason, stored.detail, stored.evaluated_to, stored.preview
+            )
+        return _Series(state=state, bars=bars, status=status)
 
     def _remember(self, series: _Series, result: ds.DayResult) -> None:
         series.state = result.state
@@ -399,13 +407,19 @@ class DailySetupJob:
         reason: str | None = None,
         detail: str | None = None,
         *,
-        evaluated_to: dt.datetime | None = None,
-        preview: TradeRow | None = None,
+        shown: tuple[dt.datetime | None, TradeRow | None] | None = None,
     ) -> None:
-        """Zapíše stav symbolu, když se změnil. Bez `evaluated_to` a `preview` drží poslední."""
+        """Zapíše stav symbolu, když se změnil.
+
+        `shown` je čas poslední vyhodnocené minuty a náhled; None = obojí zůstává, jak je.
+        """
         previous = series.status
-        if previous is not None and evaluated_to is None and preview is None:
+        if shown is not None:
+            evaluated_to, preview = shown
+        elif previous is not None:
             evaluated_to, preview = previous.evaluated_to, previous.preview
+        else:
+            evaluated_to, preview = None, None
         new = _Status(status, reason, detail, evaluated_to, preview)
         if new == previous:
             return
@@ -414,8 +428,7 @@ class DailySetupJob:
             status=status,
             reason=reason,
             detail=detail,
-            evaluated_to=evaluated_to,
-            preview=preview,
+            shown=shown,
             updated_at=self._clock(),
             started_at=self._first_run_at(),
         )
@@ -425,8 +438,7 @@ class DailySetupJob:
 
     def _on_error(self, symbol: str, exc: Exception) -> None:
         """Chyba symbolu: příští běh čte záznam znovu; loguje se jen nová chyba, symbol stojí."""
-        series = self._series.pop(symbol, None)
-        last = series.status if series is not None else None
+        self._series.pop(symbol, None)
         message = f"{type(exc).__name__}: {exc}"
         if self._errors.get(symbol) == message:
             return
@@ -438,8 +450,7 @@ class DailySetupJob:
                 status="halted",
                 reason=HALT_ERROR,
                 detail=message[:500],
-                evaluated_to=last.evaluated_to if last is not None else None,
-                preview=last.preview if last is not None else None,
+                shown=None,
                 updated_at=self._clock(),
                 started_at=self._first_run_at(),
             )

@@ -1536,18 +1536,18 @@ a píše záznam.
   úloha s uzavřením dne počká, až její startovní doplnění barů skončí nebo selže
   (`InstrumentPipeline.startup_backfill_done`). Nejdéle čeká do posledního průchodu smyčky před
   vstupní minutou, pak den uzavře z minut uložených v tu chvíli. Naběhne-li engine až po vstupní
-  minutě, čeká na konec doplnění dál. V 50 startech enginu 9. 11. až 25. 12. 2026 skončilo
+  minutě, nečeká a den uzavře hned. V 50 startech enginu 9. 11. až 25. 12. 2026 skončilo
   doplnění vždy, ES do 96 a NQ do 145 sekund (`scripts/measure_startup_backfill_2055.py`).
 - **Stav symbolu** (`daily_setup_state.status`, `reason`, `detail`):
 
   | `status` | `reason` | Kdy |
   |---|---|---|
   | `running` | — | symbol se vyhodnocuje |
-  | `waiting` | `no_pipeline` | pipeline symbolu neběží; neví se, který kontrakt se měří (ADR-0064 bod 5) |
+  | `waiting` | `no_pipeline` | pipeline symbolu neběží druhý běh po sobě; neví se, který kontrakt se měří (ADR-0064 bod 5). Minutu bez pipeline při rollu expirace opcí v settle úloha nezapisuje |
   | `waiting` | `no_contract` | tabulka `daily_setup_rolls` nemá řádek symbolu (plní ji #2056) |
-  | `waiting` | `roll_verification` | ověřování přepnutí kontraktu den ještě neprošlo |
+  | `waiting` | `roll_verification` | ověřování přepnutí kontraktu den ještě neprošlo, nebo kvůli němu stojí náhled neuzavřeného dne |
   | `waiting` | `startup_backfill` | běží startovní doplnění barů pipeline |
-  | `halted` | `roll` | záznam stojí, důvod z `daily_setup_rolls.halt_reason` je v `detail` |
+  | `halted` | `roll` | záznam stojí, důvod z `daily_setup_rolls.halt_reason` je v `detail`; tabulku čte úloha při každém běhu |
   | `halted` | `error` | vyhodnocení symbolu spadlo; text chyby je v `detail` a jednou v logu, další běh to zkusí znovu a druhý symbol běží dál |
 
 - **Log:** `Denní setup ES 2026-11-27 uzavřen: bar z N minut, …`, změna stavu

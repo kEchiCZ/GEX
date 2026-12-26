@@ -32,6 +32,7 @@ from gexlens_engine.compute.settle import (
     settle_ts,
 )
 from gexlens_engine.compute.setups import SetupParams
+from gexlens_engine.config import Settings
 from gexlens_engine.daily_setups import (
     HALT_ERROR,
     HALT_ROLL,
@@ -42,7 +43,7 @@ from gexlens_engine.daily_setups import (
     WAIT_ROLL,
     DailySetupJob,
     MinuteReader,
-    last_pass_before,
+    another_pass_before,
     micro_fee_at,
     partition_reader,
     roll_inputs,
@@ -591,11 +592,118 @@ def test_bez_bezici_pipeline_se_symbol_nevyhodnocuje(tmp_path: Path) -> None:
     write_history(tmp_path, "NQ")
     add_roll(db, "NQ")
     job.run({"NQ": True})
-    assert bars_of(db, "ES") == [] and status_of(db, "ES") == ("waiting", WAIT_NO_PIPELINE)
+    # Jeden průchod bez pipeline (roll expirace opcí v settle) stav nemění, jen se nepočítá
+    assert bars_of(db, "ES") == [] and DailySetupRepository(db).status("ES") is None
     assert [row["day"] for row in bars_of(db, "NQ")] == HISTORY
+    job.run({"NQ": True})
+    assert bars_of(db, "ES") == [] and status_of(db, "ES") == ("waiting", WAIT_NO_PIPELINE)
     job.run({"ES": True, "NQ": True})
     assert [row["day"] for row in bars_of(db, "ES")] == HISTORY
     assert status_of(db, "ES") == ("running", None)
+
+    # Minutu bez pipeline po běžícím stavu úloha nezapíše
+    job.run({"NQ": True})
+    assert status_of(db, "ES") == ("running", None)
+
+
+def test_stojici_zaznam_je_videt_hned_i_kdyz_neni_co_pocitat(tmp_path: Path) -> None:
+    clock = Clock(after_decision(HISTORY[-1]))
+    db, job = prepared(tmp_path, clock)
+    clock.now += 60 * MINUTE  # žádný den k uzavření, žádná pozice
+    job.run({"ES": True})
+    assert status_of(db) == ("running", None)
+    with db.begin() as conn:
+        conn.execute(
+            update(daily_setup_rolls).values(halt_reason="pipeline sleduje starší kontrakt")
+        )
+    clock.now += MINUTE
+    job.run({"ES": True})
+    row = DailySetupRepository(db).status("ES")
+    assert row is not None
+    assert (row.status, row.reason, row.detail) == (
+        "halted",
+        HALT_ROLL,
+        "pipeline sleduje starší kontrakt",
+    )
+
+
+def test_po_restartu_zustava_cas_posledni_minuty_i_nahled(tmp_path: Path) -> None:
+    clock = Clock(after_decision(HISTORY[-1]))
+    db, job = prepared(tmp_path, clock)
+    write_minutes(tmp_path, "ES", day_minutes(FRI_27, *BASE))
+    clock.now = after_decision(FRI_27)
+    job.run({"ES": True})
+    last_minute = settle_ts(FRI_27) + 10 * MINUTE
+    closed = DailySetupRepository(db).status("ES")
+    assert closed is not None and closed.evaluated_to == last_minute and closed.preview is None
+
+    # Restart bez pozice, nic není na řadě: čas poslední vyhodnocené minuty zůstává
+    clock.now += 30 * MINUTE
+    make_job(tmp_path, clock, db).run({"ES": True})
+    after = DailySetupRepository(db).status("ES")
+    assert after is not None and after.evaluated_to == last_minute
+    assert (after.status, after.updated_at) == ("running", closed.updated_at)  # nic se nepřepsalo
+
+    # Otevřený obchod v náhledu, restart bez pipeline: náhled i čas zůstávají
+    write_minutes(tmp_path, "ES", day_minutes(MON_30, *WEAK))
+    clock.now = after_decision(MON_30)
+    job = make_job(tmp_path, clock, db)
+    job.run({"ES": True})
+    entry = ds.first_scheduled_minute(TUE_1)
+    write_minutes(tmp_path, "ES", [flat(entry, 4960.0)])
+    clock.now = entry + PREVIEW_INTERVAL
+    job.run({"ES": True})
+    shown = DailySetupRepository(db).status("ES")
+    assert shown is not None and shown.preview is not None
+    assert (shown.preview.status, shown.evaluated_to) == ("open", entry)
+
+    restarted = make_job(tmp_path, clock, db)
+    for _ in range(2):
+        clock.now += MINUTE
+        restarted.run({})
+    kept = DailySetupRepository(db).status("ES")
+    assert kept is not None and (kept.status, kept.reason) == ("waiting", WAIT_NO_PIPELINE)
+    assert kept.preview == shown.preview and kept.evaluated_to == entry
+
+
+def test_chyba_po_restartu_cas_posledni_minuty_nesmaze(tmp_path: Path) -> None:
+    clock = Clock(after_decision(HISTORY[-1]))
+    db, _ = prepared(tmp_path, clock)
+    before = DailySetupRepository(db).status("ES")
+    assert before is not None and before.evaluated_to is not None
+    write_minutes(tmp_path, "ES", [flat(settle_ts(FRI_27) - MINUTE, float("nan"))])
+    clock.now = after_decision(FRI_27)
+    make_job(tmp_path, clock, db).run({"ES": True})
+    failed = DailySetupRepository(db).status("ES")
+    assert failed is not None and (failed.status, failed.reason) == ("halted", HALT_ERROR)
+    assert failed.evaluated_to == before.evaluated_to
+
+
+def test_overovani_prepnuti_zastavi_nahled_a_stav_to_rekne(tmp_path: Path) -> None:
+    clock = Clock(after_decision(HISTORY[-1]))
+    db, job = prepared(tmp_path, clock)
+    write_minutes(tmp_path, "ES", day_minutes(FRI_27, *WEAK))
+    clock.now = after_decision(FRI_27)
+    job.run({"ES": True})
+    entry = ds.first_scheduled_minute(MON_30)
+    write_minutes(tmp_path, "ES", [flat(entry, 4960.0)])
+    clock.now = entry + PREVIEW_INTERVAL
+    job.run({"ES": True})
+    shown = DailySetupRepository(db).status("ES")
+    assert shown is not None and shown.preview is not None
+
+    # Zjištěné přepnutí, ověřování prošlo jen do pátku: náhled se nepočítá a starý se nedrží
+    with db.begin() as conn:
+        conn.execute(update(daily_setup_rolls).values(verified_at=None, verified_through=FRI_27))
+    clock.now += PREVIEW_INTERVAL
+    job.run({"ES": True})
+    held = DailySetupRepository(db).status("ES")
+    assert held is not None and (held.status, held.reason) == ("waiting", WAIT_ROLL)
+    assert held.preview is None and held.evaluated_to == entry
+
+
+def test_uloha_je_do_prvniho_vypoctu_vypnuta() -> None:
+    assert Settings.model_fields["daily_setups_enabled"].default is False
 
 
 def test_snimek_startovniho_doplneni_z_pipeline() -> None:
@@ -723,13 +831,14 @@ def test_uzavre_den_o_vikendu_v_pauze_i_po_nedelnim_otevreni_bez_upozorneni(
 
 
 # ── startovní doplnění barů (rozhodnutí B z 26. 12. 2026) ────────────────────
-def test_posledni_pruchod_pred_vstupni_minutou() -> None:
+def test_dalsi_pruchod_pred_vstupni_minutou() -> None:
     entry = utc(2026, 11, 29, 23)
-    assert not last_pass_before(entry, utc(2026, 11, 29, 22, 58) + dt.timedelta(seconds=59))
-    assert last_pass_before(entry, utc(2026, 11, 29, 22, 59))
-    assert last_pass_before(entry, utc(2026, 11, 29, 22, 59) + dt.timedelta(seconds=59))
-    assert not last_pass_before(entry, entry)
-    assert not last_pass_before(entry, entry + MINUTE)
+    assert another_pass_before(entry, utc(2026, 11, 29, 22, 58) + dt.timedelta(seconds=59))
+    # Průchod ve 22:59 je poslední: další přijde nejdřív ve vstupní minutě
+    assert not another_pass_before(entry, utc(2026, 11, 29, 22, 59))
+    assert not another_pass_before(entry, utc(2026, 11, 29, 22, 59) + dt.timedelta(seconds=59))
+    assert not another_pass_before(entry, entry)
+    assert not another_pass_before(entry, entry + MINUTE)
 
 
 def test_po_startu_ceka_na_startovni_doplneni_a_uzavre_i_z_doplnenych_minut(
@@ -790,24 +899,27 @@ def test_kdyz_startovni_doplneni_neskonci_uzavre_pred_vstupni_minutou(tmp_path: 
     assert (row.status, row.decided_at) == ("pending", clock.now)  # signál je včasný
 
 
-def test_po_vstupni_minute_ceka_na_konec_doplneni_bez_stropu(tmp_path: Path) -> None:
+def test_po_vstupni_minute_uz_na_doplneni_neceka(tmp_path: Path) -> None:
     clock = Clock(after_decision(HISTORY[-1]))
     db, _ = prepared(tmp_path, clock)
     write_minutes(tmp_path, "ES", day_minutes(FRI_27, *WEAK))
     write_minutes(tmp_path, "ES", day_minutes(MON_30, *BASE)[:2])
     job = make_job(tmp_path, clock, db)
 
-    # Engine naběhl v pondělí ráno; vstupní minuta je pryč, není co stihnout
+    # Engine naběhl v pondělí ráno, doplnění běží; strop (poslední průchod před vstupní
+    # minutou) už uplynul, den se uzavře hned z minut uložených v tu chvíli
     clock.now = utc(2026, 11, 30, 9)
     job.run({"ES": False})
-    assert bars_of(db)[-1]["day"] == HISTORY[-1] and status_of(db) == ("waiting", WAIT_BACKFILL)
-    clock.now += 3 * MINUTE
-    job.run({"ES": True})
+    assert bars_of(db)[-1]["day"] == FRI_27
     (row,) = trades_of(db)
-    assert (row.status, row.reason) == ("unfilled", "late")
+    assert (row.status, row.reason, row.decided_at) == ("unfilled", "late", clock.now)
+    assert status_of(db) == ("running", None)
 
-    # Další den má strop zase svůj: poslední průchod před jeho vstupní minutou
+    # Další den má strop zase svůj: do něj úloha na doplnění čeká
     write_minutes(tmp_path, "ES", day_minutes(MON_30, *WEAK))
+    clock.now = after_decision(MON_30)
+    job.run({"ES": False})
+    assert bars_of(db)[-1]["day"] == FRI_27 and status_of(db) == ("waiting", WAIT_BACKFILL)
     clock.now = ds.first_scheduled_minute(TUE_1) - dt.timedelta(seconds=30)
     job.run({"ES": False})
     assert bars_of(db)[-1]["day"] == MON_30
