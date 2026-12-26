@@ -29,6 +29,10 @@
   - 26. 12. 2026, uzavření dne po startu enginu (bod 9; zapsáno s fází 2b, #2055): „Jinak ano,
     udelej to podle B jak doporučuješ.“ na otázku „Mám úlohu ve fázi 2b postavit podle B?“
     (#2039 Rozhodnuto 26. 12., issuecomment-8079174550).
+  - 26. 12. 2026, dvě otázky po fázi 2b (bod 9; zapsáno s fází 2c, #2056): „1. A, 2. A“ na
+    otázku „Mám do #2039 zapsat u otázky 1 variantu A (bez pipeline se symbol dál nevyhodnocuje)
+    a u otázky 2 variantu A (po vstupní minutě čekat na konec doplnění barů)?“ (#2039 Rozhodnuto
+    26. 12., znění otázek issuecomment-8081742168, zápis odpovědi issuecomment-8082052741).
 - **Datum:** 2026-12-18, přijato 2026-12-19
 - **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
   (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
@@ -270,9 +274,12 @@ Varianta B, přesně:
   v settle. Úloha to zjistí v nejbližším průchodu smyčky.
 - **Engine vypnutý přes roll:** přepnutí se zjistí po startu. Kde nový kontrakt v uložených
   minutách opravdu začíná, určí ověření, ne čas zjištění.
-- Dokud pipeline symbolu neběží, úloha symbol nevyhodnocuje: neví, který kontrakt se měří.
+- Dokud pipeline symbolu neběží nebo expiraci svého kontraktu nezná, úloha symbol nevyhodnocuje:
+  neví, který kontrakt se měří.
 - Kontrakt se mění jen dopředu. Sleduje-li pipeline starší kontrakt než poslední zapsaný (změna
-  `front_roll_days`), záznam symbolu stojí s důvodem.
+  `front_roll_days`), záznam symbolu stojí s důvodem. Důvod se zapíše do řádku přepnutí a zůstává
+  tam, i když pipeline zase sleduje zapsaný kontrakt: minuty uložené mezitím jsou ze staršího
+  kontraktu a po konci ověřování je úloha nepozná. Sám se záznam nerozjede (níže „Záznam stojí“).
 - Proč ne jinde: `discovery_cache.json` se přepisuje jen po úspěšném IBKR discovery řetězu, takže
   po startu bez IBKR drží starý kontrakt. Jednorázový zápis uvnitř zakládání pipeline by se při
   výpadku PG ztratil a úloha by o přepnutí nevěděla. Porovnání před každým použitím minut se
@@ -353,7 +360,13 @@ Varianta B, přesně:
   do vstupní minuty, je signál toho dne neprovedený pro pozdní rozhodnutí (bod 6). Týká se to jen
   dnů, které se ověřují (naživo den přepnutí).
 - **Záznam stojí** jen ve dvou případech, pokaždé s důvodem v bloku: mezeru nejde změřit (méně než
-  5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný.
+  5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný. Důvod nese
+  řádek přepnutí (`halt_reason`) a úloha ho sama nemaže: ani jeden případ se sám nespraví
+  (historie IBKR se nezmění, minuty ze staršího kontraktu v particích zůstanou). Ven vede jen
+  zásah session na výslovnou výzvu vlastníka: dohledat příčinu, rozhodnout o dotčených dnech
+  a důvod z řádku odstranit. V běžném provozu se nečeká ani jeden: první by chtěl, aby se oba
+  kontrakty za 96 hodin před hranicí nepotkaly ani v pěti minutách, druhý změnu
+  `front_roll_days`.
 - Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Když za souvislým blokem minut
   jiného kontraktu přibylo do konce vyhodnocovaného dne méně minut starého kontraktu, než má blok
   (dva celé cizí dny před dny starého kontraktu, nebo cizí hodina ve dni s výpadkem, po které
@@ -363,6 +376,34 @@ Varianta B, přesně:
   test.
 - Vyřazení není oprava dat. Chybu, která minuty jiného kontraktu do partic zapisuje, a opravu
   partic řeší #1997 (issuecomment-7876015909). Denní setup na ní nestojí.
+
+**Jak to úloha dělá (fáze 2c, #2056)**
+
+- **Den po dni, bez opakovaného čtení.** Přiřazené minuty dnů, které ověřování už prošlo, nese
+  řádek přepnutí jako úseky (kontrakt, počet minut, první minuta úseku). Dělení s nejméně
+  minutami na špatné straně leží vždy na hraně úseku, takže úseky dávají stejnou hranici jako
+  minuty samotné a minuty ani historie dřívějších dnů se znovu nečtou. Výsledek dne (úseky,
+  vyřazené minuty dne, prozatímní hranice s mezerou, poslední ověřený den, případně konec
+  ověřování) se zapisuje jednou transakcí a den se uzavře až po ní.
+- **Co uzavřený den vyřadil, zůstává.** Posune-li se prozatímní hranice s dalším dnem, bary už
+  uzavřených dnů se nemění (bod 7); vyřazené minuty v řádku jen přibývají.
+- **Více přepnutí najednou** (záznam založený až po dalším rollu, nebo engine vypnutý přes dva):
+  ověřuje se po řadě, vždy první řádek bez konce ověřování. Dny do konce dřívějšího ověřování
+  patří dřívějšímu přepnutí a pod dalším se neověřují.
+- **Historie se čte jen pro dny UTC s uloženými minutami** ověřovaného dne a pro oba kontrakty.
+  Den bez uložených minut dotaz nestojí a ověří se hned.
+- **Prázdná historie není totéž co nevydaná.** Kontrakt, který v daný den UTC nemá žádný bar
+  (po expiraci, řídký kontrakt v nedělní hodině), dává prázdnou historii a minuty se podle ní
+  přiřadí. Dotaz, na který IBKR neodpověděl nebo který ukončil chybou, je čekání: ib_async ho
+  vrací také jako prázdný seznam, proto klient čte chybu k vlastnímu dotazu z `errorEvent`
+  (`adapters.IbContractHistoryClient`). Den bez barů IBKR chybou nehlásí. Startovní doplnění
+  barů se při každém startu ptá na 15 po sobě jdoucích dnů, tedy i na soboty: v uložených
+  logách enginu (9. 11. až 25. 12. 2026, řádky `Backfill … N dní` a `Backfill … selhal`) má 224
+  jeho souhrnů dohromady 654 dnů bez barů, výjimkou (timeout, odpojení) jich skončilo nejvýš 222
+  a chyba 162 v logu není ani jednou. Na živém IBKR to potvrdí první běh ve fázi 5.
+- **Mezera se hledá od dne hranice zpět**, den UTC po dni, dokud se nenajde 60 společných minut
+  nebo neskončí okno 96 hodin. Den hranice je stažený už pro přiřazení, takže běžný roll další
+  dotaz nestojí.
 
 Jak se k tomu došlo. Zápis z 19. 12. říkal „při vadě dat záznam stojí“. Při ověřování tohoto bodu
 se ukázalo, že oprava partic nemá nástroj (`scripts/backfill_bars.py` odmítne den bez měřených
@@ -396,9 +437,11 @@ později.
 
 **Prosincové přepnutí 2026**
 
-- Přepnutí z 10. 12. 2026 úloha nezjistila, ještě neexistovala. Nasazení fáze 2 proto do tabulky
-  jednorázově doplní dva řádky přepnutí z logu enginu (#1901 issuecomment-7679313659): ES
-  z prosincového na březnový kontrakt ve 21:01:10 UTC, NQ ve 21:01:17 UTC. Hranici a mezeru
+- Přepnutí z 10. 12. 2026 úloha nezjistila, ještě neexistovala. Engine proto při zavedení
+  schématu do tabulky jednorázově doplní dva řádky přepnutí z logu enginu (#1901
+  issuecomment-7679313659): ES z prosincového na březnový kontrakt ve 21:01:10 UTC, NQ ve
+  21:01:17 UTC (`DECEMBER_2026_ROLLS`, `seed_rolls`). Doplňuje jen symbolu, který v tabulce
+  ještě žádný řádek nemá, takže pozdější start nic nezdvojí ani nepřepíše. Hranici a mezeru
   k nim změří stejné ověření jako u každého dalšího rollu, na každém stroji nad jeho bary.
   Protože řádky nesou starý kontrakt, smí zpětný dopočet před ně až k začátku řady.
 - Kontrola prvního běhu na produkci: hranice má vyjít ES 2026-12-10T21:01 UTC a NQ
@@ -423,7 +466,10 @@ později.
   linky nečerpají a startovní doplnění barů tak běží už dnes (`initial_backfill` jako úloha).
 - Naživo 4 až 6 dotazů na symbol a roll (dva kontrakty × dva až tři dny UTC, do kterých bar
   sahá). Zpětný dopočet při nasazení (29. 10. až 10. 12. 2026) je jednorázově asi 150 dotazů
-  za oba symboly, tedy zhruba půl hodiny.
+  za oba symboly, tedy zhruba půl hodiny: úloha ověří jeden den na průchod hlavní smyčky
+  (30 obchodních dnů) a oba symboly jdou souběžně.
+- Stažená historie se drží jen do dalšího běhu úlohy: co běh už nepotřebuje, čtečka zahodí,
+  a po konci ověřování nedrží nic.
 
 ### 6. Plnění vstupu, stopu a výstupu
 
@@ -522,10 +568,11 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
     náklad, kontext (IBS, ATR, stav positioningu u signálu pro v2) a čas výpočtu. USD a R řádek
     nenese: počítají je při čtení tytéž čisté funkce z uložených polí (bod 1).
   - přepnutí kontraktu (`daily_setup_rolls`): symbol, starý a nový kontrakt, čas zjištění
-    a výsledek ověření: hranice (první minuta nového kontraktu), mezera, vyřazené minuty, poslední
-    ověřený den a čas konce ověření, nebo důvod, proč záznam stojí (bod 5). Fáze 2b tabulku jen
-    čte, zapisuje ji fáze 2c (#2056). Hranice a mezera se zapisují spolu; dokud ověřování neskončilo,
-    smí úloha uzavřít jen dny do posledního ověřeného.
+    a výsledek ověření: hranice (první minuta nového kontraktu), mezera, vyřazené minuty, úseky
+    přiřazených minut ověřených dnů, poslední ověřený den a čas konce ověření, nebo důvod, proč
+    záznam stojí (bod 5). Řádek zapisuje zjištění přepnutí a výsledek ověření každého dne
+    (fáze 2c, #2056). Hranice a mezera se zapisují spolu; dokud ověřování neskončilo, smí úloha
+    uzavřít jen dny do posledního ověřeného.
   - stav řady (`daily_setup_state`, jeden řádek na symbol) není záznam, přepisuje se: stav po
     posledním uzavřeném dni, ze kterého úloha po restartu pokračuje, čas prvního běhu úlohy,
     stav symbolu pro blok (běží, čeká, stojí s důvodem), čas poslední vyhodnocené minuty a náhled
@@ -612,10 +659,14 @@ celého úseku dne (níže).
   front kontrakt při změně dne UTC (`tasty/symbols.front_epoch`), v den rollu tedy asi 21 hodin
   před IBKR, a stráž #1232 porovnává jen s měřenými minutami téže partice. Rekonstrukce tak může
   do díry zapsat svíčky nového kontraktu dřív, než přepnutí kdokoli zjistí. Uzavření dne bez
-  pipeline by proto potřebovalo druhou cestu, jak poznat měřený kontrakt. Fáze 2b ji nestaví
-  a pravidlo z bodu 5 platí; jestli ji postavit, je otázka pro vlastníka u fáze 2c (#2056).
-  V uložených logách enginu (50 startů procesu 9. 11. až 25. 12. 2026,
-  `scripts/measure_startup_backfill_2055.py`) start bez IBKR není.
+  pipeline by proto potřebovalo druhou cestu, jak poznat měřený kontrakt. V uložených logách
+  enginu (50 startů procesu 9. 11. až 25. 12. 2026, `scripts/measure_startup_backfill_2055.py`)
+  start bez IBKR není. Vlastník 26. 12. 2026 rozhodl, že se druhá cesta nestaví:
+
+  | Varianta | + | − |
+  |---|---|---|
+  | **A nechat podle bodu 5: bez pipeline se symbol nevyhodnocuje (zvoleno 26. 12.)** | nic se nestaví; kontrakt se pozná jedinou cestou | při startu enginu bez IBKR mezi časem rozhodnutí a vstupní minutou se signál toho dne nevezme (v bloku je vidět jako neprovedený s důvodem) |
+  | B uzavřít i bez pipeline, když úloha kontrakt ověří sama z cache discovery nebo z definic tastytrade | signál se v tom případě stihne | druhá cesta ke kontraktu se stavy a testy; v den rollu a bez platných definic čeká stejně jako A; bar vznikne z minut uložených v tu chvíli (doplnění z IBKR bez spojení neběží) |
 - **Po startu enginu** zapisuje minuty z doby výpadku startovní doplnění barů (`initial_backfill`)
   až po stažení všech dnů. Den uzavřený dřív vznikne z minut uložených v tu chvíli a doplnění
   ho už nezmění (bod 7). Vlastník 26. 12. 2026 rozhodl, že úloha na doplnění počká:
@@ -630,17 +681,27 @@ celého úseku dne (níže).
 
   - **Stav doplnění** nese pipeline (`InstrumentPipeline.startup_backfill_done`): úloha
     `initial_backfill` skončila, selhala, nebo ji zastavení pipeline zrušilo. Hlavní smyčka
-    z něj při každém průchodu udělá snímek (`startup_backfills`) a předá ho běhu úlohy. Platí
-    pro každou nově založenou pipeline, tedy i po rollu expirace opcí v settle.
-  - **Strop** je vstupní minuta signálu posledního skončeného dne. Úloha čeká, jen dokud před ní
-    přijde ještě další průchod smyčky, tedy dokud další celá minuta leží před vstupní minutou
-    (`another_pass_before`). V posledním průchodu před ní uzavře po řadě všechny skončené dny,
-    i když doplnění ještě běží. Známé omezení: zpozdí-li se průchod smyčky přes celou minutu,
-    poslední průchod před vstupní minutou nenastane a signál toho dne je pozdní.
-  - **Po vstupní minutě** (engine naběhl až po ní) strop už uplynul: úloha nečeká a den uzavře
-    hned z minut uložených v tu chvíli. Signál toho dne je pozdní tak jako tak. Jestli má úloha
-    v tom případě na konec doplnění počkat (v měření níže trvalo nejdéle 145 sekund), rozhodnutí
-    B neříká; je to otázka pro vlastníka v #2039.
+    z něj při každém průchodu udělá snímek (`pipeline_views`, spolu s kontraktem pipeline pro
+    bod 5) a předá ho běhu úlohy. Platí pro každou nově založenou pipeline, tedy i po rollu
+    expirace opcí v settle.
+  - **Strop** je vstupní minuta signálu posledního skončeného dne. Bez doplnění uzavírá úloha
+    jen v posledním průchodu smyčky před ní: čas je před vstupní minutou a další celá minuta už
+    je vstupní minuta nebo pozdější (`another_pass_before`). V tom průchodu uzavře po řadě
+    všechny skončené dny, i když doplnění ještě běží. Známé omezení: zpozdí-li se průchod smyčky
+    přes celou minutu, poslední průchod před vstupní minutou nenastane a signál toho dne je
+    pozdní.
+  - **Po vstupní minutě** (engine naběhl až po ní) rozhodnutí B neříkalo, co dělat: signál toho
+    dne je pozdní tak jako tak, ale bar vzniká z minut uložených při uzavření. Vlastník
+    26. 12. 2026 rozhodl, že úloha čeká dál:
+
+    | Varianta | + | − |
+    |---|---|---|
+    | **A čekat na konec doplnění i po vstupní minutě, nejdéle do posledního průchodu smyčky před další vstupní minutou (zvoleno 26. 12.)** | bar a ATR vzniknou i z doplněných minut; v měření níže doplnění trvalo nejdéle 145 sekund | uzavření dne se o tu dobu zpozdí; kdyby doplnění neskončilo vůbec, den se uzavře až před další vstupní minutou |
+    | B doslovné znění rozhodnutí B: po vstupní minutě uzavřít hned | nejdřívější uzavření | po startu přes obchodní hodiny záznam z neúplných minut, i když doplnění dorazí do dvou minut |
+
+    Čeká se tedy vždy, když doplnění běží, kromě posledního průchodu před vstupní minutou. Po
+    ní dá strop až další skončený den: poslední průchod před jeho vstupní minutou uzavře po
+    řadě všechny skončené dny.
   - **Náhled** neuzavřeného dne na doplnění nečeká, je prozatímní a počítá se pokaždé znovu.
   - Měření (`scripts/measure_startup_backfill_2055.py`, 50 startů procesu enginu 9. 11. až
     25. 12. 2026): doplnění skončilo ve všech, ES za 31 až 96 sekund a NQ za 33 až 145 sekund;
@@ -655,9 +716,12 @@ celého úseku dne (níže).
   Bar dne sahá nejvýš přes tři.
 - `BackgroundJob` běží ve vlákně a IBKR nevolá. Minutovou historii kontraktů k ověření rollu
   (bod 5) proto čte samostatná úloha asyncio pod sdíleným `PacingGuard`, stejně jako startovní
-  doplnění barů; výpočet nad uloženými minutami dostane historii jako vstup. Od zjištění přepnutí
-  kontraktu do konce ověřování se den vyhodnotí až po svém skončení; pětiminutový krok v té době
-  neplatí.
+  doplnění barů a s nižší prioritou než ono (`ibkr/contract_history.ContractHistoryReader`);
+  výpočet nad uloženými minutami dostane historii jako vstup. Běh úlohy vrátí, kterou historii
+  potřebuje příště, a smyčka asyncio ji začne číst hned po jeho doběhu, takže další průchod ji
+  už má; co běh nepotřebuje, čtečka zahodí. Hlavní smyčka při spuštění průchodu jen předá dva
+  snímky z paměti (běžící pipeline a stažená historie). Od zjištění přepnutí kontraktu do konce
+  ověřování se den vyhodnotí až po svém skončení; pětiminutový krok v té době neplatí.
 - Blok vždy ukazuje čas poslední vyhodnocené minuty.
 - Úloha není hlídač dat: při zavřeném trhu ani při chybějících barech nic neposílá.
 - **Zapnutí:** úlohu i schéma tabulek zapíná `GEXLENS_DAILY_SETUPS_ENABLED` (výchozí vypnuto).
@@ -667,7 +731,8 @@ celého úseku dne (níže).
 - **Stav symbolu:** tabulku přepnutí čte úloha při každém běhu, takže stojící záznam je vidět
   hned, i když není co počítat. Že pipeline neběží, zapíše až při druhém běhu po sobě: roll
   expirace opcí v settle ji na minutu zastavuje každý den. Po restartu enginu čas poslední
-  vyhodnocené minuty ani náhled z bloku nezmizí.
+  vyhodnocené minuty ani náhled z bloku nezmizí. Čekání na historii z IBKR je stav „čeká na
+  ověření rollu“; čtečka historie nic neposílá a nedostupnou historii jen loguje (INFO).
 
 ## Důsledky
 
@@ -676,7 +741,7 @@ celého úseku dne (níže).
 - Záznam od 27. 11. 2026 engine dopočítá po nasazení. Oprava partic `2026-11-29` (#1997) před
   prvním výpočtem je doporučená, ne podmínka: bez ní se hodina březnového kontraktu vyřadí, bar
   30. 11. 2026 ponese příznak (bod 5) a případný signál z 27. 11. 2026 bude neprovedený (bod 6).
-  Prosincové přepnutí doplní nasazení jednorázově a hranici s mezerou změří engine.
+  Prosincové přepnutí doplní engine jednorázově při zavedení schématu a hranici s mezerou změří.
 - Signál je vidět v záznamu, i když nevstoupil: neprovedený signál nese důvod (pozdní rozhodnutí,
   vstupní minuta chybí, open na stopu nebo pod ním) a karta ukazuje jejich počet zvlášť.
 - Roll kontraktu nechce žádný pravidelný krok člověka ani session. Připomínka #1998 platí dál jen
@@ -692,8 +757,9 @@ celého úseku dne (níže).
   minuta starého kontraktu za hranicí se vyřadí, velký blok minut jiného kontraktu (známé omezení
   z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
-- SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055);
-  uživatelský manuál (#628) přijde s fází 3, kdy vznikne záložka.
+- SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055)
+  a zjištění s ověřením rollu od fáze 2c (#2056); uživatelský manuál (#628) přijde s fází 3, kdy
+  vznikne záložka.
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 

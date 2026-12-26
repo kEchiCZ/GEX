@@ -368,8 +368,8 @@ class IbContractHistoryClient:
     Prázdný výsledek znamená, že kontrakt ten den žádný bar nemá. ib_async ale dotaz ukončený
     chybou IBKR vrací také jako prázdný seznam, a ověření by z něj minuty přiřadilo špatně.
     Chybu k vlastnímu `reqId` proto klient čte z `errorEvent` a mění ji ve výjimku. Den bez
-    barů IBKR chybou nehlásí: startovní doplnění barů se na prázdné dny ptá při každém startu
-    a v logu enginu 9. 11. až 25. 12. 2026 není chyba 162 ani jednou.
+    barů IBKR chybou nehlásí: startovní doplnění barů se při každém startu ptá i na soboty
+    a v logu enginu 9. 11. až 25. 12. 2026 není chyba 162 ani jednou (ADR-0064 bod 5).
     """
 
     _REQUEST_TIMEOUT_S = 60.0

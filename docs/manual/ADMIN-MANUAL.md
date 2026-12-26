@@ -233,7 +233,7 @@ Zdroj: proměnné prostředí `GEXLENS_*` a `.env` (viz `.env.example`). Validuj
 | `GEXLENS_RECONNECT_STALL_ALERT_S` | 300 | Watchdog reconnectu (#770): po tolika sekundách bez spojení alert `connection_stall` do zvonečku, pak eskalací (#1317, `stall_alert_stage`: 1×, 3× a 12× prahu, dál à 48× — při 300 s tedy 5 min, 15 min, 1 h, à 4 h), s textem podle zálohy tastytrade (`spot_source = tasty` aspoň u jednoho instrumentu → „data jedou ze zálohy“, jinak „sběr dat stojí“) a zprávou „IBKR spojení je zpět“ po obnovení — jen při otevřeném trhu, jinak log (#1307); `/status.connection_offline_for_s` nese délku výpadku (klíč chybí, když spojení drží) |
 | `GEXLENS_SYMBOLS` | ES | Základní sada futures podkladů (čárkami); watchlist z DB se přidává za běhu (ADR-0003) |
 | `GEXLENS_MAX_INSTRUMENTS` | 3 | Strop souběžných instrumentů (rozpočet market data lines) |
-| `GEXLENS_FRONT_ROLL_DAYS` | 8 | Roll front kontraktu (#1189, ADR-0039): kontrakt je front, dokud má do expirace VÍC než N dní (CME roll date = 8 d před expirací). Platí pro IBKR pipeline, tasty streamer i IV rank. 0 = původní chování (nejbližší nepropadlý kontrakt). Discovery cache front kontrakt po rollu zahodí. Den pravidla je UTC. IBKR ho vyhodnotí při založení pipeline (roll v settle, restart). Tasty vybírá svůj front future (`/ESH27:XCME`) svým pravidlem ze svého API ve stejném okamžiku, tedy při každé nové IBKR pipeline, a bez běžící pipeline při změně dne UTC (#1991). Když se expirace front kontraktu IBKR a tasty liší, log enginu jednou varuje „Front future ES: IBKR expirace …, tasty …“. |
+| `GEXLENS_FRONT_ROLL_DAYS` | 8 | Roll front kontraktu (#1189, ADR-0039): kontrakt je front, dokud má do expirace VÍC než N dní (CME roll date = 8 d před expirací). Platí pro IBKR pipeline, tasty streamer i IV rank. 0 = původní chování (nejbližší nepropadlý kontrakt). Discovery cache front kontrakt po rollu zahodí. Den pravidla je UTC. IBKR ho vyhodnotí při založení pipeline (roll v settle, restart). Tasty vybírá svůj front future (`/ESH27:XCME`) svým pravidlem ze svého API ve stejném okamžiku, tedy při každé nové IBKR pipeline, a bez běžící pipeline při změně dne UTC (#1991). Když se expirace front kontraktu IBKR a tasty liší, log enginu jednou varuje „Front future ES: IBKR expirace …, tasty …“. Snížení hodnoty v týdnu rollu vrátí pipeline na starší kontrakt: záznam denního setupu symbolu potom stojí s důvodem a sám se nerozjede (kap. 5 „Denní setup „Slabý závěr““, „Když záznam stojí“). |
 | `GEXLENS_WATCHLIST_POLL_CYCLES` | 5 | Watchlist + runtime nastavení (strike_range_points) se čtou z DB každý k-tý cyklus |
 | `GEXLENS_OI_ARCHIVE_EXPIRIES` | 5 | Ranní OI archiv pokrývá N nejbližších expirací (základ ΔOI vs. včera) |
 | `GEXLENS_SWEEP_NEXT_EXPIRY` | true | Sekundární sweep následující expirace (positioning příští seance) |
@@ -1504,7 +1504,7 @@ plánu dne vyplněné; v logu API žádné WARNING „snímek … se nepodařilo
 ani logu) a `test_push_photos.py` (heatmapa do 3 min, záložní graf po 3 min, ES bez fotky,
 plán při vzniku a sestavený v 9:31, popisek bez parametrů účtu).
 
-### Denní setup „Slabý závěr“: úloha na pozadí a záznam (#2055, ADR-0064 body 5, 7 a 9)
+### Denní setup „Slabý závěr“: úloha na pozadí a záznam (#2055, #2056, ADR-0064 body 5, 7 a 9)
 
 Měřený denní setup (#2039) mimo intradenní šablony: pravidlo a metriky jsou v
 `docs/research/2039-denni-setup-slaby-zaver.md`, čisté funkce v `compute/daily_setups.py`.
@@ -1517,7 +1517,9 @@ a píše záznam.
 - **Kde běží:** hlavní smyčka enginu spouští `DailySetupJob.run` (`daily_setups.py`) při každém
   průchodu přes `BackgroundJob("Denní setupy (#2039)")`, i bez spojení s IBKR a při zavřeném
   trhu. Běh je ve vlákně a čte jen partice `derived/{symbol}/bars` a PG. Minutový cyklus na něj
-  nečeká; dokud běh neskončil, další se nespustí.
+  nečeká; dokud běh neskončil, další se nespustí. Smyčka mu předává dva snímky z paměti: běžící
+  pipeline (stav startovního doplnění a kontraktní měsíc, `pipeline_views`) a minutovou historii
+  kontraktů staženou do té chvíle.
 - **Uzavření dne:** nejdřív 15 minut po konci obchodování (17:15 ET, zkrácená seance 13:30 ET).
   Úloha načte minuty úseku dne (od konce předchozího obchodního dne: běžně dva dny UTC, přes
   víkend čtyři, se svátkem u víkendu pět), přečte hodiny a den uzavře ze stavu po uzavření
@@ -1534,29 +1536,71 @@ a píše záznam.
   a bez obchodu úloha mezi uzavřeními partice nečte.
 - **Startovní doplnění barů:** po založení pipeline (start enginu, roll expirace opcí, přepojení)
   úloha s uzavřením dne počká, až její startovní doplnění barů skončí nebo selže
-  (`InstrumentPipeline.startup_backfill_done`). Nejdéle čeká do posledního průchodu smyčky před
-  vstupní minutou, pak den uzavře z minut uložených v tu chvíli. Naběhne-li engine až po vstupní
-  minutě, nečeká a den uzavře hned. V 50 startech enginu 9. 11. až 25. 12. 2026 skončilo
-  doplnění vždy, ES do 96 a NQ do 145 sekund (`scripts/measure_startup_backfill_2055.py`).
+  (`InstrumentPipeline.startup_backfill_done`). Bez doplnění uzavírá jen v posledním průchodu
+  smyčky před vstupní minutou, z minut uložených v tu chvíli. Naběhne-li engine až po vstupní
+  minutě, čeká na konec doplnění dál (rozhodnutí vlastníka z 26. 12. 2026); strop potom dá až
+  další vstupní minuta, před kterou uzavře po řadě všechny skončené dny. V 50 startech enginu
+  9. 11. až 25. 12. 2026 skončilo doplnění vždy, ES do 96 a NQ do 145 sekund
+  (`scripts/measure_startup_backfill_2055.py`).
+- **Přepnutí kontraktu (zjištění):** bary nenesou kontrakt, proto úloha při každém běhu porovná
+  kontraktní měsíc pipeline symbolu (`InstrumentPipeline.front_expiry`, ať ho určil IBKR, cache
+  discovery nebo definice tastytrade) s posledním řádkem `daily_setup_rolls`. Novější měsíc
+  zapíše řádek (starý a nový kontrakt, čas zjištění), stejný nezapíše nic. První řádek symbolu
+  je výchozí stav bez starého kontraktu: řada začíná dnem zjištění. Prosincové přepnutí 2026
+  (ES 10. 12. ve 21:01:10 UTC, NQ ve 21:01:17 UTC) úloha nezjistila, engine ho proto při
+  zavedení schématu doplní sám, jednou a jen symbolu bez řádku (`DECEMBER_2026_ROLLS`).
+- **Ověření přepnutí:** od zjištění do konce ověřování se každý skončený den před uzavřením
+  ověří proti minutové historii obou kontraktů z IBKR (`compute/daily_setup_rolls.py`). Uložená
+  minuta sedí na kontrakt, když se její close liší od close téže minuty v historii nejvýš
+  o 0,3 %. Hranice je první minuta nového kontraktu za dělením s nejméně minutami na špatné
+  straně, mezera medián rozdílů close obou kontraktů přes posledních 60 společných obchodovaných
+  minut před hranicí. Minuty jiného kontraktu se nepoužijí a bar nese jejich počet a příznak
+  `incomplete`. Ověřování končí prvním dnem, který skončil po zjištění a má hranici; potom se
+  hranice a mezera nemění. Do té doby se den vyhodnocuje až po svém skončení (náhled neuzavřeného
+  dne se nepočítá).
+- **Historie kontraktů z IBKR:** čte ji úloha asyncio pod sdíleným `PacingGuard` s prioritou pod
+  doplněním barů (`ibkr/contract_history.py`, klient `adapters.IbContractHistoryClient`, kontrakt
+  po expiraci s `includeExpired`). Market data lines nečerpá. Běh úlohy řekne, které dny UTC
+  kterého kontraktu potřebuje, čtení začne hned po jeho doběhu a další průchod historii dostane;
+  po konci ověřování se nedrží nic. Naživo jsou to 4 až 6 dotazů na symbol a roll. Zpětný
+  dopočet při prvním zapnutí ověří jeden den na průchod smyčky (30 obchodních dnů, asi 150
+  dotazů za oba symboly), tedy zhruba půl hodiny. Dokud IBKR historii nevydá (odpojení, výpadek
+  farmy, dotaz ukončený chybou), symbol čeká s důvodem `roll_verification` a další průchod to
+  zkusí znovu; nic se neposílá, v logu je řádek INFO.
+- **Když záznam stojí** (`halted` / `roll`): důvod je v `daily_setup_rolls.halt_reason` a úloha
+  ho sama nemaže. Nastane jen dvakrát: mezeru nejde změřit (oba kontrakty se za 96 hodin před
+  hranicí nepotkaly ani v pěti minutách), nebo pipeline sleduje starší kontrakt než poslední
+  zapsaný (změna `GEXLENS_FRONT_ROLL_DAYS`). Ven vede jen zásah na výslovnou výzvu vlastníka:
+  dohledat příčinu, rozhodnout o dotčených dnech a potom `update daily_setup_rolls set
+  halt_reason = null where symbol = … and new_contract = …`. Po změně `front_roll_days` jsou
+  minuty uložené v době, kdy pipeline sledovala starší kontrakt, z jiného kontraktu, než říká
+  záznam; proto se záznam po návratu pipeline sám nerozjede.
 - **Stav symbolu** (`daily_setup_state.status`, `reason`, `detail`):
 
   | `status` | `reason` | Kdy |
   |---|---|---|
   | `running` | — | symbol se vyhodnocuje |
   | `waiting` | `no_pipeline` | pipeline symbolu neběží druhý běh po sobě; neví se, který kontrakt se měří (ADR-0064 bod 5). Minutu bez pipeline při rollu expirace opcí v settle úloha nezapisuje |
-  | `waiting` | `no_contract` | tabulka `daily_setup_rolls` nemá řádek symbolu (plní ji #2056) |
-  | `waiting` | `roll_verification` | ověřování přepnutí kontraktu den ještě neprošlo, nebo kvůli němu stojí náhled neuzavřeného dne |
+  | `waiting` | `no_contract` | pipeline symbolu nezná expiraci svého front kontraktu, takže se neví, který kontrakt se měří |
+  | `waiting` | `roll_verification` | ověřování přepnutí kontraktu den ještě neprošlo (čeká na historii z IBKR), nebo kvůli němu stojí náhled neuzavřeného dne |
   | `waiting` | `startup_backfill` | běží startovní doplnění barů pipeline |
   | `halted` | `roll` | záznam stojí, důvod z `daily_setup_rolls.halt_reason` je v `detail`; tabulku čte úloha při každém běhu |
   | `halted` | `error` | vyhodnocení symbolu spadlo; text chyby je v `detail` a jednou v logu, další běh to zkusí znovu a druhý symbol běží dál |
 
 - **Log:** `Denní setup ES 2026-11-27 uzavřen: bar z N minut, …`, změna stavu
   `Denní setup ES: waiting (startup_backfill)`. Den bez baru se loguje jako „mezera dat“ na
-  úrovni INFO.
+  úrovni INFO. Přepnutí: `Denní setup ES: přepnutí kontraktu 202612 → 202703, hranici a mezeru
+  změří ověření` a po konci `… ověřeno dnem 2026-12-10, hranice … UTC, mezera … b`. Vyřazené
+  minuty jdou do logu jako WARNING s rozsahem (`N minut jiného kontraktu se nepoužije`), stejně
+  jako důvod, proč záznam stojí.
 - **Jak ověřit:** `select symbol, status, reason, detail, closed_day, evaluated_to from
-  daily_setup_state` a poslední řádky `daily_setup_bars`; délka minutového cyklu se zapnutím
-  nemění. Testy `engine/tests/test_daily_setup_job.py` (syntetické partice a sqlite)
-  a `test_daily_setups.py` (čisté funkce).
+  daily_setup_state`, poslední řádky `daily_setup_bars` a `select symbol, old_contract,
+  new_contract, detected_at, boundary_ts, gap, verified_through, verified_at, halt_reason from
+  daily_setup_rolls`; délka minutového cyklu se zapnutím nemění. Kontrola prvního běhu (fáze 5):
+  hranice ES 2026-12-10T21:01 UTC a NQ 2026-12-10T21:02 UTC, mezera blízko +63,50 b a +276,75 b.
+  Testy `engine/tests/test_daily_setup_job.py` a `test_daily_setup_roll_job.py` (syntetické
+  partice, sqlite a historie z mock vrstvy), `test_daily_setups.py` a `test_daily_setup_rolls.py`
+  (čisté funkce).
 
 ## 6. Datové formáty a persistence
 
@@ -1671,7 +1715,7 @@ Zálohu smaž až po ověření a se souhlasem vlastníka. Při chybě se soubor
 | `option_plans` | Plán opce QQQ ke scénáři dne NQ (ADR-0062 K2 A, #1742, kap. 5 „Plán opce QQQ ze scénáře dne“). Řádek vznikne jednou v 9:15 ET a JSON z 9:15 se zpětně nepřepisuje: `scenario_id` (unikátní, bez cizího klíče, protože scénář smí uživatel smazat), `day`, `created_at` (štítek minuty scénáře, u restartu čas startu), `rules_version`. `status` je `sestaven` (z ranního snímku, nebo celý z 9:31 — pak nese `plan.repricing.plan`), nebo `bez opce`. `verdict` je hlavní slovo verdiktu hlavního plánu (`čeká` / `neobchodovat`, K12 A), u plánu bez opce NULL. Sloupce popisují aktuální stav plánu (vlastník 11. 11., #1738), stav z 9:15 zůstává v JSON. Platný plán řádku je `plan.repricing.plan`, když existuje (pak je `plan.main` null), jinak `plan.main` a `plan.shadows` (ADR-0062 K4 bod 10). Vybírá ho jediná čistá funkce `storage/option_plans_store.effective_plan` (API #1743, vyhodnocení F3, obrázek F4b). JSON `plan` nese `slot`, `reasons`, `levels_nq` (úrovně scénáře), `chain` (zdroj, čas, spot, poměr a pokrytí obou expirací; `zero_dte.quoted_share` patří k P1 stínu B, Rozhodnuto 10. 11.), `main` (celý plán, `compute/option_plan.plan_to_json`) a `shadows` (`entry_b`, `wick_test`). Přecenění v 9:31 ET (#1769) přidá jednou klíč `repricing`: `slot`, `reasons` (proč se ceny nezapsaly, nebo proč plán zůstal bez opce), `chain` (snímek 9:31), `prices` (sady cen úplného plánu podle klíčů `main`, `entry_b`, `wick_test`: bid, ask, IV, delta, `quote_ts`, `at_targets`) a `plan` (celý plán z 9:31 u plánu bez opce z 9:15: `levels_nq`, `main`, `shadows`). `evaluated_at` a `result` zapíše jednou vyhodnocení po close (F3 #1748, kap. 5): `result` = `rules_version`, `main` a `shadows` (`entry_b`, `wick_test`), každá část se `status`, `reasons`, `entry`, `trigger_b`, `outcome`, `events` (druh, čas, cena QQQ), `bars` / `bars_expected` a `variants` (`kind`, `entry_quote`, `pricing` = P3 a P4 při spoušti se zaplacenou cenou z ask a modelem s IV kotace: `paid`, `at_stop`, `at_tp1`, `at_tp2`, `rr`, `rr_strict`, `loss_at_stop_usd`, `drawdown_usd`, `model_label`; `budget`, `exit_tp1` a `exit_hold` s naměřeným bid a `pnl_usd`, `gaps`); schéma se tím nemění. `image_path` a `image_bytes` zapisuje API s PNG plánu (F4b #1744, kap. 5): cesta `scenarios/QQQ/{den}/plan-{id}-{stav}.png` a velikost pro hlídání místa. Sloupec `image_bytes` přidá dopředná migrace v `ensure_schema` (`ALTER TABLE … ADD COLUMN`, výchozí 0), proto před nasazením F4b záloha PG. `live_alerts` (JSON, NULL = žádný) nese odeslané přechody živého stavu `[{event, ts, sent_at, final}]` (F3b #1757, `claim_live_alert`, kap. 5). Přidá ho táž dopředná migrace, proto před nasazením F3b záloha PG. API ho přepošle beze změny v `GET /option-plans` (F4d #1841). Tabulku zakládá engine při startu (`ensure_schema`), před prvním nasazením záloha PG. API ji čte (`GET /option-plans`, kap. 7) a zapisuje jen sloupce PNG; `ensure_schema` volá i API při prvním dotazu, kdyby startovalo před enginem |
 | `daily_setup_bars` | Denní bary denního setupu „Slabý závěr“ (#2055, ADR-0064 bod 7), PK (`symbol`, `day`): řádek za každý uzavřený obchodní den. Ceny `open`/`high`/`low`/`close` jsou upravené o mezery rollů (`gap_sum` = součet mezer v minutě závěru, skutečný závěr = `close + gap_sum`); `minutes`, `excluded` (minuty vyřazené při ověření rollu), `first_ts`, `close_ts`, `incomplete`, `computed_at`. Den bez baru (mezera dat) má pole baru NULL. Bez delete API; uzavřený den se nepřepisuje |
 | `daily_setup_trades` | Signály a obchody denního setupu, PK (`variant`, `definition`, `symbol`, `signal_day`): `decided_at` = čas uzavření dne signálu (NULL = zpětný dopočet před prvním během úlohy), `ibs`, `atr`, `stop`, `status` (`pending` čeká na vstupní minutu, `open`, `closed`, `unfilled`), `entry_ts`/`entry`/`cost`, `exit_ts`/`exit`, `reason` (obchod `stop`/`rule`/`time`; neprovedený signál `late`/`missing`/`stop`, u něj je `entry_ts` vstupní minuta a `entry` její open jen u důvodu `stop`), `rolls` JSON (hranice rollů uvnitř obchodu), `computed_at`. Ceny jsou upravené; USD a R se neukládají, počítají se při čtení z `compute/daily_setups`. Řádek se mění jen dopředu (`pending` → `open` → `closed`), skončený a neprovedený nikdy |
-| `daily_setup_rolls` | Přepnutí kontraktu pro denní setup, PK (`symbol`, `new_contract` = kontraktní měsíc `YYYYMM`): `old_contract` (NULL = výchozí stav, ne přepnutí), `detected_at`, `boundary_ts` a `gap` (první minuta nového kontraktu a mezera; zapisují se spolu), `excluded` JSON (vyřazené minuty), `verified_through` (poslední ověřený den), `verified_at` (konec ověřování), `halt_reason` (proč záznam stojí). Úloha tabulku jen čte; zapisuje ji zjištění a ověření rollu (#2056). Bez řádku se symbol nevyhodnocuje |
+| `daily_setup_rolls` | Přepnutí kontraktu pro denní setup, PK (`symbol`, `new_contract` = kontraktní měsíc `YYYYMM`): `old_contract` (NULL = výchozí stav, ne přepnutí), `detected_at`, `boundary_ts` a `gap` (první minuta nového kontraktu a mezera; zapisují se spolu), `excluded` JSON (vyřazené minuty), `assigned` JSON (úseky přiřazených minut ověřených dnů: kontrakt, počet, první minuta; ověření dalšího dne z nich pokračuje), `verified_through` (poslední ověřený den), `verified_at` (konec ověřování; hranice a mezera se potom nemění), `halt_reason` (proč záznam stojí; úloha ho sama nemaže). Řádek zapisuje úloha denního setupu: zjištění přepnutí a výsledek ověření každého dne jednou transakcí (#2056); prosincové přepnutí 2026 doplní engine při zavedení schématu. Bez delete API |
 | `daily_setup_state` | Stav řady denního setupu, PK `symbol`; není to záznam, přepisuje se: `started_at` (první běh úlohy, zapisuje se jednou), `closed_day` a `checkpoint` JSON (stav po posledním uzavřeném dni, ze kterého úloha po restartu pokračuje), `status` (`running`/`waiting`/`halted`), `reason` a `detail` (důvod čekání nebo stání), `evaluated_to` (poslední vyhodnocená minuta), `preview` JSON (prozatímní řádek neuzavřeného dne), `updated_at` |
 | `watchlist`, `alerts`, `annotations`, `settings` | CRUD přes API |
 
