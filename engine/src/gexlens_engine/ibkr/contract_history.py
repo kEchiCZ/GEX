@@ -124,9 +124,10 @@ class ContractHistoryReader:
         """Neměnný snímek stažené historie pro běh úlohy ve vlákně."""
         return MappingProxyType(dict(self._loaded))
 
-    def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
+    async def drain(self) -> None:
+        """Počká, až doběhne rozpracované čtení (testy; produkce na čtení nečeká)."""
+        if self._task is not None and not self._task.done():
+            await asyncio.wait([self._task])
 
     def _missing(self) -> list[HistoryKey]:
         return sorted(key for key in self._wanted if key not in self._loaded)

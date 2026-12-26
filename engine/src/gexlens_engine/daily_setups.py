@@ -26,6 +26,7 @@ ve vlákně, minutový cyklus na ni nečeká a IBKR nevolá. Čte partice barů 
 - Úloha není hlídač dat: nic neposílá, jen loguje a píše stav symbolu pro blok.
 """
 
+import asyncio
 import datetime as dt
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -38,7 +39,12 @@ from gexlens_engine.compute import daily_setup_rolls as dr
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.settle import next_trading_session
 from gexlens_engine.compute.setups import SetupParams
-from gexlens_engine.ibkr.contract_history import DayHistory, HistoryKey, HistoryNeed
+from gexlens_engine.ibkr.contract_history import (
+    ContractHistoryReader,
+    DayHistory,
+    HistoryKey,
+    HistoryNeed,
+)
 from gexlens_engine.storage.daily_setups_store import (
     DailySetupRepository,
     KnownRoll,
@@ -142,6 +148,29 @@ def pipeline_views(pipelines: Mapping[str, _PipelineLike]) -> dict[str, Pipeline
         )
         for symbol, pipeline in pipelines.items()
     }
+
+
+#: Jeden průchod úlohy pro `BackgroundJob`: snímek pipeline a snímek stažené historie
+DailySetupPass = Callable[[Mapping[str, PipelineView], Mapping[HistoryKey, DayHistory]], None]
+
+
+def daily_setup_pass(
+    job: "DailySetupJob", history: ContractHistoryReader, loop: asyncio.AbstractEventLoop
+) -> DailySetupPass:
+    """Průchod úlohy ve vlákně, který smyčce asyncio hned předá požadavek na další historii.
+
+    Oba snímky bere hlavní smyčka při spuštění průchodu, takže vlákno čtečku nečte. Co běh
+    potřebuje příště, předá smyčce po doběhu: čtení začne ve stejné minutě a další průchod už
+    historii má. Minutový cyklus nečeká na nic z toho.
+    """
+
+    def one_pass(
+        pipelines: Mapping[str, PipelineView], histories: Mapping[HistoryKey, DayHistory]
+    ) -> None:
+        needs = job.run(pipelines, histories)
+        loop.call_soon_threadsafe(history.request, needs)
+
+    return one_pass
 
 
 @dataclass(frozen=True)
