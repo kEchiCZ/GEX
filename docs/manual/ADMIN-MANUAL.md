@@ -1572,12 +1572,15 @@ a píše záznam.
   ho sama nemaže. Nastane jen dvakrát: mezeru nejde změřit (oba kontrakty se za 96 hodin před
   hranicí nepotkaly ani v pěti minutách; po výpadku enginu delším než zhruba 26 dnů ode dne
   rollu), nebo pipeline sleduje starší kontrakt než poslední zapsaný (snížení
-  `GEXLENS_FRONT_ROLL_DAYS` v týdnu rollu). Ven dnes vede jen zásah na výslovnou výzvu vlastníka:
-  dohledat příčinu, rozhodnout o dotčených dnech a potom `update daily_setup_rolls set
-  halt_reason = null where symbol = … and new_contract = …`. Minuty uložené v době, kdy pipeline
-  sledovala starší kontrakt, jsou z jiného kontraktu, než říká záznam; proto se záznam po návratu
-  pipeline sám nerozjede. Jestli má z toho stavu vést cesta bez zásahu, je otázka pro vlastníka
-  v #2039 (ADR-0064 bod 5).
+  `GEXLENS_FRONT_ROLL_DAYS` v týdnu rollu). Záznam se sám nerozjede a cesta bez zásahu se nestaví
+  (rozhodnutí vlastníka z 26. 12. 2026, ADR-0064 bod 5). Push ani alert k tomu není: stav je
+  vidět v `daily_setup_state` (od fáze 3 v bloku „Denní setupy“) a v logu (WARNING). Ven vede jen
+  zásah na výslovnou výzvu vlastníka: dohledat příčinu, rozhodnout o dotčených dnech a potom
+  `update daily_setup_rolls set halt_reason = null where symbol = … and new_contract = …`.
+  Samotné smazání důvodu nestačí, dokud příčina trvá: úloha ho zapíše znovu (pipeline dál
+  sleduje starší kontrakt, nebo nové ověření téhož dne mezeru zase nezměří). Minuty uložené
+  v době, kdy pipeline sledovala starší kontrakt, jsou z jiného kontraktu, než říká záznam; proto
+  se záznam po návratu pipeline sám nerozjede.
 - **Bez běžící pipeline se symbol nevyhodnocuje** a druhá cesta ke kontraktu (z cache discovery
   nebo z definic tastytrade) se nestaví (rozhodnutí vlastníka z 26. 12. 2026). Naběhne-li engine
   bez spojení s IBKR mezi časem rozhodnutí a vstupní minutou a pipeline vznikne až po ní, je

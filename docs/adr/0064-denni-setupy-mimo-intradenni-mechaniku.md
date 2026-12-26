@@ -33,6 +33,9 @@
     otázku „Mám do #2039 zapsat u otázky 1 variantu A (bez pipeline se symbol dál nevyhodnocuje)
     a u otázky 2 variantu A (po vstupní minutě čekat na konec doplnění barů)?“ (#2039 Rozhodnuto
     26. 12., znění otázek issuecomment-8081742168, zápis odpovědi issuecomment-8082052741).
+  - 26. 12. 2026, cesta ven ze stojícího záznamu (bod 5; zapsáno po fázi 2c): „A“ na otázku
+    „Mám u stojícího záznamu nechat variantu A?“ (#2039 Rozhodnuto 26. 12., znění otázky
+    issuecomment-8083902206, zápis odpovědi issuecomment-8090322963).
 - **Datum:** 2026-12-18, přijato 2026-12-19
 - **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
   (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
@@ -277,9 +280,10 @@ Varianta B, přesně:
 - Dokud pipeline symbolu neběží nebo expiraci svého kontraktu nezná, úloha symbol nevyhodnocuje:
   neví, který kontrakt se měří.
 - Kontrakt se mění jen dopředu. Sleduje-li pipeline starší kontrakt než poslední zapsaný (změna
-  `front_roll_days`), záznam symbolu stojí s důvodem. Důvod se zapíše do řádku přepnutí a ve
-  fázi 2c tam zůstává, i když pipeline zase sleduje zapsaný kontrakt: minuty uložené mezitím
-  jsou ze staršího kontraktu a po konci ověřování je úloha nepozná (níže „Záznam stojí“).
+  `front_roll_days`), záznam symbolu stojí s důvodem. Důvod se zapíše do řádku přepnutí
+  a zůstává tam, i když pipeline zase sleduje zapsaný kontrakt: minuty uložené mezitím jsou ze
+  staršího kontraktu a po konci ověřování je úloha nepozná (níže „Stojící záznam se sám
+  nerozjede“).
 - Proč ne jinde: `discovery_cache.json` se přepisuje jen po úspěšném IBKR discovery řetězu, takže
   po startu bez IBKR drží starý kontrakt. Jednorázový zápis uvnitř zakládání pipeline by se při
   výpadku PG ztratil a úloha by o přepnutí nevěděla. Porovnání před každým použitím minut se
@@ -362,12 +366,25 @@ Varianta B, přesně:
 - **Záznam stojí** jen ve dvou případech, pokaždé s důvodem v bloku: mezeru nejde změřit (méně než
   5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný. Důvod nese
   řádek přepnutí (`halt_reason`).
-- **Cesta ven ze stojícího záznamu rozhodnutá není.** Rozhodnutí z 19. a 20. 12. 2026 říkají jen
-  „záznam stojí s důvodem“. Fáze 2c (#2056) k tomu nic nepřidává: úloha důvod zapíše a sama ho
-  nemaže, protože ani jeden případ se sám nespraví (historie IBKR se nezmění, minuty ze staršího
-  kontraktu v particích zůstanou). Do rozhodnutí vlastníka tedy vede ven jen zásah session na
-  jeho výslovnou výzvu: dohledat příčinu, rozhodnout o dotčených dnech a důvod z řádku odstranit.
-  Otázka je v #2039 (zapsáno 26. 12. 2026). Kdy to nastane:
+- **Stojící záznam se sám nerozjede** (rozhodnutí vlastníka z 26. 12. 2026: „A“, nechat, jak je;
+  otázka v #2039 issuecomment-8083902206). Úloha důvod zapíše a sama ho nemaže, protože ani jeden
+  případ se sám nespraví (historie IBKR se nezmění, minuty ze staršího kontraktu v particích
+  zůstanou). Symbol se od té chvíle nevyhodnocuje, dokud to session na výslovnou výzvu vlastníka
+  nevyřeší: dohledá příčinu, rozhodne o dotčených dnech a důvod z řádku odstraní. Push ani alert
+  k tomu není (bod 8); je to vidět v bloku a v logu. Rozhodnutí z 19. a 20. 12. 2026 říkala jen
+  „záznam stojí s důvodem“ a cestu ven neuváděla, proto vlastník rozhodl zvlášť:
+
+  | Varianta | Co se stane | + | − | Kdo musí co dělat |
+  |---|---|---|---|---|
+  | **A nechat, jak je (zvoleno 26. 12.)** | záznam stojí, dokud ho session nerozjede | nic se nestaví; z dat, kterým nejde věřit, se nic nespočítá | po měsíčním výpadku přes roll se symbol nevyhodnocuje, dokud si toho vlastník nevšimne v bloku | vlastník zadá úkol session; jen po takovém výpadku nebo po změně nastavení rollu |
+  | B mezeru měřit i ze starších minut | u neměřitelné mezery vezme aplikace posledních 60 společných minut bez omezení 96 hodin (z posledních dnů starého kontraktu) a záznam běží dál s příznakem | žádný zásah po dlouhém výpadku | mezera je stará i několik týdnů; o kolik se od skutečné liší, se z dat neví; mění krok 5 definice v1 (verze zůstává 1, nic se ještě nepočítalo); starší kontrakt pipeline neřeší; nová sub-issue před fází 5 | nikdo u neměřitelné mezery |
+  | C po dlouhém výpadku začít řadu znovu | u neměřitelné mezery začne aplikace sama od hranice: 20 obchodních dnů jen sbírá bary pro ATR, potom pokračuje | žádný zásah; nic se nepočítá z odhadu | asi měsíc po výpadku bez signálů; potřebuje nové pravidlo pro obchod otevřený přes výpadek a pro kontrolní body; mění definici v1; starší kontrakt pipeline neřeší; nová sub-issue před fází 5 | nikdo u neměřitelné mezery |
+
+  Tabulka je ve znění otázky z 26. 12.; oslovení je převedené do třetí osoby a oba případy jsou
+  pojmenované místo číslování. Varianta A je výjimka z požadavku „automaticky“ z 19. 12. 2026,
+  jen pro tyto dva řídké případy: oba chtějí buď měsíc bez enginu přes roll, nebo ruční změnu
+  nastavení, a po takovém výpadku je stejně potřeba rozhodnout, co s chybějícím měsícem dat.
+  B a C by byla nová pravidla pro stav, který zatím nenastal. Kdy záznam stojí:
   - mezeru nejde změřit, když se oba kontrakty za 96 hodin před hranicí nepotkají ani v pěti
     minutách. Hranice je první uložená minuta nového kontraktu a starý kontrakt se obchoduje do
     expirace (osm dnů po dni rollu). Po výpadku enginu přes roll doplní start nejvýš
