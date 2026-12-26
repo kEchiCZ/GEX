@@ -24,6 +24,7 @@ from sqlalchemy.engine import Engine
 from gexlens_engine.adapters import (
     QUALIFY_TIMEOUT_S,
     HttpPublisher,
+    IbContractHistoryClient,
     IbkrProvider,
     count_ib_lines,
 )
@@ -41,10 +42,11 @@ from gexlens_engine.compute.setups import CUMDELTA_PRINTS, SetupParams
 from gexlens_engine.compute.spot import PriceAt, SpotReading, bar_close_at, resolve_spot
 from gexlens_engine.config import ConfigError, Settings, load_settings
 from gexlens_engine.daily_setups import (
+    DECEMBER_2026_ROLLS,
     DailySetupJob,
     micro_fee_at,
     partition_reader,
-    startup_backfills,
+    pipeline_views,
 )
 from gexlens_engine.daystate import restore_day_state
 from gexlens_engine.diagnostics import install_stack_dump
@@ -67,6 +69,7 @@ from gexlens_engine.ibkr.connection import (
     ConnectionState,
     StatusEvent,
 )
+from gexlens_engine.ibkr.contract_history import ContractHistoryReader, HistoryNeed
 from gexlens_engine.ibkr.deepbars import RejectedBlock, plan_engine_backfill
 from gexlens_engine.ibkr.discovery import (
     ChainDiscovery,
@@ -2423,10 +2426,22 @@ async def main() -> None:
     purge_job: BackgroundJob[RetentionReport] = BackgroundJob("Retention purge")
     # Denní setup „Slabý závěr“ (#2039, ADR-0064 bod 9): čte jen partice barů a PG, na pozadí
     daily_setups: DailySetupJob | None = None
-    daily_setup_job: BackgroundJob[None] = BackgroundJob("Denní setupy (#2039)")
+    daily_setup_job: BackgroundJob[list[HistoryNeed]] = BackgroundJob("Denní setupy (#2039)")
     if settings.daily_setups_enabled:
         daily_setup_repository = DailySetupRepository(db)
         await asyncio.to_thread(daily_setup_repository.ensure_schema)
+        # Prosincové přepnutí 2026 úloha nezjistila (ještě neexistovala): doplní se jednou,
+        # symbolu bez řádku. Hranici a mezeru změří ověření (#2056, ADR-0064 bod 5)
+        for known in await asyncio.to_thread(
+            daily_setup_repository.seed_rolls, DECEMBER_2026_ROLLS
+        ):
+            logger.info(
+                "Denní setup %s: doplněno přepnutí kontraktu %s → %s zjištěné %s",
+                known.symbol,
+                known.old_contract,
+                known.new_contract,
+                known.detected_at.isoformat(),
+            )
         daily_setups = DailySetupJob(
             daily_setup_repository,
             read_minutes=partition_reader(settings.derived_dir),
@@ -2443,6 +2458,13 @@ async def main() -> None:
     )
     # Globální rate limiter historical requestů (SPEC 3.6) — sdílený všemi pipeline
     pacing_guard = PacingGuard()
+    # Minutová historie kontraktů pro ověření přepnutí kontraktu denního setupu (#2056): čte
+    # se na pozadí pod stejným limitem a s nižší prioritou než doplnění barů
+    roll_history: ContractHistoryReader | None = None
+    if daily_setups is not None:
+        roll_history = ContractHistoryReader(
+            IbContractHistoryClient(ib).fetch_day_bars, pacing_guard, connected=ib.isConnected
+        )
     # Poslední úspěšné discovery per symbol (#1153) — start bez IBKR sec-def
     discovery_cache = DiscoveryCache(settings.derived_dir / CACHE_FILENAME)
 
@@ -4438,10 +4460,17 @@ async def main() -> None:
                 },
             )
 
-        # Denní setupy (#2055): každý průchod smyčky, i bez IBKR a při zavřeném trhu; běh
-        # ve vlákně dostane jen snímek, u kterých pipeline skončilo startovní doplnění barů
-        if daily_setups is not None and not daily_setup_job.running:
-            daily_setup_job.start(daily_setups.run, startup_backfills(pipelines))
+        # Denní setupy (#2055, #2056): každý průchod smyčky, i bez IBKR a při zavřeném trhu.
+        # Běh ve vlákně dostane jen snímky: stav startovního doplnění a kontrakt běžících
+        # pipeline a historii kontraktů staženou do této chvíle. Vrátí, kterou historii
+        # potřebuje příště; tu čte úloha asyncio na pozadí, cyklus na ni nečeká
+        if daily_setups is not None and roll_history is not None and not daily_setup_job.running:
+            history_needs = daily_setup_job.take_result()
+            if history_needs is not None:
+                roll_history.request(history_needs)
+            daily_setup_job.start(
+                daily_setups.run, pipeline_views(pipelines), roll_history.snapshot()
+            )
 
         # OI archiv po dávkách ve zbytku minuty (#1646) — až po sweepech a statusu,
         # aby dávka nikdy neběžela souběžně se sweepem a nezdržela další cyklus.

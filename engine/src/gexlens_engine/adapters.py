@@ -12,7 +12,7 @@ import time
 from typing import Any, cast
 
 import httpx
-from ib_async import IB, Contract, FuturesOption, Option, RealTimeBarList
+from ib_async import IB, Contract, Future, FuturesOption, Option, RealTimeBarList
 
 from gexlens_engine.ibkr.discovery import OptionContractSpec
 from gexlens_engine.ibkr.lines import LineGauge
@@ -343,6 +343,121 @@ class IbHistoricalClient:
             bars.append(
                 Bar(
                     ts=ts.astimezone(dt.UTC),
+                    open=item.open,
+                    high=item.high,
+                    low=item.low,
+                    close=item.close,
+                    volume=float(item.volume),
+                )
+            )
+        return bars
+
+
+class ContractHistoryError(RuntimeError):
+    """IBKR historii kontraktu nevydal: dotaz skončil chybou nebo kontrakt nezná."""
+
+
+class IbContractHistoryClient:
+    """Minutová historie kontraktu podle kontraktního měsíce, i po expiraci (#2056).
+
+    Zdroj pro ověření přepnutí kontraktu denního setupu (ADR-0064 bod 5): 1min `TRADES` bary
+    starého i nového kontraktu za den UTC. Kontrakt po expiraci se hledá s `includeExpired`
+    jako v `scripts/backfill_bars.py`. Dotazy linky nečerpají a rate limit drží `PacingGuard`
+    nad klientem (`ibkr/contract_history.ContractHistoryReader`).
+
+    Prázdný výsledek znamená, že kontrakt ten den žádný bar nemá. ib_async ale dotaz ukončený
+    chybou IBKR vrací také jako prázdný seznam, a ověření by z něj minuty přiřadilo špatně.
+    Chybu k vlastnímu `reqId` proto klient čte z `errorEvent` a mění ji ve výjimku. Den bez
+    barů IBKR chybou nehlásí: startovní doplnění barů se na prázdné dny ptá při každém startu
+    a v logu enginu 9. 11. až 25. 12. 2026 není chyba 162 ani jednou.
+    """
+
+    _REQUEST_TIMEOUT_S = 60.0
+    #: Kódy, které ib_async bere jako varování a dotaz jimi nekončí (`Wrapper.error`): zprávy
+    #: HMDS k dotazu (165), validace (321) a stav datových farem (2100 až 2199)
+    _WARNING_CODES = frozenset({165, 321})
+    #: Burza kvartálních futures ES a NQ; jiné instrumenty denní setup nemá
+    _EXCHANGE = "CME"
+
+    def __init__(self, ib: IB) -> None:
+        self._ib = ib
+        self._contracts: dict[tuple[str, str], Contract] = {}
+
+    async def _contract(self, symbol: str, contract_month: str) -> Contract:
+        key = (symbol_root(symbol), contract_month)
+        known = self._contracts.get(key)
+        if known is not None:
+            return known
+        template = Future(
+            key[0], lastTradeDateOrContractMonth=contract_month, exchange=self._EXCHANGE
+        )
+        template.includeExpired = True
+        details = await asyncio.wait_for(
+            self._ib.reqContractDetailsAsync(template), timeout=QUALIFY_TIMEOUT_S
+        )
+        contract = details[0].contract if details else None
+        if contract is None:
+            raise ContractHistoryError(f"Kontrakt {key[0]} {contract_month} IBKR nezná")
+        # Historii kontraktu po expiraci vydá IBKR jen s tímto příznakem
+        contract.includeExpired = True
+        self._contracts[key] = contract
+        return contract
+
+    async def fetch_day_bars(self, symbol: str, contract_month: str, day: dt.date) -> list[Bar]:
+        """1min bary kontraktu za den UTC; chyba nebo timeout dotazu je výjimka."""
+        contract = await self._contract(symbol, contract_month)
+        midnight_after = dt.datetime.combine(
+            day + dt.timedelta(days=1), dt.time(0, 0), tzinfo=dt.UTC
+        )
+        # Jako `IbHistoricalClient`: okno v sekundách (#400) a dnešek do teď (HMDS odmítá
+        # `endDateTime` v budoucnosti)
+        end: dt.datetime | str = "" if midnight_after >= dt.datetime.now(dt.UTC) else midnight_after
+        errors: list[tuple[int, int, str]] = []
+
+        def on_error(req_id: int, code: int, message: str, _contract: object) -> None:
+            errors.append((req_id, code, message))
+
+        self._ib.errorEvent += on_error
+        try:
+            # Vlastní timeout knihovny je vypnutý: po něm by vrátila prázdný seznam
+            raw = await asyncio.wait_for(
+                self._ib.reqHistoricalDataAsync(
+                    contract,
+                    endDateTime=end,
+                    durationStr="86400 S",
+                    barSizeSetting="1 min",
+                    whatToShow="TRADES",
+                    useRTH=False,
+                    formatDate=2,
+                    timeout=0,
+                ),
+                timeout=self._REQUEST_TIMEOUT_S,
+            )
+        finally:
+            self._ib.errorEvent -= on_error
+        failed = [
+            (code, message)
+            for req_id, code, message in errors
+            if req_id == raw.reqId and code not in self._WARNING_CODES and not 2100 <= code < 2200
+        ]
+        if failed:
+            code, message = failed[0]
+            raise ContractHistoryError(
+                f"Historie {contract.localSymbol} za {day}: IBKR chyba {code} ({message})"
+            )
+        bars: list[Bar] = []
+        for item in raw:
+            ts = item.date
+            if not isinstance(ts, dt.datetime):
+                continue  # denní bar (date) sem nepatří
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.UTC)
+            ts = ts.astimezone(dt.UTC)
+            if ts.date() != day:
+                continue
+            bars.append(
+                Bar(
+                    ts=ts,
                     open=item.open,
                     high=item.high,
                     low=item.low,

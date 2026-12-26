@@ -303,3 +303,26 @@ class MockHistoricalClient:
             )
             for i in range(self.bars_per_day)
         ]
+
+
+class MockContractHistoryClient:
+    """Mock minutové historie kontraktů pro ověření přepnutí kontraktu (#2056).
+
+    `histories` drží 1min bary podle (symbol, kontraktní měsíc); den bez barů vrací prázdný
+    seznam (kontrakt ten den neobchodoval). `unavailable` = True simuluje IBKR, který historii
+    nevydá (odpojení, výpadek farmy): dotaz končí výjimkou jako v produkčním klientovi.
+    """
+
+    def __init__(self, histories: dict[tuple[str, str], Sequence[Bar]] | None = None) -> None:
+        self.histories = dict(histories or {})
+        self.unavailable = False
+        self.calls: list[tuple[str, str, dt.date]] = []
+
+    async def fetch_day_bars(self, symbol: str, contract_month: str, day: dt.date) -> list[Bar]:
+        self.calls.append((symbol, contract_month, day))
+        await asyncio.sleep(0)
+        if self.unavailable:
+            raise ConnectionError("mock: IBKR historii nevydal")
+        return [
+            bar for bar in self.histories.get((symbol, contract_month), ()) if bar.ts.date() == day
+        ]
