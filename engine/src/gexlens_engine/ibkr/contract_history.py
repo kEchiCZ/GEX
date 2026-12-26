@@ -57,6 +57,19 @@ class DayHistory:
     fetched_at: dt.datetime
 
 
+@dataclass(frozen=True)
+class HistorySnapshot:
+    """Neměnný snímek čtečky pro běh úlohy ve vlákně."""
+
+    loaded: Mapping[HistoryKey, DayHistory] = MappingProxyType({})
+    #: Proč se požadovaný den zatím stáhnout nepovedlo; čtečka to zkouší znovu
+    failed: Mapping[HistoryKey, str] = MappingProxyType({})
+
+
+#: Proč čtečka den nečte, když spojení s IBKR není
+OFFLINE = "spojení s IBKR není"
+
+
 class HistoryBar(Protocol):
     """Bar historie, jak ho vrací klient (`ibkr.underlying.Bar`)."""
 
@@ -97,7 +110,8 @@ class ContractHistoryReader:
         self._wanted: dict[HistoryKey, dt.datetime] = {}
         self._loaded: dict[HistoryKey, DayHistory] = {}
         self._task: asyncio.Task[None] | None = None
-        #: Co se naposledy nepovedlo; loguje se jen změna
+        #: Proč se den naposledy stáhnout nepovedlo; loguje se jen změna, stav symbolu to
+        #: ukazuje jako důvod čekání
         self._failed: dict[HistoryKey, str] = {}
         self._offline = False
 
@@ -120,9 +134,11 @@ class ContractHistoryReader:
         if self._missing() and (self._task is None or self._task.done()):
             self._task = asyncio.create_task(self._read(), name="Historie kontraktů (#2056)")
 
-    def snapshot(self) -> Mapping[HistoryKey, DayHistory]:
-        """Neměnný snímek stažené historie pro běh úlohy ve vlákně."""
-        return MappingProxyType(dict(self._loaded))
+    def snapshot(self) -> HistorySnapshot:
+        """Neměnný snímek stažené historie a nepovedených dotazů pro běh úlohy ve vlákně."""
+        return HistorySnapshot(
+            MappingProxyType(dict(self._loaded)), MappingProxyType(dict(self._failed))
+        )
 
     async def drain(self) -> None:
         """Počká, až doběhne rozpracované čtení (testy; produkce na čtení nečeká)."""
@@ -141,6 +157,8 @@ class ContractHistoryReader:
                 if not self._offline:
                     self._offline = True
                     logger.info("Historie kontraktů pro ověření rollu čeká na spojení s IBKR")
+                for waiting in self._missing():
+                    self._failed[waiting] = OFFLINE
                 return
             self._offline = False
             symbol, contract, day = key

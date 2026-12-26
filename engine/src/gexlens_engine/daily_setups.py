@@ -32,7 +32,6 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from types import MappingProxyType
 from typing import Protocol
 
 from gexlens_engine.compute import daily_setup_rolls as dr
@@ -41,14 +40,14 @@ from gexlens_engine.compute.settle import next_trading_session
 from gexlens_engine.compute.setups import SetupParams
 from gexlens_engine.ibkr.contract_history import (
     ContractHistoryReader,
-    DayHistory,
-    HistoryKey,
     HistoryNeed,
+    HistorySnapshot,
 )
 from gexlens_engine.storage.daily_setups_store import (
     DailySetupRepository,
     KnownRoll,
     RollRow,
+    RollVerification,
     SeriesStatus,
     TradeRow,
     rows_after,
@@ -83,7 +82,7 @@ HALT_ERROR = "error"
 #: (symbol, začátek, konec) → uložené minuty se `začátek ≤ ts < konec`, vzestupně
 MinuteReader = Callable[[str, dt.datetime, dt.datetime], Sequence[ds.StoredMinute]]
 
-_NO_HISTORY: Mapping[HistoryKey, DayHistory] = MappingProxyType({})
+_NO_HISTORY = HistorySnapshot()
 
 
 def partition_reader(derived_dir: Path) -> MinuteReader:
@@ -151,7 +150,7 @@ def pipeline_views(pipelines: Mapping[str, _PipelineLike]) -> dict[str, Pipeline
 
 
 #: Jeden průchod úlohy pro `BackgroundJob`: snímek pipeline a snímek stažené historie
-DailySetupPass = Callable[[Mapping[str, PipelineView], Mapping[HistoryKey, DayHistory]], None]
+DailySetupPass = Callable[[Mapping[str, PipelineView], HistorySnapshot], None]
 
 
 def daily_setup_pass(
@@ -164,9 +163,7 @@ def daily_setup_pass(
     historii má. Minutový cyklus nečeká na nic z toho.
     """
 
-    def one_pass(
-        pipelines: Mapping[str, PipelineView], histories: Mapping[HistoryKey, DayHistory]
-    ) -> None:
+    def one_pass(pipelines: Mapping[str, PipelineView], histories: HistorySnapshot) -> None:
         needs = job.run(pipelines, histories)
         loop.call_soon_threadsafe(history.request, needs)
 
@@ -255,7 +252,7 @@ def _midnight_after(day: dt.date) -> dt.datetime:
 
 
 def _histories(
-    histories: Mapping[HistoryKey, DayHistory],
+    histories: HistorySnapshot,
     wanted: Sequence[HistoryNeed],
     contracts: tuple[str, str],
 ) -> tuple[dict[dt.datetime, dr.HistoryMinute], dict[dt.datetime, dr.HistoryMinute]] | None:
@@ -266,11 +263,28 @@ def _histories(
     """
     merged: dict[str, dict[dt.datetime, dr.HistoryMinute]] = {contracts[0]: {}, contracts[1]: {}}
     for need in wanted:
-        history = histories.get(need.key)
+        history = histories.loaded.get(need.key)
         if history is None or history.fetched_at < need.until:
             return None
         merged[need.contract].update(history.bars)
     return merged[contracts[0]], merged[contracts[1]]
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """Proč symbol čeká; `detail` je text pro blok (u ověření rollu poslední chyba čtení)."""
+
+    reason: str
+    detail: str | None = None
+
+
+def _missing_detail(histories: HistorySnapshot, wanted: Sequence[HistoryNeed]) -> str | None:
+    """Proč se první chybějící den historie nepovedlo stáhnout; None = jen se ještě nečetl."""
+    for need in sorted(wanted, key=lambda need: need.key):
+        message = histories.failed.get(need.key)
+        if message is not None:
+            return f"historie {need.contract} za {need.day}: {message}"[:500]
+    return None
 
 
 @dataclass(frozen=True)
@@ -323,7 +337,7 @@ class DailySetupJob:
     def run(
         self,
         pipelines: Mapping[str, PipelineView],
-        histories: Mapping[HistoryKey, DayHistory] = _NO_HISTORY,
+        histories: HistorySnapshot = _NO_HISTORY,
     ) -> list[HistoryNeed]:
         """Jeden běh: zjistí přepnutí kontraktu, uzavře skončené dny a spočítá náhled.
 
@@ -331,7 +345,7 @@ class DailySetupJob:
         kontraktů stažená do této chvíle. Vrací, kterou historii ověření přepnutí potřebuje
         příště; co ve výčtu není, smí čtečka zahodit. Chyba jednoho symbolu druhý nezastaví.
         """
-        needs: dict[HistoryKey, HistoryNeed] = {}
+        needs: dict[tuple[str, str, dt.date], HistoryNeed] = {}
         for symbol in self._symbols:
             try:
                 for need in self._run_symbol(symbol, pipelines.get(symbol), histories):
@@ -348,7 +362,7 @@ class DailySetupJob:
         self,
         symbol: str,
         pipeline: PipelineView | None,
-        histories: Mapping[HistoryKey, DayHistory],
+        histories: HistorySnapshot,
     ) -> list[HistoryNeed]:
         first_run = self._first_run_at()
         series = self._series.get(symbol)
@@ -365,14 +379,13 @@ class DailySetupJob:
         if pipeline.contract is None:
             self._save_status(symbol, series, "waiting", WAIT_NO_CONTRACT)
             return []
-        rolls = roll_inputs(self._detect(symbol, pipeline.contract))
-        if rolls.start is None:
-            raise ValueError(f"Tabulka přepnutí {symbol} nemá po zjištění kontraktu žádný řádek")
+        rows = self._detect(symbol, pipeline.contract)
+        rolls = roll_inputs(rows)
         needs: list[HistoryNeed] = []
-        waiting: str | None = None
+        waiting: _Waiting | None = None
         if rolls.halt is None:
             waiting, rolls = self._close_days(
-                symbol, series, rolls, pipeline.backfill_done, first_run, histories, needs
+                symbol, series, rows, pipeline.backfill_done, first_run, histories, needs
             )
         if rolls.halt is not None:
             self._save_status(symbol, series, "halted", HALT_ROLL, rolls.halt)
@@ -385,14 +398,17 @@ class DailySetupJob:
                 # náhled se nepočítá a starý se nedrží
                 last = series.status
                 shown = (last.evaluated_to if last is not None else None, None)
-                waiting = waiting or WAIT_ROLL
+                waiting = waiting or _Waiting(WAIT_ROLL)
             else:
                 preview, evaluated_to = self._preview(symbol, series, rolls)
                 shown = (evaluated_to, preview)
                 series.previewed_at = now
-        self._save_status(
-            symbol, series, "running" if waiting is None else "waiting", waiting, shown=shown
-        )
+        if waiting is None:
+            self._save_status(symbol, series, "running", shown=shown)
+        else:
+            self._save_status(
+                symbol, series, "waiting", waiting.reason, waiting.detail, shown=shown
+            )
         return needs
 
     def _detect(self, symbol: str, contract: str) -> list[RollRow]:
@@ -432,16 +448,17 @@ class DailySetupJob:
         self,
         symbol: str,
         series: _Series,
-        rolls: RollInputs,
+        rows: Sequence[RollRow],
         backfill_done: bool,
         first_run: dt.datetime,
-        histories: Mapping[HistoryKey, DayHistory],
+        histories: HistorySnapshot,
         needs: list[HistoryNeed],
-    ) -> tuple[str | None, RollInputs]:
-        """Uzavře po řadě skončené dny; vrací důvod, proč některý čeká, a řádky přepnutí
+    ) -> tuple[_Waiting | None, RollInputs]:
+        """Uzavře po řadě skončené dny; vrací, proč některý čeká, a co platí z řádků přepnutí
         po případném ověření."""
+        rolls = roll_inputs(rows)
         if rolls.start is None:
-            raise ValueError(f"Řada {symbol} nemá začátek")
+            raise ValueError(f"Tabulka přepnutí {symbol} nemá po zjištění kontraktu žádný řádek")
         closed = series.state.closed
         day = rolls.start if closed is None else next_trading_session(closed)
         now = self._clock()
@@ -455,7 +472,7 @@ class DailySetupJob:
             # Rozhodnutí vlastníka z 26. 12. 2026 (B, potom 2 A): po založení pipeline počkat
             # na doplněné minuty. Bez nich se uzavírá jen v posledním průchodu smyčky před
             # vstupní minutou; po ní se čeká dál a strop dá až další vstupní minuta
-            return WAIT_BACKFILL, rolls
+            return _Waiting(WAIT_BACKFILL), rolls
         cost_at = self._cost_at(symbol)
         while day < current:
             minutes = self._read(symbol, *ds.day_segment(day))
@@ -464,13 +481,23 @@ class DailySetupJob:
             if now < ds.decision_time(day):
                 return None, rolls
             active = rolls.active
+            verification: RollVerification | None = None
             if active is not None and (
                 rolls.verified_through is None or day > rolls.verified_through
             ):
-                # Od zjištění přepnutí do konce ověřování se den před použitím minut ověří
-                if not self._verify(symbol, active, day, minutes, histories, needs, now):
-                    return WAIT_ROLL, roll_inputs(self._repository.rolls(symbol))
-                rolls = roll_inputs(self._repository.rolls(symbol))
+                # Od zjištění přepnutí do konce ověřování se den před použitím minut ověří.
+                # Výsledek se zapíše až s uzavřením dne, jednou transakcí
+                wanted: list[HistoryNeed] = []
+                verification = self._verify(symbol, active, day, minutes, histories, wanted, now)
+                if verification is None:
+                    needs.extend(wanted)
+                    waiting = _Waiting(WAIT_ROLL, _missing_detail(histories, wanted))
+                    return waiting, roll_inputs(self._repository.rolls(symbol))
+                rows = [
+                    verification.applied(day) if row.new_contract == active.new_contract else row
+                    for row in rows
+                ]
+                rolls = roll_inputs(rows)
             before = series.state
             if day < ds.MEASUREMENT_START:
                 # Jen historie ATR: bar bez rozhodnutí, řada začíná bez pozice
@@ -493,9 +520,17 @@ class DailySetupJob:
                     closed_at=None if ds.bar_end(day) < first_run else now,
                 )
             self._repository.close_day(
-                symbol, day, before=before, result=result, computed_at=now, started_at=first_run
+                symbol,
+                day,
+                before=before,
+                result=result,
+                computed_at=now,
+                started_at=first_run,
+                verification=verification,
             )
             self._remember(series, result)
+            if verification is not None:
+                self._log_verification(symbol, day, verification)
             self._log_day(symbol, day, result)
             day = next_trading_session(day)
         return None, rolls
@@ -507,35 +542,37 @@ class DailySetupJob:
         row: RollRow,
         day: dt.date,
         minutes: Sequence[ds.StoredMinute],
-        histories: Mapping[HistoryKey, DayHistory],
-        needs: list[HistoryNeed],
+        histories: HistorySnapshot,
+        wanted: list[HistoryNeed],
         now: dt.datetime,
-    ) -> bool:
-        """Ověří den `day` pod přepnutím `row` a výsledek zapíše; False = den ověřit nejde.
+    ) -> RollVerification | None:
+        """Ověří den `day` pod přepnutím `row`; None = den zatím ověřit nejde.
 
-        Den nejde ověřit, dokud chybí historie kontraktů (požadavky jdou do `needs` a další běh
-        to zkusí znovu), nebo když mezeru nejde změřit (záznam symbolu potom stojí s důvodem).
+        Nic nezapisuje: výsledek jde do záznamu s uzavřením dne. Do `wanted` dává historii,
+        kterou ověření potřebuje. Den nejde ověřit, dokud některá chybí (další běh to zkusí
+        znovu), nebo když mezeru nejde změřit; potom zapíše důvod a záznam symbolu stojí.
         """
         if row.old_contract is None:
             raise ValueError(f"Výchozí stav {symbol} {row.new_contract} se neověřuje")
         contracts = (row.old_contract, row.new_contract)
         start, end = ds.day_segment(day)
         stored = [minute for minute in minutes if start <= minute.ts < end]
-        wanted = [
+        wanted.extend(
             HistoryNeed(symbol, contract, utc_day, min(end, _midnight_after(utc_day)))
             for utc_day in sorted({minute.ts.date() for minute in stored})
             for contract in contracts
-        ]
+        )
         loaded = _histories(histories, wanted, contracts)
         if loaded is None:
-            needs.extend(wanted)
-            return False
+            return None
         result = dr.verify_day(row.assigned, stored, *loaded)
         boundary, gap = result.boundary, None
         if boundary is not None and boundary == row.boundary_ts and row.gap is not None:
             gap = row.gap
         elif boundary is not None:
-            differences: list[float] | None = []
+            # Mezera: od dne hranice zpět, den UTC po dni, dokud se nenajde 60 společných
+            # minut nebo neskončí okno 96 hodin
+            differences: list[float] = []
             old: dict[dt.datetime, dr.HistoryMinute] = {}
             new: dict[dt.datetime, dr.HistoryMinute] = {}
             for utc_day in dr.gap_days(boundary):
@@ -544,16 +581,12 @@ class DailySetupJob:
                 wanted.extend(span)
                 found = _histories(histories, span, contracts)
                 if found is None:
-                    differences = None
-                    break
+                    return None
                 old.update(found[0])
                 new.update(found[1])
                 differences = dr.common_differences(boundary, old, new)
                 if len(differences) == dr.GAP_MINUTES:
                     break
-            if differences is None:
-                needs.extend(wanted)
-                return False
             gap = dr.roll_gap(differences)
             if gap is None:
                 reason = (
@@ -563,41 +596,49 @@ class DailySetupJob:
                 )
                 self._repository.halt_roll(symbol, row.new_contract, reason)
                 logger.warning("Denní setup %s: %s, záznam stojí", symbol, reason)
-                return False
+                wanted.clear()
+                return None
         # Ověřování končí prvním dnem, který skončil po zjištění a ve kterém nebo před kterým
         # leží hranice
         done = boundary is not None and ds.bar_end(day) > row.detected_at
-        self._repository.save_roll_verification(
-            row,
-            day=day,
+        return RollVerification(
+            row=row,
             assigned=result.runs,
             excluded=result.excluded,
             boundary_ts=boundary,
             gap=gap,
             verified_at=now if done else None,
         )
-        if result.excluded:
+
+    def _log_verification(self, symbol: str, day: dt.date, verification: RollVerification) -> None:
+        """Co ověření dne zapsalo: vyřazené minuty jako WARNING, konec ověřování jako INFO."""
+        row = verification.row
+        if verification.excluded:
             logger.warning(
                 "Denní setup %s %s: %d minut jiného kontraktu se nepoužije (%s až %s UTC,"
-                " z toho %d nesedí na %s ani %s); bar ponese příznak neúplný",
+                " přepnutí %s → %s); bar ponese příznak neúplný",
                 symbol,
                 day,
-                len(result.excluded),
-                f"{result.excluded[0]:%Y-%m-%dT%H:%M}",
-                f"{result.excluded[-1]:%Y-%m-%dT%H:%M}",
-                result.foreign,
-                *contracts,
+                len(verification.excluded),
+                f"{verification.excluded[0]:%Y-%m-%dT%H:%M}",
+                f"{verification.excluded[-1]:%Y-%m-%dT%H:%M}",
+                row.old_contract,
+                row.new_contract,
             )
-        if done and boundary is not None and gap is not None:
+        if (
+            verification.verified_at is not None
+            and verification.boundary_ts is not None
+            and verification.gap is not None
+        ):
             logger.info(
                 "Denní setup %s: přepnutí %s → %s ověřeno dnem %s, hranice %s UTC, mezera %+.2f b",
                 symbol,
-                *contracts,
+                row.old_contract,
+                row.new_contract,
                 day,
-                f"{boundary:%Y-%m-%dT%H:%M}",
-                gap,
+                f"{verification.boundary_ts:%Y-%m-%dT%H:%M}",
+                verification.gap,
             )
-        return True
 
     def _preview(
         self, symbol: str, series: _Series, rolls: RollInputs

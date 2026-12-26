@@ -277,9 +277,9 @@ Varianta B, přesně:
 - Dokud pipeline symbolu neběží nebo expiraci svého kontraktu nezná, úloha symbol nevyhodnocuje:
   neví, který kontrakt se měří.
 - Kontrakt se mění jen dopředu. Sleduje-li pipeline starší kontrakt než poslední zapsaný (změna
-  `front_roll_days`), záznam symbolu stojí s důvodem. Důvod se zapíše do řádku přepnutí a zůstává
-  tam, i když pipeline zase sleduje zapsaný kontrakt: minuty uložené mezitím jsou ze staršího
-  kontraktu a po konci ověřování je úloha nepozná. Sám se záznam nerozjede (níže „Záznam stojí“).
+  `front_roll_days`), záznam symbolu stojí s důvodem. Důvod se zapíše do řádku přepnutí a ve
+  fázi 2c tam zůstává, i když pipeline zase sleduje zapsaný kontrakt: minuty uložené mezitím
+  jsou ze staršího kontraktu a po konci ověřování je úloha nepozná (níže „Záznam stojí“).
 - Proč ne jinde: `discovery_cache.json` se přepisuje jen po úspěšném IBKR discovery řetězu, takže
   po startu bez IBKR drží starý kontrakt. Jednorázový zápis uvnitř zakládání pipeline by se při
   výpadku PG ztratil a úloha by o přepnutí nevěděla. Porovnání před každým použitím minut se
@@ -361,12 +361,20 @@ Varianta B, přesně:
   dnů, které se ověřují (naživo den přepnutí).
 - **Záznam stojí** jen ve dvou případech, pokaždé s důvodem v bloku: mezeru nejde změřit (méně než
   5 společných minut), nebo pipeline sleduje starší kontrakt než poslední zapsaný. Důvod nese
-  řádek přepnutí (`halt_reason`) a úloha ho sama nemaže: ani jeden případ se sám nespraví
-  (historie IBKR se nezmění, minuty ze staršího kontraktu v particích zůstanou). Ven vede jen
-  zásah session na výslovnou výzvu vlastníka: dohledat příčinu, rozhodnout o dotčených dnech
-  a důvod z řádku odstranit. V běžném provozu se nečeká ani jeden: první by chtěl, aby se oba
-  kontrakty za 96 hodin před hranicí nepotkaly ani v pěti minutách, druhý změnu
-  `front_roll_days`.
+  řádek přepnutí (`halt_reason`).
+- **Cesta ven ze stojícího záznamu rozhodnutá není.** Rozhodnutí z 19. a 20. 12. 2026 říkají jen
+  „záznam stojí s důvodem“. Fáze 2c (#2056) k tomu nic nepřidává: úloha důvod zapíše a sama ho
+  nemaže, protože ani jeden případ se sám nespraví (historie IBKR se nezmění, minuty ze staršího
+  kontraktu v particích zůstanou). Do rozhodnutí vlastníka tedy vede ven jen zásah session na
+  jeho výslovnou výzvu: dohledat příčinu, rozhodnout o dotčených dnech a důvod z řádku odstranit.
+  Otázka je v #2039 (zapsáno 26. 12. 2026). Kdy to nastane:
+  - mezeru nejde změřit, když se oba kontrakty za 96 hodin před hranicí nepotkají ani v pěti
+    minutách. Hranice je první uložená minuta nového kontraktu a starý kontrakt se obchoduje do
+    expirace (osm dnů po dni rollu). Po výpadku enginu přes roll doplní start nejvýš
+    `bars_backfill_days` dnů (výchozí 14), takže k tomu dojde až po výpadku delším než zhruba
+    26 dnů ode dne rollu; totéž po výpadku přes dva rolly, kdy se zapíše jediný řádek (poslední
+    zapsaný → aktuální kontrakt);
+  - pipeline sleduje starší kontrakt jen po snížení `front_roll_days` v týdnu rollu.
 - Známé omezení: pravidlo rozhoduje počtem minut a den po dni. Když za souvislým blokem minut
   jiného kontraktu přibylo do konce vyhodnocovaného dne méně minut starého kontraktu, než má blok
   (dva celé cizí dny před dny starého kontraktu, nebo cizí hodina ve dni s výpadkem, po které
@@ -384,12 +392,17 @@ Varianta B, přesně:
   minutami na špatné straně leží vždy na hraně úseku, takže úseky dávají stejnou hranici jako
   minuty samotné a minuty ani historie dřívějších dnů se znovu nečtou. Výsledek dne (úseky,
   vyřazené minuty dne, prozatímní hranice s mezerou, poslední ověřený den, případně konec
-  ověřování) se zapisuje jednou transakcí a den se uzavře až po ní.
+  ověřování) se zapisuje s uzavřením téhož dne jednou transakcí. Den, který ověření prošel, je
+  tak vždy i uzavřený: po chybě nebo pádu se ověří znovu z minut uložených v tu chvíli a nikdy
+  se neuzavře bez ověření.
 - **Co uzavřený den vyřadil, zůstává.** Posune-li se prozatímní hranice s dalším dnem, bary už
   uzavřených dnů se nemění (bod 7); vyřazené minuty v řádku jen přibývají.
-- **Více přepnutí najednou** (záznam založený až po dalším rollu, nebo engine vypnutý přes dva):
-  ověřuje se po řadě, vždy první řádek bez konce ověřování. Dny do konce dřívějšího ověřování
-  patří dřívějšímu přepnutí a pod dalším se neověřují.
+- **Více přepnutí čekajících na ověření** (záznam založený až po dalším rollu: prosincové je
+  doplněné a další zjistí první běh): ověřuje se po řadě, vždy první řádek bez konce ověřování.
+  Dny do konce dřívějšího ověřování patří dřívějšímu přepnutí a pod dalším se neověřují. Po řadě
+  jdou jen řádky, které v tabulce jsou: engine vypnutý přes dva rolly zapíše jediný řádek
+  (poslední zapsaný → aktuální kontrakt), mezera proti dávno expirovanému kontraktu se nezměří
+  a záznam stojí.
 - **Historie se čte jen pro dny UTC s uloženými minutami** ověřovaného dne a pro oba kontrakty.
   Den bez uložených minut dotaz nestojí a ověří se hned.
 - **Prázdná historie není totéž co nevydaná.** Kontrakt, který v daný den UTC nemá žádný bar
@@ -400,7 +413,11 @@ Varianta B, přesně:
   barů se při každém startu ptá na 15 po sobě jdoucích dnů, tedy i na soboty: v uložených
   logách enginu (9. 11. až 25. 12. 2026, řádky `Backfill … N dní` a `Backfill … selhal`) má 224
   jeho souhrnů dohromady 654 dnů bez barů, výjimkou (timeout, odpojení) jich skončilo nejvýš 222
-  a chyba 162 v logu není ani jednou. Na živém IBKR to potvrdí první běh ve fázi 5.
+  a chyba 162 v logu není ani jednou. Na živém IBKR to pro obchodovaný kontrakt potvrdí první
+  běh ve fázi 5. Na den po posledním obchodním dni kontraktu se klient neptá vůbec (bar tam být
+  nemůže), takže na odpovědi IBKR pro expirovaný kontrakt nic nestojí.
+- **Proč symbol čeká, je vidět.** Poslední chybu čtení (nebo „spojení s IBKR není“) nese stav
+  symbolu v poli `detail` vedle důvodu „čeká na ověření rollu“.
 - **Mezera se hledá od dne hranice zpět**, den UTC po dni, dokud se nenajde 60 společných minut
   nebo neskončí okno 96 hodin. Den hranice je stažený už pro přiřazení, takže běžný roll další
   dotaz nestojí.

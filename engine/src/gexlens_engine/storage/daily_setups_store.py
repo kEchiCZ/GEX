@@ -7,8 +7,8 @@
 - `daily_setup_trades`: řádek za signál (varianta × verze definice × symbol × den signálu),
   obchod i neprovedený signál.
 - `daily_setup_rolls`: přepnutí kontraktu s hranicí, mezerou a vyřazenými minutami. Řádek
-  zapisuje zjištění přepnutí (`record_contract`), výsledek ověření každého dne jedna transakce
-  (`save_roll_verification`); po konci ověřování se hranice a mezera nemění.
+  zapisuje zjištění přepnutí (`record_contract`); výsledek ověření dne se zapisuje s uzavřením
+  téhož dne jednou transakcí (`close_day`). Po konci ověřování se hranice a mezera nemění.
 - `daily_setup_state`: stav řady symbolu. Kontrolní stav po posledním uzavřeném dni, ze kterého
   úloha po restartu pokračuje, a k němu stav pro blok (běží, čeká, stojí s důvodem), čas poslední
   vyhodnocené minuty a náhled neuzavřeného dne.
@@ -202,6 +202,43 @@ class RollRow:
     halt_reason: str | None
     #: Úseky přiřazených minut dnů, které ověřování prošlo
     assigned: tuple[Run, ...] = ()
+
+
+@dataclass(frozen=True)
+class RollVerification:
+    """Výsledek ověření jednoho dne pod přepnutím `row`; zapisuje se s uzavřením toho dne."""
+
+    #: Řádek, ze kterého ověření vyšlo
+    row: RollRow
+    assigned: tuple[Run, ...]
+    #: Minuty vyřazené tímto dnem; připojí se k dřívějším, které se nemění
+    excluded: tuple[dt.datetime, ...]
+    #: Prozatímní hranice a mezera; zapisují se spolu
+    boundary_ts: dt.datetime | None
+    gap: float | None
+    #: Konec ověřování: hranice a mezera se potom nemění
+    verified_at: dt.datetime | None
+
+    def __post_init__(self) -> None:
+        if (self.boundary_ts is None) != (self.gap is None):
+            raise ValueError(
+                f"Hranice a mezera se zapisují spolu (hranice {self.boundary_ts},"
+                f" mezera {self.gap})"
+            )
+        if self.verified_at is not None and self.boundary_ts is None:
+            raise ValueError("Ověřování nejde ukončit bez hranice")
+
+    def applied(self, day: dt.date) -> RollRow:
+        """Řádek přepnutí, jak vypadá po zápisu ověření dne `day`."""
+        return replace(
+            self.row,
+            verified_through=day,
+            assigned=self.assigned,
+            excluded=tuple(sorted({*self.row.excluded, *self.excluded})),
+            boundary_ts=self.boundary_ts,
+            gap=self.gap,
+            verified_at=self.verified_at,
+        )
 
 
 @dataclass(frozen=True)
@@ -673,54 +710,38 @@ class DailySetupRepository:
                 written.append(roll)
         return written
 
-    def save_roll_verification(
-        self,
-        row: RollRow,
-        *,
-        day: dt.date,
-        assigned: Sequence[Run],
-        excluded: Sequence[dt.datetime],
-        boundary_ts: dt.datetime | None,
-        gap: float | None,
-        verified_at: dt.datetime | None,
+    def _save_roll_verification(
+        self, conn: Connection, verification: RollVerification, day: dt.date
     ) -> None:
-        """Zapíše výsledek ověření dne `day` jednou transakcí.
+        """Zapíše výsledek ověření dne `day` do řádku přepnutí.
 
-        `row` je řádek, ze kterého ověření vyšlo. Zápis projde, jen když ověřování v záznamu
-        ještě běží a stojí na témže dni jako `row`; jinak `DailySetupConflict` a nezapíše se
-        nic. `excluded` jsou minuty vyřazené tímto dnem; připojí se k dřívějším, které se
-        nemění. `verified_at` ukončí ověřování: hranice a mezera se potom nemění.
+        Projde, jen když ověřování v záznamu ještě běží a stojí na témže dni jako řádek, ze
+        kterého ověření vyšlo; jinak `DailySetupConflict`.
         """
-        if (boundary_ts is None) != (gap is None):
-            raise ValueError(
-                f"Hranice a mezera se zapisují spolu (hranice {boundary_ts}, mezera {gap})"
-            )
-        if verified_at is not None and boundary_ts is None:
-            raise ValueError("Ověřování nejde ukončit bez hranice")
+        row = verification.row
+        after = verification.applied(day)
         table = daily_setup_rolls
         stands_on = (
             table.c.verified_through.is_(None)
             if row.verified_through is None
             else table.c.verified_through == row.verified_through
         )
-        merged = sorted({*row.excluded, *excluded})
-        with self._engine.begin() as conn:
-            changed = conn.execute(
-                update(table)
-                .where(table.c.symbol == row.symbol)
-                .where(table.c.new_contract == row.new_contract)
-                .where(table.c.verified_at.is_(None))
-                .where(table.c.halt_reason.is_(None))
-                .where(stands_on)
-                .values(
-                    verified_through=day,
-                    assigned=_runs_to_json(assigned),
-                    excluded=[_iso(ts) for ts in merged],
-                    boundary_ts=boundary_ts,
-                    gap=gap,
-                    verified_at=verified_at,
-                )
-            ).rowcount
+        changed = conn.execute(
+            update(table)
+            .where(table.c.symbol == row.symbol)
+            .where(table.c.new_contract == row.new_contract)
+            .where(table.c.verified_at.is_(None))
+            .where(table.c.halt_reason.is_(None))
+            .where(stands_on)
+            .values(
+                verified_through=day,
+                assigned=_runs_to_json(after.assigned),
+                excluded=[_iso(ts) for ts in after.excluded],
+                boundary_ts=after.boundary_ts,
+                gap=after.gap,
+                verified_at=after.verified_at,
+            )
+        ).rowcount
         if changed != 1:
             raise DailySetupConflict(
                 f"{row.symbol}: ověřování přepnutí na {row.new_contract} v záznamu neběží"
@@ -749,6 +770,7 @@ class DailySetupRepository:
         result: DayResult,
         computed_at: dt.datetime,
         started_at: dt.datetime,
+        verification: RollVerification | None = None,
     ) -> None:
         """Zapíše uzavření dne jednou transakcí: bar, řádky signálů a stav řady po něm.
 
@@ -756,11 +778,17 @@ class DailySetupRepository:
         jen když je to i poslední uzavřený den v záznamu; nové řádky se vkládají a stávající
         se mění jen ze stavu `pending` nebo `open`. Jinak `DailySetupConflict` a nezapíše se nic.
         `started_at` (první běh úlohy) se zapíše jen s novým řádkem stavu symbolu.
+
+        `verification` je výsledek ověření přepnutí kontraktu pro tento den. Zapisuje se v téže
+        transakci: den, který ověření prošel, je vždy i uzavřený, takže po chybě nebo pádu se
+        ověří znovu z minut uložených v tu chvíli a nikdy se neuzavře bez ověření.
         """
         if result.state.closed != day:
             raise ValueError(f"Výsledek je po dni {result.state.closed}, zapisuje se den {day}")
         rows, known = day_rows(symbol, before, result)
         with self._engine.begin() as conn:
+            if verification is not None:
+                self._save_roll_verification(conn, verification, day)
             stored = conn.execute(
                 select(daily_setup_state.c.closed_day)
                 .where(daily_setup_state.c.symbol == symbol)

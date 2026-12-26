@@ -369,7 +369,8 @@ class IbContractHistoryClient:
     chybou IBKR vrací také jako prázdný seznam, a ověření by z něj minuty přiřadilo špatně.
     Chybu k vlastnímu `reqId` proto klient čte z `errorEvent` a mění ji ve výjimku. Den bez
     barů IBKR chybou nehlásí: startovní doplnění barů se při každém startu ptá i na soboty
-    a v logu enginu 9. 11. až 25. 12. 2026 není chyba 162 ani jednou (ADR-0064 bod 5).
+    a v logu enginu 9. 11. až 25. 12. 2026 není chyba 162 ani jednou (ADR-0064 bod 5). Na den
+    po posledním obchodním dni kontraktu se klient neptá vůbec.
     """
 
     _REQUEST_TIMEOUT_S = 60.0
@@ -406,6 +407,16 @@ class IbContractHistoryClient:
     async def fetch_day_bars(self, symbol: str, contract_month: str, day: dt.date) -> list[Bar]:
         """1min bary kontraktu za den UTC; chyba nebo timeout dotazu je výjimka."""
         contract = await self._contract(symbol, contract_month)
+        try:
+            last_day = dt.datetime.strptime(
+                str(contract.lastTradeDateOrContractMonth)[:8], "%Y%m%d"
+            ).date()
+        except ValueError:
+            last_day = None
+        if last_day is not None and day > last_day:
+            # Po posledním obchodním dni kontrakt bar mít nemůže: IBKR se na něj neptá, takže
+            # na jeho odpovědi pro expirovaný kontrakt (prázdno, nebo chyba) nic nestojí
+            return []
         midnight_after = dt.datetime.combine(
             day + dt.timedelta(days=1), dt.time(0, 0), tzinfo=dt.UTC
         )

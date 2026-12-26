@@ -60,6 +60,7 @@ from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.daily_setups import (
     DECEMBER_2026_ROLLS,
+    HALT_ERROR,
     HALT_ROLL,
     WAIT_ROLL,
     DailySetupJob,
@@ -70,11 +71,13 @@ from gexlens_engine.daily_setups import (
 )
 from gexlens_engine.discovery_cache import FrontFuture, tasty_discovery
 from gexlens_engine.ibkr.contract_history import (
+    OFFLINE,
     ROLL_HISTORY_PRIORITY,
     ContractHistoryReader,
     DayHistory,
     HistoryKey,
     HistoryNeed,
+    HistorySnapshot,
 )
 from gexlens_engine.ibkr.mock import MockContractHistoryClient
 from gexlens_engine.ibkr.pacing import PacingGuard
@@ -84,6 +87,7 @@ from gexlens_engine.storage.daily_setups_store import (
     DailySetupRepository,
     KnownRoll,
     RollRow,
+    RollVerification,
 )
 from gexlens_engine.tasty.symbols import TastyDefinitions, TastyExpiration, TastyFuture
 
@@ -94,6 +98,11 @@ TUE_8, WED_9, ROLL_DAY, FRI_11, MON_14 = (dt.date(2026, 12, day) for day in (8, 
 HOUR_1997 = [utc(2026, 11, 29, 23) + index * MINUTE for index in range(60)]
 AFTER_HOUR = [utc(2026, 11, 30) + index * MINUTE for index in range(90)]
 MONDAY = (4960.0, 5010.0, 4955.0, 5005.0)
+
+
+def flat_bar(ts: dt.datetime, price: float) -> Bar:
+    """Bar historie kontraktu s jednou cenou a nenulovým objemem."""
+    return Bar(ts, price, price, price, price, 10.0)
 
 
 class Tape:
@@ -439,7 +448,7 @@ def test_hodina_noveho_kontraktu_pred_hranici_se_vyradi_a_zaznam_bezi_dal(
     assert max(day for _, _, day in client.calls) == ROLL_DAY
     assert {contract for _, contract, _ in client.calls} == {OLD_C, NEW_C}
     assert all(day.weekday() != 5 for _, _, day in client.calls)  # sobota uložené minuty nemá
-    assert loop.reader.snapshot() == {}
+    assert loop.reader.snapshot().loaded == {}
 
 
 def test_bar_slozeny_nazivo_a_dopocteny_zpetne_vyjde_stejne_i_s_vyrazenymi_minutami(
@@ -495,11 +504,19 @@ def test_nedostupna_historie_znamena_cekani_a_pri_zavrenem_trhu_zadne_upozorneni
                 assert status_of(db) == ("waiting", WAIT_ROLL) and bars_of(db) == []
         calls = len(client.calls)
         assert calls > 0
+        # Proč symbol čeká, je vidět ve stavu pro blok
+        waiting = DailySetupRepository(db).status("ES")
+        assert waiting is not None and waiting.detail == (
+            f"historie {OLD_C} za 2026-10-28: ConnectionError: mock: IBKR historii nevydal"
+        )
 
         # Bez spojení s IBKR se čtečka neptá vůbec
         loop.connected = False
-        assert loop.step(views(ES=True)) != [] and len(client.calls) == calls
-        assert status_of(db) == ("waiting", WAIT_ROLL)
+        for _ in range(2):
+            assert loop.step(views(ES=True)) != [] and len(client.calls) == calls
+        offline = DailySetupRepository(db).status("ES")
+        assert offline is not None and (offline.status, offline.reason) == ("waiting", WAIT_ROLL)
+        assert offline.detail == f"historie {OLD_C} za 2026-10-28: {OFFLINE}"
     # Úloha ani čtečka nejsou hlídač dat: žádný alert, žádný push, v logu jen INFO
     assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
     assert "není k dispozici" in caplog.text and "čeká na spojení s IBKR" in caplog.text
@@ -510,6 +527,8 @@ def test_nedostupna_historie_znamena_cekani_a_pri_zavrenem_trhu_zadne_upozorneni
     loop.settle(views(ES=True))
     assert [bar["day"] for bar in bars_of(db)[-2:]] == [FRI_11, MON_14]
     assert roll_row(db).boundary_ts == ROLL_TS and status_of(db) == ("running", None)
+    recovered = DailySetupRepository(db).status("ES")
+    assert recovered is not None and recovered.detail is None
 
 
 def after_outage(tmp_path: Path, *, last: dt.date, traded: bool) -> tuple[Any, Loop, Clock]:
@@ -590,8 +609,184 @@ def test_mezeru_nejde_zmerit_zaznam_stoji_s_duvodem(
     )
     assert bars_of(db)[-1]["day"] == ROLL_DAY
     # Stojící záznam historii nechce a nic dalšího nepočítá
-    assert loop.step(views(ES=True)) == [] and loop.reader.snapshot() == {}
+    assert loop.step(views(ES=True)) == [] and loop.reader.snapshot().loaded == {}
     assert bars_of(db)[-1]["day"] == ROLL_DAY
+
+
+def roll_day_live(tmp_path: Path) -> tuple[Any, Loop, Clock, Tape, MockContractHistoryClient]:
+    """Záznam uzavřený do 9. 12. na starém kontraktu; den rollu teprve přijde."""
+    tape = Tape()
+    for day in HISTORY:
+        tape.add(day_minutes(day, *BASE), "old")
+    tape.write(tmp_path)
+    db = make_db(tmp_path)
+    repository = make_repository(db)
+    repository.record_contract("ES", OLD_C, old_contract=None, detected_at=utc(2026, 9, 10, 21, 1))
+    clock = Clock(after_decision(WED_9))
+    client = tape.client()
+    loop = Loop(make_job(tmp_path, clock, db), client, clock)
+    assert loop.step({"ES": PipelineView(True, OLD_C)}) == []
+    assert bars_of(db)[-1]["day"] == WED_9
+    return db, loop, clock, tape, client
+
+
+def test_chyba_pri_uzavreni_dne_vrati_i_overeni_a_dalsi_beh_overi_znovu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Den, který ověření prošel, je vždy i uzavřený: obojí je jedna transakce."""
+    db, loop, clock, tape, client = roll_day_live(tmp_path)
+    settle = ROLL_TS - MINUTE
+    before = [flat(settle - index * MINUTE, 5000.0) for index in range(240, 0, -1)]
+    tape.add([flat(ds.bar_start(ROLL_DAY), 5000.0), *before], "old")
+    tape.add([flat(ROLL_TS + index * MINUTE, 5000.0) for index in range(30)], "new")
+    tape.write(tmp_path)
+    client.histories = tape.client().histories
+    clock.now = ROLL_TS + dt.timedelta(seconds=10)
+    loop.step(views(ES=True))  # zjištění přepnutí
+    detected = roll_row(db)
+    clock.now = after_decision(ROLL_DAY)
+    assert loop.step(views(ES=True)) != []  # požadavek na historii
+
+    # Zápis baru jednou selže (výpadek PG): nezapíše se ani výsledek ověření
+    original = DailySetupRepository._insert_bar
+    failures: list[dt.date] = []
+
+    def failing(
+        self: DailySetupRepository, conn: Any, symbol: str, day: dt.date, *rest: Any
+    ) -> None:
+        if day == ROLL_DAY and not failures:
+            failures.append(day)
+            raise RuntimeError("výpadek PG")
+        original(self, conn, symbol, day, *rest)
+
+    monkeypatch.setattr(DailySetupRepository, "_insert_bar", failing)
+    loop.step(views(ES=True))
+    assert failures == [ROLL_DAY] and status_of(db) == ("halted", HALT_ERROR)
+    assert roll_row(db) == detected and bars_of(db)[-1]["day"] == WED_9
+
+    # Než to další běh zkusí znovu, doplnění barů zapíše před hranici minuty nového kontraktu
+    late = [flat(settle - 200 * MINUTE + index * MINUTE, 5000.0) for index in range(20)]
+    tape.add(late, "new")
+    tape.write(tmp_path)
+    client.histories = tape.client().histories
+    clock.now += MINUTE
+    loop.settle(views(ES=True))
+    row = roll_row(db)
+    assert row.boundary_ts == ROLL_TS and row.gap == ROLL_GAP
+    assert row.excluded == tuple(minute.ts for minute in late)
+    assert (row.verified_through, row.verified_at) == (ROLL_DAY, clock.now)
+    bar = bars_of(db)[-1]
+    # Den se ověřil znovu z minut uložených při uzavření: cizí minuty v baru nejsou
+    assert (bar["day"], bar["excluded"], bar["incomplete"]) == (ROLL_DAY, 20, True)
+    assert (bar["high"], bar["low"], bar["close"]) == (5000.0, 5000.0, 5000.0)
+    assert status_of(db) == ("running", None)
+
+
+def test_restart_v_den_rollu_hranice_zustane_na_skutecnem_prepnuti(tmp_path: Path) -> None:
+    """Pipeline založená v první části dne UTC vzala nový kontrakt dřív než v settle a pozdější
+    doplnění přepsalo nezměřené minuty před přepnutím barem nového kontraktu."""
+    db, loop, clock, tape, client = roll_day_live(tmp_path)
+    restart = utc(2026, 12, 10, 8)
+    settle = ROLL_TS - MINUTE  # 21:00 UTC; závěr dne je minuta před ním
+    rewritten = [flat(utc(2026, 12, 10, 3) + index * MINUTE, 5001.0) for index in range(25)]
+    holes = {minute.ts for minute in rewritten}
+    # Měřené minuty starého kontraktu od začátku baru do restartu, kromě přepsaných děr
+    night = [
+        flat(ts, 5000.0)
+        for ts in (ds.bar_start(ROLL_DAY) + index * MINUTE for index in range(540))
+        if ts not in holes
+    ]
+    morning = [flat(restart + index * MINUTE, 5002.0) for index in range(180)]
+    close = [
+        flat(settle - 180 * MINUTE, 5020.0),
+        flat(settle - 120 * MINUTE, 4980.0),
+        flat(settle - MINUTE, 5000.0),
+        flat(settle + 10 * MINUTE, 5000.0),
+    ]
+    tape.add(night, "old").add(rewritten, "new").add([*morning, *close], "new")
+    tape.write(tmp_path)
+    client.histories = tape.client().histories
+
+    clock.now = restart + dt.timedelta(seconds=30)  # nejbližší průchod smyčky po restartu
+    assert loop.step(views(ES=True)) == []
+    assert roll_row(db).detected_at == clock.now and bars_of(db)[-1]["day"] == WED_9
+
+    clock.now = after_decision(ROLL_DAY)
+    loop.settle(views(ES=True))
+    row = roll_row(db)
+    assert row.boundary_ts == restart and row.gap == ROLL_GAP
+    assert row.excluded == tuple(minute.ts for minute in rewritten)
+    assert (row.verified_through, row.verified_at) == (ROLL_DAY, clock.now)
+    bar = bars_of(db)[-1]
+    assert (bar["day"], bar["excluded"], bar["incomplete"]) == (ROLL_DAY, 25, True)
+    # Ceny jsou ve starém kontraktu: minuty od hranice jsou o změřenou mezeru níž
+    assert (bar["open"], bar["high"], bar["low"], bar["close"]) == (5000.0, 5020.0, 4980.0, 5000.0)
+    assert bar["gap_sum"] == ROLL_GAP and bar["minutes"] == (540 - 25) + 180 + 4
+
+
+def test_dve_neoverena_prepnuti_se_overi_po_rade(tmp_path: Path) -> None:
+    """Záznam založený až po dalším rollu: prosincové přepnutí je doplněné, další zjistí první
+    běh. Dny prvního přepnutí se pod druhým znovu neověřují."""
+    third_c, second_gap = "202706", 40.0
+    tape = december_tape()
+    stored: list[M] = []
+    third: list[Bar] = []
+
+    def later(minutes: list[M], side: Literal["old", "new"]) -> None:
+        """Minuty po prosincové hranici v cenách starého (březnového) nebo nového kontraktu."""
+        tape.history(minutes)  # prosincový a březnový kontrakt mají bar v každé minutě
+        for minute in minutes:
+            third.append(flat_bar(minute.ts, minute.close + ROLL_GAP + second_gap))
+            price = minute.close + ROLL_GAP + (second_gap if side == "new" else 0.0)
+            stored.append(flat(minute.ts, price))
+
+    # Den po prosincovém přepnutí je už na pásce; další kontrakt se ten den také obchodoval
+    third.extend(
+        flat_bar(minute.ts, minute.close + ROLL_GAP + second_gap)
+        for minute in day_minutes(FRI_11, *BASE)
+    )
+    tue_15, wed_16, thu_17, fri_18 = (dt.date(2026, 12, day) for day in (15, 16, 17, 18))
+    later(day_minutes(MON_14, *BASE), "old")
+    later(day_minutes(tue_15, *BASE), "old")
+    wednesday = day_minutes(wed_16, *BASE)
+    later(wednesday[:2], "old")
+    later(wednesday[2:], "new")  # od 19:00 UTC už další kontrakt
+    later(day_minutes(thu_17, *BASE), "new")
+    later(day_minutes(fri_18, *BASE), "new")
+    tape.write(tmp_path)
+    write_minutes(tmp_path, "ES", stored)
+    client = MockContractHistoryClient(
+        {("ES", OLD_C): tape.old, ("ES", NEW_C): tape.new, ("ES", third_c): third}
+    )
+    db, repository = seeded(tmp_path)
+    clock = Clock(after_decision(fri_18))
+    loop = Loop(make_job(tmp_path, clock, db), client, clock)
+    loop.settle({"ES": PipelineView(True, third_c)})
+
+    december, next_roll = repository.rolls("ES")
+    assert (december.boundary_ts, december.gap) == (ROLL_TS, ROLL_GAP)
+    assert (december.verified_through, december.verified_at) == (ROLL_DAY, clock.now)
+    assert december.excluded == tuple(HOUR_1997)
+    assert (next_roll.old_contract, next_roll.new_contract) == (NEW_C, third_c)
+    assert next_roll.detected_at == clock.now
+    boundary = wednesday[2].ts
+    assert boundary == utc(2026, 12, 16, 19)
+    assert (next_roll.boundary_ts, next_roll.gap, next_roll.excluded) == (boundary, second_gap, ())
+    # Pátek skončil před zjištěním: hranice je prozatímní a ověřování běží dál
+    assert (next_roll.verified_through, next_roll.verified_at) == (fri_18, None)
+    assert roll_inputs([december, next_roll]).active == next_roll
+
+    bars = {bar["day"]: bar for bar in bars_of(db)}
+    # Den prosincového přepnutí se pod dalším neověřil: jeho minuty nikdo nevyřadil
+    assert (bars[ROLL_DAY]["excluded"], bars[ROLL_DAY]["incomplete"]) == (0, False)
+    assert [bar["excluded"] for bar in bars.values() if bar["excluded"]] == [60]
+    assert bars[tue_15]["gap_sum"] == ROLL_GAP
+    assert bars[wed_16]["gap_sum"] == bars[fri_18]["gap_sum"] == ROLL_GAP + second_gap
+    assert all(bars[day]["close"] == 5000.0 for day in (MON_14, tue_15, wed_16, thu_17, fri_18))
+    # Historie prosincového kontraktu se pro dny dalšího přepnutí nečte
+    assert max(day for _, contract, day in client.calls if contract == OLD_C) == ROLL_DAY
+    assert min(day for _, contract, day in client.calls if contract == third_c) == ROLL_DAY
+    assert status_of(db) == ("running", None)
 
 
 # ── řádky přepnutí a úložiště ────────────────────────────────────────────────
@@ -646,7 +841,7 @@ def test_prosincove_prepnuti_se_doplni_jednou_a_jen_symbolu_bez_radku(tmp_path: 
     assert roll_inputs([row]).start == ds.history_start()
 
 
-def test_vysledek_overeni_se_zapise_jen_kdyz_navazuje(tmp_path: Path) -> None:
+def test_overeni_dne_se_zapisuje_s_uzavrenim_dne_a_jen_kdyz_navazuje(tmp_path: Path) -> None:
     db = make_db(tmp_path)
     repository = make_repository(db)
     repository.seed_rolls([KnownRoll("ES", OLD_C, NEW_C, utc(2026, 12, 10, 21, 1))])
@@ -654,78 +849,61 @@ def test_vysledek_overeni_se_zapise_jen_kdyz_navazuje(tmp_path: Path) -> None:
         repository.record_contract("ES", NEW_C, old_contract=OLD_C, detected_at=utc(2027, 1, 1))
     (row,) = repository.rolls("ES")
     run = dr.Run("old", 5, utc(2026, 10, 28, 22))
-    minute = utc(2026, 10, 29, 3)
+    minute, later = utc(2026, 10, 29, 3), utc(2026, 10, 30, 3)
+    stamp = utc(2026, 12, 26)
+    first_day, second_day, third_day = HISTORY[:3]
+
+    def close(day: dt.date, before: ds.State, verification: RollVerification) -> None:
+        """Uzavře den bez baru spolu s výsledkem jeho ověření."""
+        repository.close_day(
+            "ES",
+            day,
+            before=before,
+            result=ds.DayResult(ds.State(closed=day), None, []),
+            computed_at=stamp,
+            started_at=stamp,
+            verification=verification,
+        )
 
     with pytest.raises(ValueError, match="zapisují spolu"):
-        repository.save_roll_verification(
-            row,
-            day=HISTORY[0],
-            assigned=[run],
-            excluded=[],
-            boundary_ts=ROLL_TS,
-            gap=None,
-            verified_at=None,
-        )
+        RollVerification(row, (run,), (), ROLL_TS, None, None)
     with pytest.raises(ValueError, match="bez hranice"):
-        repository.save_roll_verification(
-            row,
-            day=HISTORY[0],
-            assigned=[run],
-            excluded=[],
-            boundary_ts=None,
-            gap=None,
-            verified_at=utc(2027, 1, 1),
-        )
-    repository.save_roll_verification(
-        row,
-        day=HISTORY[0],
-        assigned=[run],
-        excluded=[minute],
-        boundary_ts=None,
-        gap=None,
-        verified_at=None,
-    )
+        RollVerification(row, (run,), (), None, None, utc(2027, 1, 1))
+
+    close(first_day, ds.State(), RollVerification(row, (run,), (minute,), None, None, None))
     (first,) = repository.rolls("ES")
     assert (first.verified_through, first.assigned, first.excluded) == (
-        HISTORY[0],
+        first_day,
         (run,),
         (minute,),
     )
 
-    # Zápis ze staršího stavu řádku (den už ověřil jiný běh) neprojde a nic nezmění
+    # Ověření ze staršího stavu řádku neprojde a den se neuzavře: nezapíše se nic
+    stale = RollVerification(row, (), (), None, None, None)
     with pytest.raises(DailySetupConflict, match="nestojí na dni None"):
-        repository.save_roll_verification(
-            row,
-            day=HISTORY[0],
-            assigned=[],
-            excluded=[],
-            boundary_ts=None,
-            gap=None,
-            verified_at=None,
-        )
+        close(second_day, ds.State(closed=first_day), stale)
+    # Neprojde-li uzavření dne, vrátí se s ním i ověření
+    fresh = RollVerification(first, (run,), (later,), None, None, None)
+    with pytest.raises(DailySetupConflict, match="uzavřený do"):
+        close(third_day, ds.State(closed=second_day), fresh)
+    assert repository.rolls("ES") == [first]
+    assert [bar["day"] for bar in bars_of(db)] == [first_day]
+
     # Dřívější vyřazené minuty zůstávají, nové se připojí; konec ověřování řádek zamkne
-    later = utc(2026, 10, 30, 3)
-    repository.save_roll_verification(
-        first,
-        day=HISTORY[1],
-        assigned=[run],
-        excluded=[later],
-        boundary_ts=ROLL_TS,
-        gap=ROLL_GAP,
-        verified_at=utc(2026, 12, 10, 22, 16),
-    )
+    ended = utc(2026, 12, 10, 22, 16)
+    final = RollVerification(first, (run,), (later,), ROLL_TS, ROLL_GAP, ended)
+    close(second_day, ds.State(closed=first_day), final)
     (done,) = repository.rolls("ES")
-    assert done.excluded == (minute, later) and done.verified_through == HISTORY[1]
+    assert done == final.applied(second_day)
+    assert done.excluded == (minute, later) and done.verified_through == second_day
+    assert (done.boundary_ts, done.gap, done.verified_at) == (ROLL_TS, ROLL_GAP, ended)
     with pytest.raises(DailySetupConflict, match="neběží"):
-        repository.save_roll_verification(
-            done,
-            day=HISTORY[2],
-            assigned=[],
-            excluded=[],
-            boundary_ts=ROLL_TS,
-            gap=1.0,
-            verified_at=None,
+        close(
+            third_day,
+            ds.State(closed=second_day),
+            RollVerification(done, (), (), ROLL_TS, 1.0, None),
         )
+    assert [bar["day"] for bar in bars_of(db)] == [first_day, second_day]
     # Důvod stání se zapíše jednou a další ho nepřepíše
     repository.halt_roll("ES", NEW_C, "první důvod")
     repository.halt_roll("ES", NEW_C, "druhý důvod")
@@ -760,11 +938,11 @@ async def test_historie_se_cte_pod_pacing_guardem_s_nizsi_prioritou_nez_doplneni
     needs = [HistoryNeed("ES", OLD_C, day, until), HistoryNeed("ES", NEW_C, day, until)]
 
     reader.request(needs)
-    assert reader.snapshot() == {}  # požadavek nečeká: čtení běží na pozadí
+    assert reader.snapshot().loaded == {}  # požadavek nečeká: čtení běží na pozadí
     await reader.drain()
     # Doplnění barů má prioritu 0 (dnešek) a 1 (historie); ověření rollu jde až po něm
     assert guard.priorities == [ROLL_HISTORY_PRIORITY] * 2 and ROLL_HISTORY_PRIORITY == 2
-    loaded = reader.snapshot()
+    loaded = reader.snapshot().loaded
     assert set(loaded) == {("ES", OLD_C, day), ("ES", NEW_C, day)}
     assert loaded[("ES", OLD_C, day)] == DayHistory(
         {utc(2026, 12, 10, 14): dr.HistoryMinute(5000.0, 10.0)}, clock.now
@@ -779,13 +957,13 @@ async def test_historie_se_cte_pod_pacing_guardem_s_nizsi_prioritou_nez_doplneni
     clock.now = utc(2026, 12, 11, 22, 16)
     midnight = utc(2026, 12, 11)
     reader.request([HistoryNeed("ES", OLD_C, day, midnight)])
-    assert reader.snapshot() == {}
+    assert reader.snapshot().loaded == {}
     await reader.drain()
     assert client.calls[2:] == [("ES", OLD_C, day)]
-    assert reader.snapshot()[("ES", OLD_C, day)].fetched_at == clock.now
+    assert reader.snapshot().loaded[("ES", OLD_C, day)].fetched_at == clock.now
     # Požadavek bez položek paměť uvolní
     reader.request([])
-    assert reader.snapshot() == {}
+    assert reader.snapshot() == HistorySnapshot()
 
 
 async def test_doplneni_baru_ma_pod_pacing_guardem_prednost() -> None:
@@ -934,7 +1112,16 @@ async def test_klient_historie_hleda_kontrakt_i_po_expiraci_a_chybu_dotazu_nevra
     ib.items = []
     ib.errors = [(7, 2106, "HMDS data farm connection is OK:ushmds"), (8, 162, "cizí dotaz")]
     assert await client.fetch_day_bars("ES", OLD_C, dt.date(2026, 12, 12)) == []
-    assert len(ib.detail_requests) == 1
+    assert len(ib.detail_requests) == 1 and len(ib.history_requests) == 2
+
+    # Po posledním obchodním dni kontrakt bar mít nemůže: IBKR se na něj neptá, i kdyby
+    # odpovídal chybou. V den expirace (18. 12.) se ještě ptá
+    ib.errors = [(7, 162, "HMDS query returned no data")]
+    assert await client.fetch_day_bars("ES", OLD_C, dt.date(2026, 12, 21)) == []
+    assert len(ib.history_requests) == 2
+    with pytest.raises(ContractHistoryError, match="IBKR chyba 162"):
+        await client.fetch_day_bars("ES", OLD_C, dt.date(2026, 12, 18))
+    assert len(ib.history_requests) == 3
 
     # Dotaz ukončený chybou IBKR vrací ib_async jako prázdný seznam: klient z něj dělá výjimku
     ib.errors = [(7, 162, "Historical Market Data Service error message:pacing violation")]
@@ -953,7 +1140,7 @@ async def test_klient_historie_hleda_kontrakt_i_po_expiraci_a_chybu_dotazu_nevra
 
 
 def test_snimek_historie_je_pro_vlakno_nemenny() -> None:
-    async def read() -> Mapping[HistoryKey, DayHistory]:
+    async def read() -> HistorySnapshot:
         client = MockContractHistoryClient({("ES", OLD_C): bars_at(utc(2026, 12, 10, 14))})
         reader = ContractHistoryReader(client.fetch_day_bars, PacingGuard(), connected=lambda: True)
         reader.request([HistoryNeed("ES", OLD_C, dt.date(2026, 12, 10), utc(2026, 12, 10, 22))])
@@ -961,7 +1148,10 @@ def test_snimek_historie_je_pro_vlakno_nemenny() -> None:
         return reader.snapshot()
 
     snapshot = asyncio.run(read())
+    key: HistoryKey = ("ES", NEW_C, dt.date(2026, 12, 10))
     with pytest.raises(TypeError):
-        snapshot[("ES", NEW_C, dt.date(2026, 12, 10))] = DayHistory({}, utc(2026, 12, 10))  # type: ignore[index]
+        snapshot.loaded[key] = DayHistory({}, utc(2026, 12, 10))  # type: ignore[index]
     with pytest.raises(TypeError):
-        next(iter(snapshot.values())).bars[utc(2026, 12, 10)] = dr.HistoryMinute(1.0, 1.0)  # type: ignore[index]
+        snapshot.failed[key] = "chyba"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        next(iter(snapshot.loaded.values())).bars[utc(2026, 12, 10)] = dr.HistoryMinute(1.0, 1.0)  # type: ignore[index]
