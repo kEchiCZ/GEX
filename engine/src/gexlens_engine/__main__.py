@@ -40,6 +40,12 @@ from gexlens_engine.compute.settle import session_bounds, trading_session_date
 from gexlens_engine.compute.setups import CUMDELTA_PRINTS, SetupParams
 from gexlens_engine.compute.spot import PriceAt, SpotReading, bar_close_at, resolve_spot
 from gexlens_engine.config import ConfigError, Settings, load_settings
+from gexlens_engine.daily_setups import (
+    DailySetupJob,
+    micro_fee_at,
+    partition_reader,
+    startup_backfills,
+)
 from gexlens_engine.daystate import restore_day_state
 from gexlens_engine.diagnostics import install_stack_dump
 from gexlens_engine.discovery_cache import (
@@ -162,6 +168,7 @@ from gexlens_engine.scenarios import ScenarioCollector
 from gexlens_engine.setups import SetupEngine, setup_params_from_settings
 from gexlens_engine.spot_stream import SpotStreamer
 from gexlens_engine.storage.briefing_verdicts_store import BriefingVerdictRepository
+from gexlens_engine.storage.daily_setups_store import DailySetupRepository
 from gexlens_engine.storage.diskwatch import DiskSnapshot, DiskWatch, utcnow_ts
 from gexlens_engine.storage.emrespect_store import EmRespectRepository
 from gexlens_engine.storage.fa_calibration import FaAlphaRepository
@@ -1878,6 +1885,7 @@ async def create_pipeline(
         next_info=next_info,
         next_band=next_band,
         backfill_today=backfill_today,
+        startup_backfill_done=backfill_task.done,
         restart_bars=restart_bars,
         fa_repository=fa_repository,
         alpha_repository=alpha_repository,
@@ -2413,6 +2421,17 @@ async def main() -> None:
     # Měření disku a purge běží na pozadí, cyklus na ně nečeká (#1337)
     disk_job: BackgroundJob[DiskSnapshot] = BackgroundJob("Měření disku (#773)")
     purge_job: BackgroundJob[RetentionReport] = BackgroundJob("Retention purge")
+    # Denní setup „Slabý závěr“ (#2039, ADR-0064 bod 9): čte jen partice barů a PG, na pozadí
+    daily_setups: DailySetupJob | None = None
+    daily_setup_job: BackgroundJob[None] = BackgroundJob("Denní setupy (#2039)")
+    if settings.daily_setups_enabled:
+        daily_setup_repository = DailySetupRepository(db)
+        await asyncio.to_thread(daily_setup_repository.ensure_schema)
+        daily_setups = DailySetupJob(
+            daily_setup_repository,
+            read_minutes=partition_reader(settings.derived_dir),
+            fee_at=micro_fee_at(setup_params_repository, setup_params_from_settings(settings)),
+        )
     # Dohled nad volným místem (#773): měří datový disk (bind mount = čísla
     # hostitele) a velikost PostgreSQL; alerty do zvonečku, úklid řeší #757
     disk_watch = DiskWatch(
@@ -4418,6 +4437,11 @@ async def main() -> None:
                     "ts": now.timestamp(),
                 },
             )
+
+        # Denní setupy (#2055): každý průchod smyčky, i bez IBKR a při zavřeném trhu; běh
+        # ve vlákně dostane jen snímek, u kterých pipeline skončilo startovní doplnění barů
+        if daily_setups is not None and not daily_setup_job.running:
+            daily_setup_job.start(daily_setups.run, startup_backfills(pipelines))
 
         # OI archiv po dávkách ve zbytku minuty (#1646) — až po sweepech a statusu,
         # aby dávka nikdy neběžela souběžně se sweepem a nezdržela další cyklus.

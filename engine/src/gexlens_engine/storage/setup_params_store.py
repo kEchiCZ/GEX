@@ -120,25 +120,41 @@ class SetupParamsRepository:
         stmt = select(setup_params_table).order_by(setup_params_table.c.id.desc()).limit(limit)
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).fetchall()
-        result: list[StoredParams] = []
-        for row in rows:
-            created = row.created_ts
-            if isinstance(created, dt.datetime) and created.tzinfo is None:
-                created = created.replace(tzinfo=dt.UTC)
-            try:
-                params = params_from_dict(dict(row.params or {}))
-            except ValueError:
-                # Řádek z novější/starší verze kódu s neznámým klíčem — nelže se
-                # výchozími hodnotami, ale ani se kvůli němu nezastaví čtení
-                continue
-            result.append(
-                StoredParams(
-                    version=int(row.id),
-                    created_ts=created,
-                    created_by=str(row.created_by),
-                    note=str(row.note),
-                    mechanics_version=int(row.mechanics_version),
-                    params=params,
-                )
-            )
-        return result
+        return [stored for row in rows if (stored := _stored(row)) is not None]
+
+    def valid_at(self, ts: dt.datetime) -> StoredParams | None:
+        """Verze platná v čase `ts`: poslední založená do něj; před první verzí platí první.
+
+        None = tabulka je prázdná. Řádek s neplatným JSON se přeskočí jako v `history`.
+        """
+        table = setup_params_table
+        until = select(table).where(table.c.created_ts <= ts).order_by(table.c.id.desc())
+        first = select(table).order_by(table.c.id)
+        with self._engine.connect() as conn:
+            for stmt in (until, first):
+                for row in conn.execute(stmt):
+                    stored = _stored(row)
+                    if stored is not None:
+                        return stored
+        return None
+
+
+def _stored(row: Any) -> StoredParams | None:
+    """Řádek tabulky jako `StoredParams`; None = parametry nejdou přečíst."""
+    created = row.created_ts
+    if isinstance(created, dt.datetime) and created.tzinfo is None:
+        created = created.replace(tzinfo=dt.UTC)
+    try:
+        params = params_from_dict(dict(row.params or {}))
+    except ValueError:
+        # Řádek z novější/starší verze kódu s neznámým klíčem — nelže se
+        # výchozími hodnotami, ale ani se kvůli němu nezastaví čtení
+        return None
+    return StoredParams(
+        version=int(row.id),
+        created_ts=created,
+        created_by=str(row.created_by),
+        note=str(row.note),
+        mechanics_version=int(row.mechanics_version),
+        params=params,
+    )

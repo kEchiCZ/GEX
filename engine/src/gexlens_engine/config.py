@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     gamma_cliff_enabled: bool = True
     # Stav „tenká mapa" (#1245, fáze 1 jen měření a chip) — historie v PG `map_state`
     map_state_enabled: bool = True
+    # Denní setup „Slabý závěr“ (#2039, ADR-0064): úloha na pozadí a záznam v PG `daily_setup_*`.
+    # Vypnuto do prvního výpočtu (fáze 5, #2060): nasazení enginu z main schéma nezaloží
+    daily_setups_enabled: bool = False
     # Cenové alerty na úrovně (#675): práh přiblížení v násobcích kroku striků
     # (škáluje per symbol — ES krok 5 b, NQ širší); 0 = vypnuto
     level_alert_near_steps: float = Field(default=1.0, ge=0)

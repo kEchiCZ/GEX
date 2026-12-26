@@ -66,6 +66,13 @@ ATR_BARS = 20
 #: Stop = závěr dne signálu − 2,5 × ATR
 STOP_ATR = 2.5
 
+#: Varianta a verze definice (`docs/research/2039-denni-setup-slaby-zaver.md`, oddíl Označení):
+#: změna definice je nové číslo a nová řada od svého začátku (ADR-0064 bod 7)
+VARIANT = "v1"
+DEFINITION_VERSION = 1
+#: Den se uzavírá nejdřív 15 minut po konci obchodování, aby byly poslední minuty zapsané
+DECISION_DELAY = dt.timedelta(minutes=15)
+
 #: První den s rozhodnutím; řada začíná bez pozice a bary před ním jsou jen historie ATR
 MEASUREMENT_START = dt.date(2026, 11, 27)
 #: Sharpe 1 mikra ve druhém období měření #2029 (2020 až 25. 11. 2026) podle instrumentu
@@ -192,6 +199,19 @@ def trading_days(first: dt.date, last: dt.date) -> list[dt.date]:
             days.append(day)
         day += _DAY
     return days
+
+
+def decision_time(day: dt.date) -> dt.datetime:
+    """Nejdřívější čas uzavření obchodního dne `day` (UTC): 17:15 ET, zkrácená seance 13:30 ET."""
+    return bar_end(day) + DECISION_DELAY
+
+
+def history_start() -> dt.date:
+    """První den historie ATR: `ATR_BARS` obchodních dnů před `MEASUREMENT_START` (29. 10. 2026)."""
+    day = MEASUREMENT_START
+    for _ in range(ATR_BARS):
+        day = previous_trading_session(day)
+    return day
 
 
 # ── minuty a ceny přes roll ──────────────────────────────────────────────────

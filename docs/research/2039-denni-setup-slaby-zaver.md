@@ -29,13 +29,15 @@
 
 - Setup `slaby_zaver`, varianta `v1`, **verze definice 1**. Změna čehokoli v tomto zápisu je nová verze
   definice s vlastní řadou od svého začátku (ADR-0064 bod 7). Před prvním výpočtem byl zápis dvakrát
-  upraven podle voleb vlastníka:
+  upraven podle voleb vlastníka a jednou upřesněn:
   - 20. 12. 2026 oddíl Ceny přes roll (kroky 3 a 4) a s ním příznak „neúplný“, pravidlo stopu
     a Výhrady k datům;
   - 25. 12. 2026 vstup (#2094, volby z 22. a 23. 12. 2026): jen na první minutě dalšího baru podle
     rozvrhu a jen při včasném rozhodnutí, neprovedený signál se třemi důvody a záznam neuzavřeného
     dne. Upravené oddíly: Data (Další bar), Pravidlo, Co se ukládá a počítá, Začátek měření, Čím
-    se v1 liší od měření, Test shody a Výhrady k datům.
+    se v1 liší od měření, Test shody a Výhrady k datům;
+  - 26. 12. 2026 jen upřesnění oddílu Co se ukládá a počítá (#2055): USD a R se k obchodu
+    neukládají, počítají se při čtení. Pravidlo se nemění.
 
   Z dat po 25. 11. 2026 se do té doby nic nepočítalo, proto je to stále verze 1.
 - Instrumenty: ES (obchod 1 MES, 5 $ za bod) a NQ (1 MNQ, 2 $ za bod), každý zvlášť.
@@ -258,7 +260,8 @@ R   = USD / ((vstup′ − stop′) × b)
 
 - **Řádek obchodu:** den signálu a čas jeho uzavření, IBS a ATR signálu, stop, čas a cena vstupu,
   čas a cena výstupu, důvod (stop, pravidlo, čas), mezery rollů uvnitř obchodu, náklad, USD, R
-  a čas výpočtu.
+  a čas výpočtu. USD a R se neukládají: počítají se při čtení z uložených polí vzorci z oddílu
+  Pravidlo (ADR-0064 bod 7).
 - **Neprovedený signál** se zapíše s důvodem (pozdní rozhodnutí, vstupní minuta chybí, open na
   stopu nebo pod ním), se vstupní minutou a s časem uzavření dne signálu, ale není to obchod: do
   počtu, úspěšnosti, ΣR, USD ani do denní řady nevstupuje. Karta ukazuje jejich počet zvlášť.
