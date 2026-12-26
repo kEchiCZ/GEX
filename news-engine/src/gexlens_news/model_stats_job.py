@@ -19,6 +19,7 @@ from gexlens_engine.storage.sentiment import (
     news_events,
     news_model_stats,
     news_reactions,
+    publication_time_known_sql,
     sentiment_daily,
     unpivot_reaction,
 )
@@ -81,6 +82,8 @@ class ModelStatsJob:
             .select_from(
                 news_reactions.join(news_events, news_events.c.id == news_reactions.c.event_id)
             )
+            # Zpráva bez známého času zveřejnění reakci na sebe neměří (#2093)
+            .where(publication_time_known_sql())
             .order_by(news_events.c.ts_event, news_events.c.id)
         )
         with self._engine.connect() as conn:

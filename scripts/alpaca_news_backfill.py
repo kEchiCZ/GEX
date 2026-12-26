@@ -12,7 +12,9 @@ small caps, které indexem nehnou. Bez filtru by backfill za dva roky znamenal
 
 Normalizace je záměrně **tatáž funkce jako u živého streamu** (`normalize_message`):
 REST položka nese stejné klíče, jen bez `"T": "n"`, které se dopisuje. Dvě
-implementace téhož by dřív nebo později začaly ukládat odlišná data.
+implementace téhož by dřív nebo později začaly ukládat odlišná data. Stejně
+jako živý stream vynechá zprávu bez známého času zveřejnění (#2093, ADR-0065,
+`publication_time_known`) a vypíše jejich počet.
 
 Idempotentní — `NewsWriter` zapisuje `ON CONFLICT DO NOTHING` nad `dedup_hash`,
 takže opakované spuštění nebo překryv s živým korpusem duplicity nevyrobí.
@@ -38,6 +40,7 @@ for _sub in ("news-engine", "engine"):
     if _path.is_dir():
         sys.path.insert(0, str(_path))
 
+from gexlens_engine.compute.news_published import publication_time_known  # noqa: E402
 from gexlens_engine.storage.sentiment import ensure_sentiment_schema  # noqa: E402
 from gexlens_news.collectors.alpaca import normalize_message  # noqa: E402
 from gexlens_news.store import NewsWriter  # noqa: E402
@@ -134,7 +137,7 @@ def main() -> None:
         writer = NewsWriter(engine)
 
     now = dt.datetime.now(dt.UTC)
-    total = written = text_bytes = with_body = 0
+    total = written = text_bytes = with_body = dropped = 0
     day = start
     days = 0
     with httpx.Client() as client:
@@ -144,6 +147,9 @@ def main() -> None:
             for item in items:
                 event = normalize_message({**item, "T": "n"}, now)
                 if event is None:
+                    continue
+                if not publication_time_known(event.source, event.raw):
+                    dropped += 1
                     continue
                 events.append(event)
                 text_bytes += len((event.title or "").encode()) + len((event.body or "").encode())
@@ -164,6 +170,7 @@ def main() -> None:
 
     print(f"\n=== {'DRY-RUN' if args.dry_run else 'HOTOVO'} {start} – {end} ({days} dnů) ===")
     print(f"relevantních zpráv: {total}")
+    print(f"vynecháno bez známého času zveřejnění (#2093): {dropped}")
     print(f"z toho s plným textem: {with_body}")
     print(f"objem textu: {text_bytes / 1_048_576:.1f} MB")
     if writer is not None:

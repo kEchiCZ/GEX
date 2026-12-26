@@ -357,6 +357,46 @@ def test_card_contamination_covers_span_from_base_close(
     assert fed["impact"]["NQ"]["contaminated"] is expected
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.benzinga.com/news/x", True),
+        ("https://www.globenewswire.com/news-release/x", False),
+    ],
+)
+def test_card_contamination_ignores_news_with_unknown_publication_time(
+    tmp_path: Path, url: str, expected: bool
+) -> None:
+    """#2093: tisková zpráva Alpaca (čas = doručení) kartě okno nekazí, Benzinga ano."""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        database_url=f"sqlite+pysqlite:///{tmp_path / 'meta.sqlite'}",
+    )
+    _write_bars(settings.data_dir)
+    app = create_app(settings)
+    engine = MetaRepository(settings).engine()
+    ensure_sentiment_schema(engine)
+    second = dt.timedelta(seconds=1)
+    other = FED_TS - dt.timedelta(seconds=15)  # v měřeném úseku (viz test výše)
+    press = _event(2, other, other + second, source="alpaca", tier=3, category="GEOPOLITICS",
+                   importance=2, title="Acme announces strategic review")  # fmt: skip
+    press["raw"] = {"benzinga_url": url}
+    with engine.begin() as conn:
+        conn.execute(
+            insert(news_events),
+            [
+                _event(1, FED_TS, FED_TS + second, source="rss_news", tier=3, category="FED",
+                       importance=3, title="Fed's Powell says rate cuts are not imminent"),
+                press,
+            ],
+        )  # fmt: skip
+    body = TestClient(app).get("/news/breaking", params={"at": AT.isoformat()}).json()
+    fed = next(item for item in body["items"] if item["id"] == 1)
+    assert fed["impact"]["ES"]["state"] == "fixed"
+    assert fed["impact"]["ES"]["contaminated"] is expected
+    assert fed["impact"]["NQ"]["contaminated"] is expected
+
+
 def test_around_keeps_base_bar_for_news_inside_first_minute_after_open() -> None:
     """Zpráva v 17:00:30 CT: bar 17:00 ještě není uzavřený, základ je páteční bar (#1502)."""
     friday = dt.datetime(2026, 10, 9, 20, 59, tzinfo=dt.UTC)

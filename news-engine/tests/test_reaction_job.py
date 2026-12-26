@@ -616,6 +616,34 @@ def test_zmena_kategorie_kontaminaci_zrusi(tmp_path: Path) -> None:
     assert es_contamination(engine, event_id) == {1: False, 5: False, 15: False, 60: False}
 
 
+def test_zprava_s_neznamym_casem_okno_nekontaminuje(tmp_path: Path) -> None:
+    """#2093: tisková zpráva Alpaca (čas = doručení) okna nekazí — ani při měření
+    reakce, ani v hodinovém přepočtu; zpráva Benzinga kontaminuje jako dřív."""
+    engine, job = make_env(tmp_path)
+    event_id = add_event(engine, EVENT_TS, importance=1, title="Zpráva", category="TECH")
+    press = add_event(
+        engine, EVENT_TS + dt.timedelta(minutes=12), importance=3, title="Tisková", category="FED"
+    )
+    with engine.begin() as conn:
+        conn.execute(
+            news_events.update()
+            .where(news_events.c.id == press)
+            .values(source="alpaca", raw={"benzinga_url": "https://fiscal.ai/x"})
+        )
+    job.run(NOW)
+    assert es_contamination(engine, event_id) == {1: False, 5: False, 15: False, 60: False}
+    assert ContaminationJob(engine, tmp_path / "data").run(NOW) == 0
+
+    with engine.begin() as conn:
+        conn.execute(
+            news_events.update()
+            .where(news_events.c.id == press)
+            .values(raw={"benzinga_url": "https://www.benzinga.com/x"})
+        )
+    assert ContaminationJob(engine, tmp_path / "data").run(NOW) == 2  # ES i NQ
+    assert es_contamination(engine, event_id) == {1: False, 5: False, 15: True, 60: True}
+
+
 def test_prepocet_kontaminace_nebere_reakce_starsi_sedmi_dnu(tmp_path: Path) -> None:
     """Starší historii (backfill, první stažení zdroje) pokryje skript reklasifikace."""
     engine, job = make_env(tmp_path)

@@ -7,6 +7,11 @@ task s reconnectem, ne položka v `CollectorRunner`.
 
 Chyby spojení nikdy neshodí engine (kap. 10): výpadek → exponenciální backoff
 a reconnect; překryv s RSS řeší stávající dedup (`dedup_hash` titulek + čas).
+
+Zpráva bez známého času zveřejnění se neukládá (#2093, ADR-0065): od 21. 10.
+2026 posílá Alpaca místo Benzinga tiskové zprávy v dávkách a `created_at` je
+čas doručení. Pravidlo je `compute.news_published.publication_time_known`;
+zahozené zprávy jdou do logu souhrnně jednou za hodinu, ne řádek na zprávu.
 """
 
 import asyncio
@@ -18,6 +23,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from gexlens_engine.compute.news_published import publication_time_known
 from gexlens_engine.compute.newstext import clip_body, strip_html, unescape_entities
 from gexlens_news.model import NewsEvent
 
@@ -35,6 +41,8 @@ RECV_IDLE_S = 90.0
 PING_TIMEOUT_S = 20.0
 # Session, která vydržela aspoň tolik, resetuje backoff (byla zdravá, ne zacyklená)
 HEALTHY_SESSION_S = 60.0
+# Souhrn zahozených zpráv bez známého času zveřejnění (#2093): jednou za hodinu
+DROP_SUMMARY_EVERY_S = 3600.0
 
 
 class EventWriter(Protocol):
@@ -98,6 +106,10 @@ class AlpacaNewsStream:
         self._secret = secret
         self._writer = writer
         self._url = url
+        # Zahozené zprávy bez známého času zveřejnění od posledního souhrnu (#2093)
+        self._clock = time.monotonic
+        self._dropped = 0
+        self._dropped_since = self._clock()
 
     async def run(self, stop: asyncio.Event) -> None:
         """Smyčka spojení s backoffem; končí až se stop eventem."""
@@ -171,9 +183,29 @@ class AlpacaNewsStream:
                 raise RuntimeError(f"Alpaca WS error: {message.get('msg')}")
             if isinstance(message, dict):
                 event = normalize_message(message, now)
-                if event is not None:
+                if event is None:
+                    continue
+                if publication_time_known(event.source, event.raw):
                     events.append(event)
+                else:
+                    self._dropped += 1
         if events:
             written = await asyncio.to_thread(self._writer.write, events)
             if written:
                 logger.info("Alpaca WS: +%d headlines", written)
+        self._log_dropped()
+
+    def _log_dropped(self) -> None:
+        """Souhrn zahozených zpráv za uplynulou hodinu (#2093); bez zahozených nic."""
+        elapsed = self._clock() - self._dropped_since
+        if elapsed < DROP_SUMMARY_EVERY_S:
+            return
+        if self._dropped:
+            logger.info(
+                "Alpaca WS: za %.0f min zahozeno %d zpráv bez známého času zveřejnění "
+                "(odkaz mimo benzinga.com, #2093)",
+                elapsed / 60,
+                self._dropped,
+            )
+        self._dropped = 0
+        self._dropped_since = self._clock()

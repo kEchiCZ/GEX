@@ -718,7 +718,8 @@ def _marker_event(ts: dt.datetime, key: str, **values: object) -> dict[str, obje
         "market_closed": False,
         "dedup_hash": f"marker-{key}",
         "body": "plné znění článku",
-        "raw": {"impact": "Low"},
+        # Odkaz na benzinga.com = čas zveřejnění známý (#2093)
+        "raw": {"impact": "Low", "benzinga_url": "https://www.benzinga.com/news/x"},
         **values,
     }
 
@@ -806,6 +807,27 @@ def test_news_markers_by_ids_return_insignificant_too(markers_client: TestClient
     noise = rows[0]
     fetched = markers_client.get("/news/markers", params={"ids": str(noise["id"])}).json()["news"]
     assert [(row["id"], row["significance"]) for row in fetched] == [(noise["id"], None)]
+
+
+def test_news_markers_skip_news_with_unknown_publication_time(
+    markers_client: TestClient,
+) -> None:
+    """#2093: tisková zpráva Alpaca by stála v čase doručení — v rozsahu značka není,
+    proklik přes `ids` ji vrací."""
+    engine = cast(FastAPI, markers_client.app).state.meta_repository.engine()
+    press = _marker_event(
+        SESSION_OPEN + dt.timedelta(hours=3),
+        "press",
+        raw={"benzinga_url": "https://www.globenewswire.com/news-release/x"},
+    )
+    with engine.begin() as conn:
+        key = conn.execute(insert(news_events).values(**press)).inserted_primary_key
+    assert key is not None
+    rows = markers_client.get("/news/markers", params=_session_params()).json()["news"]
+    assert len(rows) == SESSION_EVENTS + 1
+    assert "Zpráva press" not in {row["title"] for row in rows}
+    fetched = markers_client.get("/news/markers", params={"ids": str(key[0])}).json()["news"]
+    assert [row["title"] for row in fetched] == ["Zpráva press"]
 
 
 def test_news_feed_and_upcoming_carry_significance(client: TestClient) -> None:

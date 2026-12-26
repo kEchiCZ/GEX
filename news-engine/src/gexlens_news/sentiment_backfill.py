@@ -29,7 +29,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 
-from gexlens_engine.storage.sentiment import news_events, sentiment_daily
+from gexlens_engine.storage.sentiment import (
+    news_events,
+    publication_time_known_sql,
+    sentiment_daily,
+)
 from gexlens_news.prediction_job import event_weight, load_weight_map
 from gexlens_news.sentindex import ScoredEvent, daily_ohlc, sent_index_series
 from gexlens_news.sentindex_job import SentIndexJob
@@ -79,6 +83,7 @@ def load_scored_events(
         .where(
             news_events.c.sentiment_score.is_not(None),
             news_events.c.category.is_not(None),
+            publication_time_known_sql(),  # neznámý čas zveřejnění (#2093)
         )
         .order_by(news_events.c.ts_event)
     )

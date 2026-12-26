@@ -44,12 +44,16 @@ from sqlalchemy import (
     and_,
     case,
     false,
+    func,
+    or_,
     select,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.sql.elements import ColumnElement
+
+from gexlens_engine.compute.news_published import ALPACA_SOURCE, BENZINGA_URL_PATTERN
 
 sentiment_metadata = MetaData()
 
@@ -141,6 +145,23 @@ news_events = Table(
     Index("ix_news_events_cat_ts", "category", "ts_event"),
     Index("ix_news_events_source_uid", "source", "source_uid"),
 )
+
+
+def publication_time_known_sql() -> ColumnElement[bool]:
+    """SQL protějšek `compute.news_published.publication_time_known` (#2093, ADR-0065).
+
+    Pro čtení nad `news_events`: zpráva jiného zdroje než Alpaca, nebo zpráva
+    Alpaca s odkazem `raw.benzinga_url` na benzinga.com. `raw` je v PG typ
+    `json` (`->>`), v SQLite text (`JSON_EXTRACT`); regulární výraz je tentýž
+    (PG `~`, SQLite REGEXP). Chybějící odkaz dá False, ne NULL, takže výraz
+    jde použít i jako sloupec. Shodu s čistou funkcí hlídá test ekvivalence.
+    """
+    url = news_events.c.raw["benzinga_url"].as_string()
+    return or_(
+        news_events.c.source != ALPACA_SOURCE,
+        func.coalesce(url.regexp_match(BENZINGA_URL_PATTERN), false()),
+    )
+
 
 # Kopie téže zprávy z jiných zdrojů (ADR-0059 bod 3, nahrazuje `raw.merged_sources`
 # z ADR-0016). První doručení zůstává jen v `news_events`; payload kopie se

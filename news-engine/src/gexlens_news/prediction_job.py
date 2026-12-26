@@ -29,6 +29,7 @@ from gexlens_engine.storage.sentiment import (
     news_weights,
     outcome_reaction_onclause,
     outcome_window_clean,
+    publication_time_known_sql,
     reaction_contaminated,
     reaction_ret,
     unpivot_reaction,
@@ -301,6 +302,7 @@ class PredictionJob:
                 news_predictions.c.predicted_dir != 0,
                 # Okno, které po vyhodnocení přešlo na kontaminované (#1708)
                 outcome_window_clean(),
+                publication_time_known_sql(),  # neznámý čas zveřejnění (#2093)
             )
             .group_by(news_events.c.category, news_predictions.c.predictor)
         )
