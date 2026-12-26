@@ -35,6 +35,7 @@ from gexlens_engine.storage.sentiment import (
     ReactionWindow,
     news_events,
     news_reactions,
+    publication_time_known_sql,
     reaction_row_values,
 )
 from gexlens_news.bars import BarsRepository, CachedBars
@@ -354,6 +355,8 @@ class ReactionJob:
                 news_events.c.ts_event >= lower,
                 news_events.c.ts_event <= until,
                 news_events.c.importance >= CONTAMINATION_MIN_IMPORTANCE,
+                # Zpráva s neznámým časem okna jiných zpráv nevyřazuje (#2093)
+                publication_time_known_sql(),
             )
         )
         with self._engine.connect() as conn:

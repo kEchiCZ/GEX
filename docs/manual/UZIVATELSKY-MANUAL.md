@@ -392,6 +392,13 @@ ukáže hláška **s dnem, který chybí** — prázdný pás markerů pak nezna
 hláška zmizí, jakmile se ten den načte (další pokus do minuty). Zprávy víkendu (pátek 17:00 – neděle 17:00 CT) na ose žádné seance neleží; najdeš
 je v záložce News a v upozornění před otevřením.
 
+**Tiskové zprávy Alpaca bez značky** (#2093): od 21. 10. 2026 posílá Alpaca místo zpráv Benzinga
+tiskové zprávy firem (fiscal.ai, globenewswire…) se zpožděním hodin a bez času zveřejnění.
+Značka by stála v čase doručení, ne zveřejnění, a reakce trhu pod ní by s tou zprávou neměla
+nic společného. Proto se v grafu nekreslí ani zpětně. Od nasazení #2093 se už neukládají.
+Starší kusy najdeš dál v záložce News. Zprávy Benzinga s odkazem na benzinga.com se kreslí
+jako dřív.
+
 - **Barva = změřený dopad**: teal kladný sentiment, červená záporný, šedá neutrální/nezměřený. **Jas a tloušťka = důležitost** — okrajová zpráva nekřičí jako FOMC.
 - Víc zpráv v témže sloupci grafu (minuta na 1m, pět minut na 5m…) = **jeden marker s počtem** (cluster). Zpráva padne do sloupce **podle času**: 13:02 na 5m do sloupce 13:00 (v1.21 — dřív se na 5m a delších timeframech zprávy mimo hranici sloupce nekreslily vůbec). Zprávy z **denní pauzy CME** (16–17 CT, v Praze 23–24) vlastní sloupec nemají a přimknou se k poslednímu sloupci před pauzou.
 - **Oddálený celý den** (v1.21): s filtrem Vše je za seanci 1 000–1 250 markerů. Pod ~4 px na sloupec se kreslí jen čárky, glyf dostanou jen významné zprávy (bez počtu) a glyfy se nepřekrývají — přednost má důležitější zpráva; po přiblížení se glyfy i počty vrátí. Kreslí se jen markery ve výřezu. Klik trefí to, co je **nakreslené**: nejdřív glyf (v jeho šíři přednost důležitější zprávě), jinak nejbližší čárku — ne sousední drobnou zprávu se skrytým glyfem.
@@ -1075,7 +1082,10 @@ proklik** — otevře téma v panelu Témata i se zdrojovými zprávami.
 - **Tabulka zpráv** — čas, kategorie, titulek, typ, důležitost, skóre. U řádků s nejistou klasifikací je tužka ✎ — můžeš **ručně opravit směr nebo kategorii** (uloží se jako korekce, model se z ní učí — review fronta).
 - **Zdroje zpráv** (dole) — audit všech používaných zdrojů: co má téct vs. co
   reálně teče (dnešek / denní průměr, podíl významných zpráv — stejná definice
-  jako filtr grafu a upozornění, poslední událost)
+  jako filtr grafu a upozornění, poslední událost). **Alpaca** ukazuje od nasazení #2093
+  kolem nuly: tiskové zprávy bez času zveřejnění se zahazují a zprávy Benzinga od 21. 10.
+  2026 nechodí. Výpadek to není, spojení žije dál. Starší tiskové zprávy Alpaca v tabulce
+  zpráv zůstávají, ale do statistik, signálů ani SentIndexu se nepočítají
   a **přepínač Aktivní** — vypnutý zdroj se při startu news-engine vůbec
   nespustí. Pod tabulkou jsou **editovatelné seznamy**: Bluesky kurátoři
   (handle nebo `did:…`, jejichž každý post se bere), Reddit subreddity

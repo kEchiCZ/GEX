@@ -56,6 +56,7 @@ from gexlens_engine.storage.sentiment import (
     news_sources,
     outcome_reaction_onclause,
     outcome_window_clean,
+    publication_time_known_sql,
     reaction_contaminated,
     reaction_ret,
     release_hypotheses,
@@ -421,7 +422,13 @@ def build_sentiment_router(
                     f"rozsah nad {int(MARKERS_MAX_RANGE.total_seconds() // 3600)} h — "
                     "načítej po seancích",
                 )
-            stmt = stmt.where(news_events.c.ts_event >= start, news_events.c.ts_event < end)
+            # Značka stojí v čase zprávy: bez známého času zveřejnění by stála
+            # v čase doručení (#2093). Výčet `ids` (proklik) vrací zprávu vždy.
+            stmt = stmt.where(
+                news_events.c.ts_event >= start,
+                news_events.c.ts_event < end,
+                publication_time_known_sql(),
+            )
         rows = _rows(engine_factory(), stmt)
         _attach_scheduled_directions(rows)
         # Stupeň významnosti i u `ids`: proklik z upozornění vrací i nevýznamné

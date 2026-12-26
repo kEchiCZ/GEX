@@ -22,7 +22,7 @@ def news_payload(**overrides: object) -> dict[str, object]:
         "summary": "  ",
         "author": "Benzinga",
         "created_at": "2026-07-30T13:59:30+00:00",
-        "url": "https://example.com/x",
+        "url": "https://www.benzinga.com/news/26/07/1/fed",
         "symbols": ["SPY", "QQQ"],
         "source": "benzinga",
     }
@@ -75,6 +75,41 @@ def test_handle_writes_news_and_raises_on_error_frame() -> None:
     # Error rámec (typicky špatné klíče) musí session shodit → reconnect + log
     with pytest.raises(RuntimeError, match="auth failed"):
         asyncio.run(stream._handle('[{"T":"error","msg":"auth failed"}]'))
+
+
+def test_zprava_bez_znameho_casu_se_neulozi_a_souhrn_jde_do_logu_po_hodine(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#2093: tisková zpráva s odkazem mimo benzinga.com se zahodí, log souhrnně."""
+    writer = RecordingWriter()
+    stream = AlpacaNewsStream("key", "secret", writer)
+    clock = [1000.0]
+    stream._clock = lambda: clock[0]
+    stream._dropped_since = clock[0]
+    press = news_payload(id=7, headline="Acme files 10-Q", url="https://fiscal.ai/x")
+    no_url = news_payload(id=8, headline="Bez odkazu", url=None)
+    frame = json.dumps([news_payload(), press, no_url])
+    with caplog.at_level("INFO", logger="gexlens_news.collectors.alpaca"):
+        asyncio.run(stream._handle(frame))
+        assert [event.title for batch in writer.batches for event in batch] == [
+            "Fed signals patience"
+        ]
+        assert "zahozeno" not in caplog.text  # souhrn až po hodině, ne řádek na zprávu
+
+        # Rámec jen se zahozenými zprávami writer nevolá
+        clock[0] += 3599.0
+        asyncio.run(stream._handle(json.dumps([press])))
+        assert len(writer.batches) == 1
+        assert "zahozeno" not in caplog.text
+
+        clock[0] += 1.0
+        asyncio.run(stream._handle(json.dumps([no_url])))
+    summaries = [r.getMessage() for r in caplog.records if "zahozeno" in r.getMessage()]
+    assert summaries == [
+        "Alpaca WS: za 60 min zahozeno 4 zpráv bez známého času zveřejnění "
+        "(odkaz mimo benzinga.com, #2093)"
+    ]
+    assert stream._dropped == 0 and stream._dropped_since == clock[0]
 
 
 # ── Plné znění článku (#743) ───────────────────────────────────────

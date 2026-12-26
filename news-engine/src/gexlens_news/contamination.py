@@ -24,7 +24,11 @@ from sqlalchemy import bindparam, select, update
 from sqlalchemy.engine import Connection, Engine
 
 from gexlens_engine.storage.partition_read import read_replaced
-from gexlens_engine.storage.sentiment import news_events, news_reactions
+from gexlens_engine.storage.sentiment import (
+    news_events,
+    news_reactions,
+    publication_time_known_sql,
+)
 from gexlens_news.bars import BARS_SUBDIR
 from gexlens_news.reaction_job import (
     CLOSURE_LOOKAHEAD_DAYS,
@@ -264,12 +268,18 @@ def reaction_rows(conn: Connection, since: dt.datetime | None = None) -> list[An
 
 
 def classified_events(conn: Connection, since: dt.datetime | None = None) -> list[Any]:
-    """Čas, kategorie a importance eventů; `since` = jen `ts_event ≥ since`."""
+    """Čas, kategorie a importance eventů; `since` = jen `ts_event ≥ since`.
+
+    `time_known` = čas zveřejnění známý (#2093): kontaminovat smí jen taková
+    zpráva (`Contaminators.build` dostává jen ji), vlastní reakce zprávy
+    s neznámým časem se ale přepočítává dál.
+    """
     stmt = select(
         news_events.c.id,
         news_events.c.ts_event,
         news_events.c.category,
         news_events.c.importance,
+        publication_time_known_sql().label("time_known"),
     )
     if since is not None:
         stmt = stmt.where(news_events.c.ts_event >= since)
@@ -346,7 +356,9 @@ class ContaminationJob:
             reactions = reaction_rows(conn, since)
         events = {int(row.id): (_utc(row.ts_event), row.category) for row in classified}
         contaminators = Contaminators.build(
-            (_utc(row.ts_event), row.category, row.importance) for row in classified
+            (_utc(row.ts_event), row.category, row.importance)
+            for row in classified
+            if row.time_known
         )
         changes = recompute_contamination(
             reactions, events, contaminators, FirstBars(self._data_dir)

@@ -28,6 +28,7 @@ from gexlens_engine.storage.sentiment import (
     news_events,
     news_model_stats,
     news_reactions,
+    publication_time_known_sql,
     reaction_contaminated,
     reaction_deferred,
     reaction_ret,
@@ -114,6 +115,7 @@ class DriftJob:
                 reaction_ret(self._window).is_not(None),
                 reaction_contaminated(self._window).is_(False),
                 reaction_deferred(self._window) == bucket.deferred,
+                publication_time_known_sql(),  # neznámý čas zveřejnění (#2093)
             )
             .order_by(news_events.c.ts_event.desc())
             .limit(RECENT_N * 3)  # rezerva na surprise filtr níže

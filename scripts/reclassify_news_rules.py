@@ -29,6 +29,12 @@ Dvě fáze nad produkční PG (dialektově neutrální — v testech SQLite):
    a sdílí je hodinový přepočet posledních 7 dní v news-engine (#1522); skript
    je potřeba pro starší historii.
 
+**Jen část historie** (`--since`, jen fáze kontaminace): přepočítají se reakce
+zpráv s `ts_event ≥ since`, kontaminující zprávy se berou z celé historie.
+Retro po #2093 (ADR-0065: zpráva s neznámým časem zveřejnění nekontaminuje)
+běží `--phase contamination --since 2026-10-17`; starší reakce pravidlo
+nemění a drift v nich (pozdě zapsané zprávy) se bez výzvy nepřepisuje.
+
 **Dry-run** (`--dry-run`) nic nezapisuje: PG spojení je `read only`, obě fáze
 se spočtou v paměti (kontaminace nad klasifikací po fázi 1) a vypíše se matice
 změn. Ostrý běh zapisuje po dávkách (`--batch`, výchozí 5 000) v transakci na
@@ -658,10 +664,12 @@ def run(
     now: dt.datetime,
     log: Any = print,
     curated: Curated | None = None,
+    since: dt.datetime | None = None,
 ) -> list[str]:
     """Obě fáze (nebo vybraná); vrací řádky reportu.
 
     `curated` = kurátoři Bluesky pro historii (`load_curated`); None = jen příznak.
+    `since` = kontaminace jen reakcí zpráv od toho času (None = celá historie).
     """
     curated = curated or Curated()
     run_at = now.replace(microsecond=0)
@@ -695,10 +703,10 @@ def run(
             "",
         ]
     if "contamination" in phases:
-        log("Fáze 2: kontaminace K1")
+        log("Fáze 2: kontaminace K1" + (f" reakcí zpráv od {since.isoformat()}" if since else ""))
         with engine.connect() as conn:
             classified = classified_events(conn)
-            reactions = reaction_rows(conn)
+            reactions = reaction_rows(conn, since)
         override = {r.event_id: (r.new_category, r.new_importance) for r in results}
         events: dict[int, tuple[dt.datetime, str | None]] = {}
         stamped: list[tuple[dt.datetime, str | None, int | None]] = []
@@ -706,7 +714,9 @@ def run(
             category, importance = override.get(int(row.id), (row.category, row.importance))
             ts = _utc(row.ts_event)
             events[int(row.id)] = (ts, category)
-            stamped.append((ts, category, importance))
+            # Kontaminuje jen zpráva se známým časem zveřejnění (#2093)
+            if row.time_known:
+                stamped.append((ts, category, importance))
         first_bars = FirstBars(data_dir)
         began = time.perf_counter()
         changes = recompute_contamination(
@@ -756,7 +766,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--rollback", default=None, help="RUN_AT ostrého běhu (ISO s časovou zónou)"
     )
     parser.add_argument("--out", default=None, help="kam uložit report (Markdown)")
+    parser.add_argument(
+        "--since",
+        default=None,
+        help="kontaminace jen reakcí zpráv od data/času ISO (bez zóny = UTC), např. 2026-10-17",
+    )
     args = parser.parse_args(argv)
+    since = _utc(dt.datetime.fromisoformat(args.since)) if args.since else None
 
     now = dt.datetime.now(dt.UTC)
     url = database_url(args.db)
@@ -769,6 +785,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Kontaminaci přepočti: --phase contamination")
         return 0
     phases = ("classify", "contamination") if args.phase == "all" else (args.phase,)
+    if since is not None and phases != ("contamination",):
+        raise SystemExit("--since jen s --phase contamination")
     engine = make_engine(url, read_only=args.dry_run)
     curated = (
         load_curated(
@@ -785,6 +803,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         batch=args.batch,
         now=now,
         curated=curated,
+        since=since,
     )
     text = "\n".join(report) + "\n"
     if args.out:

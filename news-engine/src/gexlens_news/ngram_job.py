@@ -37,6 +37,7 @@ from gexlens_engine.storage.sentiment import (
     news_ngram_shadow,
     news_ngram_shadow_history,
     news_reactions,
+    publication_time_known_sql,
     reaction_contaminated,
     reaction_ret,
 )
@@ -129,6 +130,7 @@ class NgramShadowJob:
                 news_reactions.c.symbol == self._train_symbol,
                 reaction_ret(self._window).is_not(None),
                 reaction_contaminated(self._window).is_(False),
+                publication_time_known_sql(),  # neznámý čas zveřejnění (#2093)
                 news_events.c.kind != "scheduled",
                 news_events.c.title.is_not(None),
             )
@@ -303,6 +305,7 @@ class NgramShadowJob:
                 news_classifications.c.strength.is_not(None),
                 reaction_ret(self._window).is_not(None),
                 reaction_contaminated(self._window).is_(False),
+                publication_time_known_sql(),  # neznámý čas zveřejnění (#2093)
                 news_reactions.c.symbol.in_(self._eval_symbols),
             )
         )

@@ -376,6 +376,42 @@ def test_kontaminace_k1_shodna_s_compute_reactions(
         assert {r.window_min: r.contaminated for r in measured} == cont(engine, event_id, symbol)
 
 
+def test_kontaminace_od_since_nemeni_starsi_reakce(
+    env: tuple[Engine, Path, dict[str, int]],
+) -> None:
+    """Retro po #2093 jen od 17. 10.: starší reakce zůstanou, i kdyby se lišily."""
+    engine, data_dir, ids = env
+    script = load_script()
+    script.run(
+        engine,
+        data_dir,
+        dry_run=False,
+        phases=("contamination",),
+        batch=3,
+        now=NOW,
+        log=lambda _message: None,
+        since=T_CLOSED - dt.timedelta(hours=1),
+    )
+    # CPI je před `since`: příznaky z měření zůstávají (celý přepočet by dal 15 a 60)
+    assert cont(engine, ids["cpi"], "ES") == {1: True, 5: True, 15: True, 60: True}
+    assert cont(engine, ids["closed"], "NQ") == {1: True, 5: True, 15: True, 60: True}
+
+
+def test_zprava_s_neznamym_casem_nekontaminuje(
+    env: tuple[Engine, Path, dict[str, int]],
+) -> None:
+    """#2093: tisková zpráva Alpaca ve 30. minutě uzavírky okna `closed` nekazí."""
+    engine, data_dir, ids = env
+    with engine.begin() as conn:
+        conn.execute(
+            news_events.update()
+            .where(news_events.c.ts_event == T_CLOSED + dt.timedelta(minutes=30))
+            .values(source="alpaca", raw={"benzinga_url": "https://www.globenewswire.com/x"})
+        )
+    run(load_script(), engine, data_dir, dry_run=False)
+    assert cont(engine, ids["closed"], "NQ") == {1: False, 5: False, 15: False, 60: False}
+
+
 def test_rollback_obnovi_predchozi_klasifikaci_a_je_idempotentni(
     env: tuple[Engine, Path, dict[str, int]],
 ) -> None:

@@ -624,6 +624,19 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-26 — zdroj zpráv bez ohlášení změnil obsah i význam časové značky; dva měsíce se to nepoznalo (#2093).**
+  Alpaca News WS 21. 10. 2026 12:43 UTC přestala posílat zprávy Benzinga a začala posílat
+  tiskové zprávy v půlhodinových dávkách. `created_at` se z času zveřejnění změnil na čas
+  doručení, se zpožděním hodin. Objem se zdvojnásobil (663 → 1 297 zpráv denně), collector
+  chybu nehlásil a audit zdrojů počítal jen kusy. Reakce trhu se tak dva měsíce měřily od času
+  doručení a tvořily 18,8 % reakcí importance 1, 21,5 % dat vah a 13,5 % vstupu SentIndexu.
+  Odhalila to až příprava předregistrace #1507 23. 12.: výsledky mega caps sezóny Q3 v headlinech
+  tier 1–2 chyběly, autor Benzinga Newsdesk zmizel a odkazy vedly na marketscreener.com,
+  globenewswire.com a další, ne na benzinga.com.
+  → U zdroje, jehož čas zveřejnění měří reakci, ověřovat podpis obsahu (doména odkazu, autor),
+  ne jen objem. Pravidlo „čas zveřejnění známý“ je čistá funkce se SQL protějškem
+  (`compute/news_published`, ADR-0065) a sběr zprávu bez něj neuloží. Nový zdroj potřebuje
+  výslovné rozhodnutí, jestli jeho časová značka je čas zveřejnění.
 - **2026-12-18 — v den kvartální expirace šly tisky CumΔ ES z jiné třídy, než sbírá IBKR (#2062).**
   Mapa streamer symbolů tasty měla klíč (expirace, strike, strana) bez trading class. 18. 12. mají
   na totéž datum dvě třídy: kvartální `ES` (SOQ, obchod končí 9:30 ET) a týdenní `EW3` (16:00 ET).

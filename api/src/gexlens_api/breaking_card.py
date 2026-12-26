@@ -33,7 +33,11 @@ from sqlalchemy.engine import Engine
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.news_significance import SIGNIFICANT_MIN_IMPORTANCE, is_key
 from gexlens_engine.compute.news_tier import SourceCopy, effective_tier
-from gexlens_engine.storage.sentiment import news_event_sources, news_events
+from gexlens_engine.storage.sentiment import (
+    news_event_sources,
+    news_events,
+    publication_time_known_sql,
+)
 from gexlens_news import breaking
 from gexlens_news.bars import BarsRepository
 from gexlens_news.reaction_job import CLOSURE_LOOKBACK_DAYS, CONTAMINATION_MIN_IMPORTANCE
@@ -307,6 +311,8 @@ def _contaminating(
                 news_events.c.ts_event <= end,
                 news_events.c.ts_ingested <= moment,
                 news_events.c.importance >= CONTAMINATION_MIN_IMPORTANCE,
+                # Zpráva s neznámým časem okna jiných zpráv nevyřazuje (#2093)
+                publication_time_known_sql(),
             )
         ).fetchall()
     return [(_utc(row.ts_event), row.category) for row in rows]
