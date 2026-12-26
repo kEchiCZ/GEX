@@ -1,8 +1,9 @@
-"""Denní setup „Slabý závěr“ — úloha nad uloženými minutami (#2055, ADR-0064 body 5, 7 a 9).
+"""Denní setup „Slabý závěr“ — úloha nad uloženými minutami (#2055, #2056, ADR-0064 body 5, 7 a 9).
 
 Hlavní smyčka enginu úlohu pouští při každém průchodu přes `background.BackgroundJob`: běží
 ve vlákně, minutový cyklus na ni nečeká a IBKR nevolá. Čte partice barů a záznam v PG, počítá
-čistými funkcemi `compute/daily_setups` a zapisuje přes `storage/daily_setups_store`.
+čistými funkcemi `compute/daily_setups` a `compute/daily_setup_rolls` a zapisuje přes
+`storage/daily_setups_store`.
 
 - **Uzavření dne:** skončený obchodní den uzavře nejdřív 15 minut po konci obchodování
   (`evaluate_day`), vždy ze stavu po uzavření předchozího dne a z minut uložených v tu chvíli.
@@ -11,13 +12,21 @@ ve vlákně, minutový cyklus na ni nečeká a IBKR nevolá. Čte partice barů 
 - **Neuzavřený den:** s čekajícím signálem nebo otevřeným obchodem počítá náhled (`advance`)
   nejvýš jednou za 5 minut, pokaždé znovu od stavu po uzavření předchozího dne. Náhled žije
   jen ve stavu symbolu, do řádků obchodů nesahá.
-- **Kdy symbol nevyhodnocuje:** pipeline symbolu neběží; tabulka přepnutí kontraktu nemá řádek,
-  čeká na ověření nebo stojí (plní ji #2056); po startu enginu běží startovní doplnění barů.
-  Na doplnění čeká s uzavřením dne nejdéle do posledního průchodu smyčky před vstupní minutou;
-  po ní už nečeká.
+- **Přepnutí kontraktu:** při každém běhu porovná kontraktní měsíc pipeline symbolu s posledním
+  řádkem tabulky přepnutí. Novější měsíc zapíše řádek, starší záznam symbolu zastaví s důvodem,
+  stejný nezapíše nic.
+- **Ověření přepnutí:** od zjištění do konce ověřování se každý skončený den před uzavřením
+  ověří proti minutové historii obou kontraktů (`verify_day`): prozatímní hranice, mezera
+  a vyřazené minuty jdou do řádku přepnutí jednou transakcí. Historii běh dostává jako vstup
+  (čte ji `ibkr/contract_history` ve smyčce asyncio) a vrací, kterou potřebuje příště.
+- **Kdy symbol nevyhodnocuje:** pipeline symbolu neběží nebo nezná kontrakt; ověření přepnutí
+  čeká na historii z IBKR nebo záznam stojí; po startu enginu běží startovní doplnění barů.
+  Na doplnění čeká s uzavřením dne, dokud neskončí; i bez něj uzavře skončené dny v posledním
+  průchodu smyčky před vstupní minutou.
 - Úloha není hlídač dat: nic neposílá, jen loguje a píše stav symbolu pro blok.
 """
 
+import asyncio
 import datetime as dt
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -25,12 +34,20 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from gexlens_engine.compute import daily_setup_rolls as dr
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.settle import next_trading_session
 from gexlens_engine.compute.setups import SetupParams
+from gexlens_engine.ibkr.contract_history import (
+    ContractHistoryReader,
+    HistoryNeed,
+    HistorySnapshot,
+)
 from gexlens_engine.storage.daily_setups_store import (
     DailySetupRepository,
+    KnownRoll,
     RollRow,
+    RollVerification,
     SeriesStatus,
     TradeRow,
     rows_after,
@@ -45,6 +62,14 @@ SYMBOLS: tuple[str, ...] = tuple(ds.MEASURED_SHARPE)
 #: Náhled neuzavřeného dne s čekajícím signálem nebo otevřeným obchodem nejvýš jednou za 5 minut
 PREVIEW_INTERVAL = dt.timedelta(minutes=5)
 _MINUTE = dt.timedelta(minutes=1)
+_DAY = dt.timedelta(days=1)
+
+#: Prosincové přepnutí 2026 z logu enginu (#1901 issuecomment-7679313659): úloha tehdy ještě
+#: neexistovala, řádky se doplní jednou při zavedení schématu. Hranici a mezeru změří ověření
+DECEMBER_2026_ROLLS: tuple[KnownRoll, ...] = (
+    KnownRoll("ES", "202612", "202703", dt.datetime(2026, 12, 10, 21, 1, 10, tzinfo=dt.UTC)),
+    KnownRoll("NQ", "202612", "202703", dt.datetime(2026, 12, 10, 21, 1, 17, tzinfo=dt.UTC)),
+)
 
 #: Proč symbol čeká nebo stojí (`daily_setup_state.reason`)
 WAIT_NO_PIPELINE = "no_pipeline"
@@ -56,6 +81,8 @@ HALT_ERROR = "error"
 
 #: (symbol, začátek, konec) → uložené minuty se `začátek ≤ ts < konec`, vzestupně
 MinuteReader = Callable[[str, dt.datetime, dt.datetime], Sequence[ds.StoredMinute]]
+
+_NO_HISTORY = HistorySnapshot()
 
 
 def partition_reader(derived_dir: Path) -> MinuteReader:
@@ -85,18 +112,62 @@ def micro_fee_at(
     return fee
 
 
-class _HasStartupBackfill(Protocol):
+class _PipelineLike(Protocol):
     @property
     def startup_backfill_done(self) -> Callable[[], bool]: ...
 
+    @property
+    def front_expiry(self) -> dt.date | None: ...
 
-def startup_backfills(pipelines: Mapping[str, _HasStartupBackfill]) -> dict[str, bool]:
-    """Snímek pro běh úlohy: symbol s běžící pipeline → skončilo její startovní doplnění barů?
 
-    Symbol bez pipeline ve snímku chybí. Doplnění skončilo i tehdy, když selhalo nebo ho
-    zastavení pipeline zrušilo.
+@dataclass(frozen=True)
+class PipelineView:
+    """Co běh úlohy ví o běžící pipeline symbolu."""
+
+    #: Skončilo její startovní doplnění barů? I tehdy, když selhalo nebo ho zastavení zrušilo
+    backfill_done: bool
+    #: Kontraktní měsíc front kontraktu, který pipeline sleduje (`YYYYMM`); None = nezná ho
+    contract: str | None
+
+
+def pipeline_views(pipelines: Mapping[str, _PipelineLike]) -> dict[str, PipelineView]:
+    """Snímek běžících pipeline pro běh úlohy; symbol bez pipeline ve snímku chybí.
+
+    Čte jen paměť, takže ho hlavní smyčka skládá při každém průchodu. Kontrakt se pozná podle
+    měsíce expirace, ať ho pipeline vzala z IBKR, z cache discovery nebo z definic tastytrade.
     """
-    return {symbol: pipeline.startup_backfill_done() for symbol, pipeline in pipelines.items()}
+    return {
+        symbol: PipelineView(
+            backfill_done=pipeline.startup_backfill_done(),
+            contract=(
+                dr.contract_month(pipeline.front_expiry)
+                if pipeline.front_expiry is not None
+                else None
+            ),
+        )
+        for symbol, pipeline in pipelines.items()
+    }
+
+
+#: Jeden průchod úlohy pro `BackgroundJob`: snímek pipeline a snímek stažené historie
+DailySetupPass = Callable[[Mapping[str, PipelineView], HistorySnapshot], None]
+
+
+def daily_setup_pass(
+    job: "DailySetupJob", history: ContractHistoryReader, loop: asyncio.AbstractEventLoop
+) -> DailySetupPass:
+    """Průchod úlohy ve vlákně, který smyčce asyncio hned předá požadavek na další historii.
+
+    Oba snímky bere hlavní smyčka při spuštění průchodu, takže vlákno čtečku nečte. Co běh
+    potřebuje příště, předá smyčce po doběhu: čtení začne ve stejné minutě a další průchod už
+    historii má. Minutový cyklus nečeká na nic z toho.
+    """
+
+    def one_pass(pipelines: Mapping[str, PipelineView], histories: HistorySnapshot) -> None:
+        needs = job.run(pipelines, histories)
+        loop.call_soon_threadsafe(history.request, needs)
+
+    return one_pass
 
 
 @dataclass(frozen=True)
@@ -113,6 +184,8 @@ class RollInputs:
     verified_through: dt.date | None = None
     #: Proč záznam symbolu stojí
     halt: str | None = None
+    #: Přepnutí, jehož ověřování běží: první řádek bez konce ověřování
+    active: RollRow | None = None
 
 
 def roll_inputs(rows: Sequence[RollRow]) -> RollInputs:
@@ -121,15 +194,17 @@ def roll_inputs(rows: Sequence[RollRow]) -> RollInputs:
     - První řádek bez starého kontraktu je výchozí stav: dny před jeho zjištěním se
       nedopočítávají (neví se, který kontrakt se tehdy měřil). Nese-li první řádek starý
       kontrakt, smí řada začít historií ATR.
-    - Řádek přepnutí bez konce ověřování pouští jen dny do `verified_through`.
+    - Ověřuje se vždy jen první řádek přepnutí bez konce ověřování; uzavřít jde jen dny, které
+      prošly. Dokud žádný neprošel, platí poslední den dřívějšího ověřování: jeho minuty patří
+      dřívějšímu přepnutí a znovu se neověřují. Pozdější řádky čekají, až na ně přijde řada.
     - Hranice a mezera se zapisují spolu; jedna bez druhé je vada záznamu (ValueError).
     """
     if not rows:
         return RollInputs()
     boundaries: list[ds.RollBoundary] = []
     excluded: set[dt.datetime] = set()
-    verifying = False
-    verified_through: dt.date | None = dt.date.max
+    active: RollRow | None = None
+    verified_through: dt.date | None = None
     for row in rows:
         excluded.update(row.excluded)
         if row.old_contract is None:
@@ -141,12 +216,12 @@ def roll_inputs(rows: Sequence[RollRow]) -> RollInputs:
             )
         if row.boundary_ts is not None and row.gap is not None:
             boundaries.append(ds.RollBoundary(row.boundary_ts, row.gap))
+        if active is not None:
+            continue
+        if row.verified_through is not None:
+            verified_through = row.verified_through
         if row.verified_at is None:
-            verifying = True
-            if verified_through is not None and row.verified_through is not None:
-                verified_through = min(verified_through, row.verified_through)
-            else:
-                verified_through = None
+            active = row
     first = rows[0]
     start = ds.history_start()
     if first.old_contract is None:
@@ -155,9 +230,10 @@ def roll_inputs(rows: Sequence[RollRow]) -> RollInputs:
         boundaries=tuple(sorted(boundaries, key=lambda boundary: boundary.ts)),
         excluded=frozenset(excluded),
         start=start,
-        verifying=verifying,
-        verified_through=verified_through if verifying else None,
+        verifying=active is not None,
+        verified_through=verified_through if active is not None else None,
         halt=next((row.halt_reason for row in rows if row.halt_reason), None),
+        active=active,
     )
 
 
@@ -169,6 +245,46 @@ def another_pass_before(entry: dt.datetime, now: dt.datetime) -> bool:
     minutou nenastane a den se uzavře až po ní.
     """
     return now.replace(second=0, microsecond=0) + _MINUTE < entry
+
+
+def _midnight_after(day: dt.date) -> dt.datetime:
+    return dt.datetime.combine(day + _DAY, dt.time(0, 0), tzinfo=dt.UTC)
+
+
+def _histories(
+    histories: HistorySnapshot,
+    wanted: Sequence[HistoryNeed],
+    contracts: tuple[str, str],
+) -> tuple[dict[dt.datetime, dr.HistoryMinute], dict[dt.datetime, dr.HistoryMinute]] | None:
+    """Historie starého a nového kontraktu složená z požadovaných dnů; None = některý chybí.
+
+    Den stažený dřív, než kam má historie sahat, se bere jako chybějící: při stažení ještě
+    běžel.
+    """
+    merged: dict[str, dict[dt.datetime, dr.HistoryMinute]] = {contracts[0]: {}, contracts[1]: {}}
+    for need in wanted:
+        history = histories.loaded.get(need.key)
+        if history is None or history.fetched_at < need.until:
+            return None
+        merged[need.contract].update(history.bars)
+    return merged[contracts[0]], merged[contracts[1]]
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """Proč symbol čeká; `detail` je text pro blok (u ověření rollu poslední chyba čtení)."""
+
+    reason: str
+    detail: str | None = None
+
+
+def _missing_detail(histories: HistorySnapshot, wanted: Sequence[HistoryNeed]) -> str | None:
+    """Proč se první chybějící den historie nepovedlo stáhnout; None = jen se ještě nečetl."""
+    for need in sorted(wanted, key=lambda need: need.key):
+        message = histories.failed.get(need.key)
+        if message is not None:
+            return f"historie {need.contract} za {need.day}: {message}"[:500]
+    return None
 
 
 @dataclass(frozen=True)
@@ -218,41 +334,62 @@ class DailySetupJob:
         #: Symboly, které v minulém běhu neměly pipeline
         self._absent: set[str] = set()
 
-    def run(self, backfills: Mapping[str, bool]) -> None:
-        """Jeden běh: uzavře skončené dny a spočítá náhled neuzavřeného dne každého symbolu.
+    def run(
+        self,
+        pipelines: Mapping[str, PipelineView],
+        histories: HistorySnapshot = _NO_HISTORY,
+    ) -> list[HistoryNeed]:
+        """Jeden běh: zjistí přepnutí kontraktu, uzavře skončené dny a spočítá náhled.
 
-        `backfills` je snímek z hlavní smyčky (`startup_backfills`): symbol s běžící pipeline
-        → skončilo její startovní doplnění barů. Chyba jednoho symbolu druhý nezastaví.
+        `pipelines` je snímek z hlavní smyčky (`pipeline_views`), `histories` minutová historie
+        kontraktů stažená do této chvíle. Vrací, kterou historii ověření přepnutí potřebuje
+        příště; co ve výčtu není, smí čtečka zahodit. Chyba jednoho symbolu druhý nezastaví.
         """
+        needs: dict[tuple[str, str, dt.date], HistoryNeed] = {}
         for symbol in self._symbols:
             try:
-                self._run_symbol(symbol, backfills.get(symbol))
+                for need in self._run_symbol(symbol, pipelines.get(symbol), histories):
+                    known = needs.get(need.key)
+                    if known is None or need.until > known.until:
+                        needs[need.key] = need
                 self._errors.pop(symbol, None)
             except Exception as exc:
                 self._on_error(symbol, exc)
+        return [needs[key] for key in sorted(needs)]
 
     # ── jeden symbol ─────────────────────────────────────────────────────────
-    def _run_symbol(self, symbol: str, backfill_done: bool | None) -> None:
+    def _run_symbol(
+        self,
+        symbol: str,
+        pipeline: PipelineView | None,
+        histories: HistorySnapshot,
+    ) -> list[HistoryNeed]:
         first_run = self._first_run_at()
         series = self._series.get(symbol)
         if series is None:
             series = self._series[symbol] = self._load(symbol)
-        if backfill_done is None:
+        if pipeline is None:
             # Bez pipeline se neví, který kontrakt se měří (ADR-0064 bod 5). Stav se zapíše až
             # při druhém běhu po sobě: roll expirace opcí v settle pipeline na minutu zastaví
             if symbol in self._absent:
                 self._save_status(symbol, series, "waiting", WAIT_NO_PIPELINE)
             self._absent.add(symbol)
-            return
+            return []
         self._absent.discard(symbol)
-        rolls = roll_inputs(self._repository.rolls(symbol))
-        if rolls.start is None:
+        if pipeline.contract is None:
             self._save_status(symbol, series, "waiting", WAIT_NO_CONTRACT)
-            return
+            return []
+        rows = self._detect(symbol, pipeline.contract)
+        rolls = roll_inputs(rows)
+        needs: list[HistoryNeed] = []
+        waiting: _Waiting | None = None
+        if rolls.halt is None:
+            waiting, rolls = self._close_days(
+                symbol, series, rows, pipeline.backfill_done, first_run, histories, needs
+            )
         if rolls.halt is not None:
             self._save_status(symbol, series, "halted", HALT_ROLL, rolls.halt)
-            return
-        waiting = self._close_days(symbol, series, rolls, rolls.start, backfill_done, first_run)
+            return []
         shown: tuple[dt.datetime | None, TradeRow | None] | None = None
         now = self._clock()
         if self._preview_due(series, now):
@@ -261,46 +398,106 @@ class DailySetupJob:
                 # náhled se nepočítá a starý se nedrží
                 last = series.status
                 shown = (last.evaluated_to if last is not None else None, None)
-                waiting = waiting or WAIT_ROLL
+                waiting = waiting or _Waiting(WAIT_ROLL)
             else:
                 preview, evaluated_to = self._preview(symbol, series, rolls)
                 shown = (evaluated_to, preview)
                 series.previewed_at = now
-        self._save_status(
-            symbol, series, "running" if waiting is None else "waiting", waiting, shown=shown
+        if waiting is None:
+            self._save_status(symbol, series, "running", shown=shown)
+        else:
+            self._save_status(
+                symbol, series, "waiting", waiting.reason, waiting.detail, shown=shown
+            )
+        return needs
+
+    def _detect(self, symbol: str, contract: str) -> list[RollRow]:
+        """Porovná kontrakt pipeline s posledním řádkem přepnutí; vrací řádky po zjištění.
+
+        Novější měsíc je přepnutí a zapíše řádek, první řádek symbolu je výchozí stav bez
+        starého kontraktu. Stejný měsíc nezapíše nic (restart na tomtéž kontraktu). Starší
+        měsíc než poslední zapsaný záznam symbolu zastaví s důvodem: kontrakt se mění jen
+        dopředu.
+        """
+        rows = self._repository.rolls(symbol)
+        last = rows[-1].new_contract if rows else None
+        if last == contract:
+            return rows
+        if last is not None and contract < last:
+            if rows[-1].halt_reason is None:
+                reason = f"pipeline sleduje kontrakt {contract}, starší než poslední zapsaný {last}"
+                self._repository.halt_roll(symbol, last, reason)
+                logger.warning("Denní setup %s: %s, záznam stojí", symbol, reason)
+                return self._repository.rolls(symbol)
+            return rows
+        self._repository.record_contract(
+            symbol, contract, old_contract=last, detected_at=self._clock()
         )
+        if last is None:
+            logger.info("Denní setup %s: výchozí kontrakt %s, řada začíná dnes", symbol, contract)
+        else:
+            logger.info(
+                "Denní setup %s: přepnutí kontraktu %s → %s, hranici a mezeru změří ověření",
+                symbol,
+                last,
+                contract,
+            )
+        return self._repository.rolls(symbol)
 
     def _close_days(
         self,
         symbol: str,
         series: _Series,
-        rolls: RollInputs,
-        start: dt.date,
+        rows: Sequence[RollRow],
         backfill_done: bool,
         first_run: dt.datetime,
-    ) -> str | None:
-        """Uzavře po řadě skončené dny; vrací důvod, proč některý čeká, jinak None."""
+        histories: HistorySnapshot,
+        needs: list[HistoryNeed],
+    ) -> tuple[_Waiting | None, RollInputs]:
+        """Uzavře po řadě skončené dny; vrací, proč některý čeká, a co platí z řádků přepnutí
+        po případném ověření."""
+        rolls = roll_inputs(rows)
+        if rolls.start is None:
+            raise ValueError(f"Tabulka přepnutí {symbol} nemá po zjištění kontraktu žádný řádek")
         closed = series.state.closed
-        day = start if closed is None else next_trading_session(closed)
+        day = rolls.start if closed is None else next_trading_session(closed)
         now = self._clock()
         # Obchodní den, který právě běží; dny před ním skončily. Signál posledního z nich má
         # vstupní minutu na první minutě jeho baru podle rozvrhu
         current = ds.trading_day_of(now)
         if day >= current or now < ds.decision_time(day):
-            return None
-        if not backfill_done and another_pass_before(ds.first_scheduled_minute(current), now):
-            # Rozhodnutí vlastníka z 26. 12. 2026 (B): po startu počkat na doplněné minuty,
-            # nejdéle do posledního průchodu smyčky před vstupní minutou
-            return WAIT_BACKFILL
+            return None, rolls
+        entry = ds.first_scheduled_minute(current)
+        if not backfill_done and not (now < entry and not another_pass_before(entry, now)):
+            # Rozhodnutí vlastníka z 26. 12. 2026 (B, potom 2 A): po založení pipeline počkat
+            # na doplněné minuty. Bez nich se uzavírá jen v posledním průchodu smyčky před
+            # vstupní minutou; po ní se čeká dál a strop dá až další vstupní minuta
+            return _Waiting(WAIT_BACKFILL), rolls
         cost_at = self._cost_at(symbol)
         while day < current:
-            if rolls.verifying and (rolls.verified_through is None or day > rolls.verified_through):
-                return WAIT_ROLL
             minutes = self._read(symbol, *ds.day_segment(day))
             # Čas uzavření až po načtení minut, těsně před výpočtem
             now = self._clock()
             if now < ds.decision_time(day):
-                return None
+                return None, rolls
+            active = rolls.active
+            verification: RollVerification | None = None
+            if active is not None and (
+                rolls.verified_through is None or day > rolls.verified_through
+            ):
+                # Od zjištění přepnutí do konce ověřování se den před použitím minut ověří.
+                # Výsledek se zapíše až s uzavřením dne, jednou transakcí
+                wanted: list[HistoryNeed] = []
+                verification = self._verify(symbol, active, day, minutes, histories, wanted, now)
+                if verification is None:
+                    needs.extend(wanted)
+                    waiting = _Waiting(WAIT_ROLL, _missing_detail(histories, wanted))
+                    return waiting, roll_inputs(self._repository.rolls(symbol))
+                rows = [
+                    verification.applied(day) if row.new_contract == active.new_contract else row
+                    for row in rows
+                ]
+                rolls = roll_inputs(rows)
             before = series.state
             if day < ds.MEASUREMENT_START:
                 # Jen historie ATR: bar bez rozhodnutí, řada začíná bez pozice
@@ -323,12 +520,125 @@ class DailySetupJob:
                     closed_at=None if ds.bar_end(day) < first_run else now,
                 )
             self._repository.close_day(
-                symbol, day, before=before, result=result, computed_at=now, started_at=first_run
+                symbol,
+                day,
+                before=before,
+                result=result,
+                computed_at=now,
+                started_at=first_run,
+                verification=verification,
             )
             self._remember(series, result)
+            if verification is not None:
+                self._log_verification(symbol, day, verification)
             self._log_day(symbol, day, result)
             day = next_trading_session(day)
-        return None
+        return None, rolls
+
+    # ── ověření přepnutí kontraktu ───────────────────────────────────────────
+    def _verify(
+        self,
+        symbol: str,
+        row: RollRow,
+        day: dt.date,
+        minutes: Sequence[ds.StoredMinute],
+        histories: HistorySnapshot,
+        wanted: list[HistoryNeed],
+        now: dt.datetime,
+    ) -> RollVerification | None:
+        """Ověří den `day` pod přepnutím `row`; None = den zatím ověřit nejde.
+
+        Nic nezapisuje: výsledek jde do záznamu s uzavřením dne. Do `wanted` dává historii,
+        kterou ověření potřebuje. Den nejde ověřit, dokud některá chybí (další běh to zkusí
+        znovu), nebo když mezeru nejde změřit; potom zapíše důvod a záznam symbolu stojí.
+        """
+        if row.old_contract is None:
+            raise ValueError(f"Výchozí stav {symbol} {row.new_contract} se neověřuje")
+        contracts = (row.old_contract, row.new_contract)
+        start, end = ds.day_segment(day)
+        stored = [minute for minute in minutes if start <= minute.ts < end]
+        wanted.extend(
+            HistoryNeed(symbol, contract, utc_day, min(end, _midnight_after(utc_day)))
+            for utc_day in sorted({minute.ts.date() for minute in stored})
+            for contract in contracts
+        )
+        loaded = _histories(histories, wanted, contracts)
+        if loaded is None:
+            return None
+        result = dr.verify_day(row.assigned, stored, *loaded)
+        boundary, gap = result.boundary, None
+        if boundary is not None and boundary == row.boundary_ts and row.gap is not None:
+            gap = row.gap
+        elif boundary is not None:
+            # Mezera: od dne hranice zpět, den UTC po dni, dokud se nenajde 60 společných
+            # minut nebo neskončí okno 96 hodin
+            differences: list[float] = []
+            old: dict[dt.datetime, dr.HistoryMinute] = {}
+            new: dict[dt.datetime, dr.HistoryMinute] = {}
+            for utc_day in dr.gap_days(boundary):
+                until = min(boundary, _midnight_after(utc_day))
+                span = [HistoryNeed(symbol, contract, utc_day, until) for contract in contracts]
+                wanted.extend(span)
+                found = _histories(histories, span, contracts)
+                if found is None:
+                    return None
+                old.update(found[0])
+                new.update(found[1])
+                differences = dr.common_differences(boundary, old, new)
+                if len(differences) == dr.GAP_MINUTES:
+                    break
+            gap = dr.roll_gap(differences)
+            if gap is None:
+                reason = (
+                    f"mezeru rollu {row.old_contract} → {row.new_contract} nejde změřit:"
+                    f" {len(differences)} společných minut za 96 hodin před hranicí"
+                    f" {boundary:%Y-%m-%dT%H:%M} UTC"
+                )
+                self._repository.halt_roll(symbol, row.new_contract, reason)
+                logger.warning("Denní setup %s: %s, záznam stojí", symbol, reason)
+                wanted.clear()
+                return None
+        # Ověřování končí prvním dnem, který skončil po zjištění a ve kterém nebo před kterým
+        # leží hranice
+        done = boundary is not None and ds.bar_end(day) > row.detected_at
+        return RollVerification(
+            row=row,
+            assigned=result.runs,
+            excluded=result.excluded,
+            boundary_ts=boundary,
+            gap=gap,
+            verified_at=now if done else None,
+        )
+
+    def _log_verification(self, symbol: str, day: dt.date, verification: RollVerification) -> None:
+        """Co ověření dne zapsalo: vyřazené minuty jako WARNING, konec ověřování jako INFO."""
+        row = verification.row
+        if verification.excluded:
+            logger.warning(
+                "Denní setup %s %s: %d minut jiného kontraktu se nepoužije (%s až %s UTC,"
+                " přepnutí %s → %s); bar ponese příznak neúplný",
+                symbol,
+                day,
+                len(verification.excluded),
+                f"{verification.excluded[0]:%Y-%m-%dT%H:%M}",
+                f"{verification.excluded[-1]:%Y-%m-%dT%H:%M}",
+                row.old_contract,
+                row.new_contract,
+            )
+        if (
+            verification.verified_at is not None
+            and verification.boundary_ts is not None
+            and verification.gap is not None
+        ):
+            logger.info(
+                "Denní setup %s: přepnutí %s → %s ověřeno dnem %s, hranice %s UTC, mezera %+.2f b",
+                symbol,
+                row.old_contract,
+                row.new_contract,
+                day,
+                f"{verification.boundary_ts:%Y-%m-%dT%H:%M}",
+                verification.gap,
+            )
 
     def _preview(
         self, symbol: str, series: _Series, rolls: RollInputs

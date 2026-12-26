@@ -429,6 +429,21 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 2. Diagnostika (zastavil jsem se u první hypotézy)
 
+- **2026-12-26 — ib_async vrací dotaz ukončený chybou IBKR jako prázdný seznam (#2056).**
+  `Wrapper.error` požadavek po chybě jen uzavře (`_endReq`), pokud není zapnuté
+  `RaiseRequestErrors`, a `reqHistoricalDataAsync` po vlastním timeoutu výsledek vyprázdní. Prázdná
+  historie tak znamená „kontrakt ten den nemá bar“ i „IBKR neodpověděl“. Startovnímu doplnění barů
+  to nevadí (zůstane díra), ověření rollu denního setupu by z prázdné historie přiřadilo minuty
+  špatnému kontraktu a zapsalo hranici o den vedle. Co IBKR na prázdný den opravdu vrací, jsem
+  neodhadoval: v logu enginu 9. 11. až 25. 12. 2026 má 224 souhrnů startovního doplnění
+  dohromady 654 dnů bez barů (ptá se na 15 dnů, tedy i na soboty), výjimkou jich skončilo
+  nejvýš 222 a chyba 162 v něm není ani jednou. Prázdný den tedy chodí bez chyby.
+  → Kde na prázdném výsledku stojí rozhodnutí, číst chybu k vlastnímu `reqId` z `errorEvent`,
+  vypnout timeout knihovny (`timeout=0`) a hlídat ho vlastním `wait_for`
+  (`adapters.IbContractHistoryClient`). Druhé poučení z téže session: test pravidla, které
+  rozhoduje počtem minut, musí mít syntetický den s reálným poměrem minut (hodina cizího
+  kontraktu proti pěti minutám dne vyrobila „známé omezení“ a nesmyslné hranice).
+
 - **2026-12-26 — počet startů enginu změřený grepem z logů byl špatně a šel do otázky pro vlastníka (#2055, #2039).**
   Do otázky „kdy úloha po startu enginu uzavře den“ jsem napsal, že z 21 startů skončilo
   startovní doplnění barů v 18 a ve 3 neskončilo. Správně je 50 startů a doplnění skončilo ve

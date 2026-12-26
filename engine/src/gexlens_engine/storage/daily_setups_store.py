@@ -1,4 +1,4 @@
-"""Záznam denního setupu „Slabý závěr“ v PG (#2055, ADR-0064 bod 7).
+"""Záznam denního setupu „Slabý závěr“ v PG (#2055, #2056, ADR-0064 bod 7).
 
 Čtyři tabulky bez delete API:
 
@@ -6,8 +6,9 @@
   (`compute/daily_setups`); den bez baru (mezera dat) má ceny NULL.
 - `daily_setup_trades`: řádek za signál (varianta × verze definice × symbol × den signálu),
   obchod i neprovedený signál.
-- `daily_setup_rolls`: přepnutí kontraktu s hranicí, mezerou a vyřazenými minutami. Tady se jen
-  čte; zapisuje ho zjištění a ověření přepnutí (#2056).
+- `daily_setup_rolls`: přepnutí kontraktu s hranicí, mezerou a vyřazenými minutami. Řádek
+  zapisuje zjištění přepnutí (`record_contract`); výsledek ověření dne se zapisuje s uzavřením
+  téhož dne jednou transakcí (`close_day`). Po konci ověřování se hranice a mezera nemění.
 - `daily_setup_state`: stav řady symbolu. Kontrolní stav po posledním uzavřeném dni, ze kterého
   úloha po restartu pokračuje, a k němu stav pro blok (běží, čeká, stojí s důvodem), čas poslední
   vyhodnocené minuty a náhled neuzavřeného dne.
@@ -42,6 +43,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection, Engine
 
+from gexlens_engine.compute.daily_setup_rolls import Run
 from gexlens_engine.compute.daily_setups import (
     DEFINITION_VERSION,
     VARIANT,
@@ -126,6 +128,9 @@ daily_setup_rolls = Table(
     Column("gap", Float, nullable=True),
     # Minuty vyřazené při ověření: [čas ISO, …]
     Column("excluded", JSON, nullable=False),
+    # Úseky přiřazených minut ověřených dnů: [[old | new, počet, první minuta ISO], …]; hledá
+    # se mezi nimi dělení s nejméně minutami na špatné straně
+    Column("assigned", JSON, nullable=False),
     # Poslední obchodní den, který ověřování prošlo; dny po něm na ověření čekají
     Column("verified_through", Date, nullable=True),
     # Konec ověřování: hranice a mezera se už nemění
@@ -195,6 +200,56 @@ class RollRow:
     verified_through: dt.date | None
     verified_at: dt.datetime | None
     halt_reason: str | None
+    #: Úseky přiřazených minut dnů, které ověřování prošlo
+    assigned: tuple[Run, ...] = ()
+
+
+@dataclass(frozen=True)
+class RollVerification:
+    """Výsledek ověření jednoho dne pod přepnutím `row`; zapisuje se s uzavřením toho dne."""
+
+    #: Řádek, ze kterého ověření vyšlo
+    row: RollRow
+    assigned: tuple[Run, ...]
+    #: Minuty vyřazené tímto dnem; připojí se k dřívějším, které se nemění
+    excluded: tuple[dt.datetime, ...]
+    #: Prozatímní hranice a mezera; zapisují se spolu
+    boundary_ts: dt.datetime | None
+    gap: float | None
+    #: Konec ověřování: hranice a mezera se potom nemění
+    verified_at: dt.datetime | None
+
+    def __post_init__(self) -> None:
+        if (self.boundary_ts is None) != (self.gap is None):
+            raise ValueError(
+                f"Hranice a mezera se zapisují spolu (hranice {self.boundary_ts},"
+                f" mezera {self.gap})"
+            )
+        if self.verified_at is not None and self.boundary_ts is None:
+            raise ValueError("Ověřování nejde ukončit bez hranice")
+
+    def applied(self, day: dt.date) -> RollRow:
+        """Řádek přepnutí, jak vypadá po zápisu ověření dne `day`."""
+        return replace(
+            self.row,
+            verified_through=day,
+            assigned=self.assigned,
+            excluded=tuple(sorted({*self.row.excluded, *self.excluded})),
+            boundary_ts=self.boundary_ts,
+            gap=self.gap,
+            verified_at=self.verified_at,
+        )
+
+
+@dataclass(frozen=True)
+class KnownRoll:
+    """Přepnutí kontraktu z doby před prvním během úlohy: úloha ho nezjistila, zapisuje se
+    jednou při zavedení schématu (`seed_rolls`). Hranici a mezeru k němu změří ověření."""
+
+    symbol: str
+    old_contract: str
+    new_contract: str
+    detected_at: dt.datetime
 
 
 @dataclass(frozen=True)
@@ -239,6 +294,17 @@ def _rolls_from_json(data: object) -> tuple[RollBoundary, ...]:
     return tuple(
         RollBoundary(_require(_parse(ts)), float(gap))
         for ts, gap in cast(Sequence[Sequence[Any]], data or ())
+    )
+
+
+def _runs_to_json(runs: Sequence[Run]) -> list[list[object]]:
+    return [[run.side, run.count, _iso(run.first_ts)] for run in runs]
+
+
+def _runs_from_json(data: object) -> tuple[Run, ...]:
+    return tuple(
+        Run(side, int(count), _require(_parse(first_ts)))
+        for side, count, first_ts in cast(Sequence[Sequence[Any]], data or ())
     )
 
 
@@ -572,6 +638,7 @@ class DailySetupRepository:
                 verified_through=row.verified_through,
                 verified_at=_utc(row.verified_at),
                 halt_reason=row.halt_reason,
+                assigned=_runs_from_json(row.assigned),
             )
             for row in rows
         ]
@@ -593,6 +660,106 @@ class DailySetupRepository:
             updated_at=_require(_utc(row.updated_at)),
         )
 
+    # ── zápis přepnutí kontraktu ─────────────────────────────────────────────
+    def record_contract(
+        self,
+        symbol: str,
+        new_contract: str,
+        *,
+        old_contract: str | None,
+        detected_at: dt.datetime,
+    ) -> None:
+        """Zapíše řádek zjištěného kontraktu; `old_contract` None = výchozí stav symbolu.
+
+        Řádek vzniká jednou (klíč symbol × nový kontrakt); druhý zápis téhož klíče je chyba.
+        """
+        with self._engine.begin() as conn:
+            conn.execute(
+                insert(daily_setup_rolls).values(
+                    symbol=symbol,
+                    new_contract=new_contract,
+                    old_contract=old_contract,
+                    detected_at=detected_at,
+                    excluded=[],
+                    assigned=[],
+                )
+            )
+
+    def seed_rolls(self, known: Sequence[KnownRoll]) -> list[KnownRoll]:
+        """Jednorázově doplní přepnutí z doby před prvním během úlohy; vrací, co zapsal.
+
+        Zapisuje jen symbolu, který v tabulce ještě žádný řádek nemá, takže opakované volání
+        nic nezdvojí a pozdější start enginu nic nepřepíše.
+        """
+        written: list[KnownRoll] = []
+        with self._engine.begin() as conn:
+            present = set(conn.execute(select(daily_setup_rolls.c.symbol).distinct()).scalars())
+            for roll in known:
+                if roll.symbol in present:
+                    continue
+                conn.execute(
+                    insert(daily_setup_rolls).values(
+                        symbol=roll.symbol,
+                        new_contract=roll.new_contract,
+                        old_contract=roll.old_contract,
+                        detected_at=roll.detected_at,
+                        excluded=[],
+                        assigned=[],
+                    )
+                )
+                written.append(roll)
+        return written
+
+    def _save_roll_verification(
+        self, conn: Connection, verification: RollVerification, day: dt.date
+    ) -> None:
+        """Zapíše výsledek ověření dne `day` do řádku přepnutí.
+
+        Projde, jen když ověřování v záznamu ještě běží a stojí na témže dni jako řádek, ze
+        kterého ověření vyšlo; jinak `DailySetupConflict`.
+        """
+        row = verification.row
+        after = verification.applied(day)
+        table = daily_setup_rolls
+        stands_on = (
+            table.c.verified_through.is_(None)
+            if row.verified_through is None
+            else table.c.verified_through == row.verified_through
+        )
+        changed = conn.execute(
+            update(table)
+            .where(table.c.symbol == row.symbol)
+            .where(table.c.new_contract == row.new_contract)
+            .where(table.c.verified_at.is_(None))
+            .where(table.c.halt_reason.is_(None))
+            .where(stands_on)
+            .values(
+                verified_through=day,
+                assigned=_runs_to_json(after.assigned),
+                excluded=[_iso(ts) for ts in after.excluded],
+                boundary_ts=after.boundary_ts,
+                gap=after.gap,
+                verified_at=after.verified_at,
+            )
+        ).rowcount
+        if changed != 1:
+            raise DailySetupConflict(
+                f"{row.symbol}: ověřování přepnutí na {row.new_contract} v záznamu neběží"
+                f" nebo nestojí na dni {row.verified_through}"
+            )
+
+    def halt_roll(self, symbol: str, new_contract: str, reason: str) -> None:
+        """Zapíše, proč záznam symbolu stojí; dřívější důvod nepřepisuje."""
+        table = daily_setup_rolls
+        with self._engine.begin() as conn:
+            conn.execute(
+                update(table)
+                .where(table.c.symbol == symbol)
+                .where(table.c.new_contract == new_contract)
+                .where(table.c.halt_reason.is_(None))
+                .values(halt_reason=reason)
+            )
+
     # ── zápis ────────────────────────────────────────────────────────────────
     def close_day(
         self,
@@ -603,6 +770,7 @@ class DailySetupRepository:
         result: DayResult,
         computed_at: dt.datetime,
         started_at: dt.datetime,
+        verification: RollVerification | None = None,
     ) -> None:
         """Zapíše uzavření dne jednou transakcí: bar, řádky signálů a stav řady po něm.
 
@@ -610,11 +778,17 @@ class DailySetupRepository:
         jen když je to i poslední uzavřený den v záznamu; nové řádky se vkládají a stávající
         se mění jen ze stavu `pending` nebo `open`. Jinak `DailySetupConflict` a nezapíše se nic.
         `started_at` (první běh úlohy) se zapíše jen s novým řádkem stavu symbolu.
+
+        `verification` je výsledek ověření přepnutí kontraktu pro tento den. Zapisuje se v téže
+        transakci: den, který ověření prošel, je vždy i uzavřený, takže po chybě nebo pádu se
+        ověří znovu z minut uložených v tu chvíli a nikdy se neuzavře bez ověření.
         """
         if result.state.closed != day:
             raise ValueError(f"Výsledek je po dni {result.state.closed}, zapisuje se den {day}")
         rows, known = day_rows(symbol, before, result)
         with self._engine.begin() as conn:
+            if verification is not None:
+                self._save_roll_verification(conn, verification, day)
             stored = conn.execute(
                 select(daily_setup_state.c.closed_day)
                 .where(daily_setup_state.c.symbol == symbol)
