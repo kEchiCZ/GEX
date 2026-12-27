@@ -95,8 +95,8 @@ Co z toho plyne:
   sám (bod 5). Endpointy `/setups*` se nemění. Součty výkonové karty počítá při čtení čistá funkce
   z `compute/`, stejně jako `GET /setups/summary` (ADR-0030, dodatek 2026-09-28). Je to výjimka
   z pravidla „API nepočítá“ (AGENTS.md): uložené součty by se musely přepisovat při každém
-  vyhodnocení a vzorec zůstává na jednom místě. Výčet výjimek v AGENTS.md se doplní s fází 3, kdy
-  endpoint vznikne.
+  vyhodnocení a vzorec zůstává na jednom místě. Endpoint je `GET /daily-setups` (fáze 3,
+  #2057) a výčet výjimek v AGENTS.md ho uvádí.
 - **Stránka Setupy:** třetí záložka „Denní setupy“ vedle Přehledu a Knihovny
   (`frontend/src/components/SetupsView.tsx:187-211`). Obsah: seznam všech obchodů v1 i v2 pro ES
   a NQ (signál, vstup, stop, výstup, důvod, R, USD na 1 mikro, stav positioningu u v2) a výkonová
