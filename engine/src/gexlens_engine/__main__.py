@@ -3512,7 +3512,8 @@ async def main() -> None:
             pokryté jsou jen striky s IBKR řádkem dne (dotaz na archiv, takže
             se znalost obálky nemusí protahovat přes engine), tasty řádky se
             během dne obnovují (tasty nese publikaci CME ~01:45–02:30 UTC, #1626) a zapisuje se jen
-            změněná hodnota. IBKR řádek tasty nikdy nepřepíše (stráž v SQL).
+            změněná hodnota. IBKR řádek tasty nepřepíše (stráž v SQL), kromě
+            předpublikačního po první IBKR obnově po publikaci (#1610 a).
             """
             if not settings.tasty_wide_oi:
                 return 0
@@ -3530,6 +3531,7 @@ async def main() -> None:
                     sample=pipe.runtime.contracts[0],
                     oi_lookup=summary_oi,
                     now=now,
+                    publication_utc=settings.oi_publication_utc,
                 )
                 written += count
                 # Forward GEX po obnově křídel po finalitě (#1607); dřív až s rollem

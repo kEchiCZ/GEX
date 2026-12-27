@@ -89,8 +89,10 @@ oi_eod_table = Table(
     # řádek předtím zapsal tasty — IBKR zápis tenhle sloupec nemaže, takže
     # řádek nese oba časy); NULL a vyplněný `tasty_captured_ts` = tasty řádek;
     # oba časy NULL = IBKR řádek z doby před #463 (bez času čtení, věčný archiv
-    # je nese dál). Tasty nikdy nepřepíše řádek s `captured_ts` (stráž
-    # v `upsert_many`). Čas nezměněné hodnoty se
+    # je nese dál). Tasty nepřepíše řádek s `captured_ts` (stráž v `upsert_many`);
+    # výjimkou je IBKR čtení před publikací CME v obchodní den, když IBKR expiraci
+    # dne po publikaci už jednou přečetlo (#1610 a) — přepsaný řádek dostane
+    # `captured_ts` NULL a je z něj tasty řádek. Čas nezměněné hodnoty se
     # neposouvá — sloupec nedokazuje čerstvost, jen poslední změnu.
     Column("tasty_captured_ts", DateTime(timezone=True), nullable=True),
 )
@@ -139,14 +141,23 @@ class OIRecord:
     trading_class: str = ""
 
 
-def _tasty_guard(excluded_oi: ColumnElement[float]) -> ColumnElement[bool]:
+def _tasty_guard(
+    excluded_oi: ColumnElement[float], stale_before: dt.datetime | None
+) -> ColumnElement[bool]:
     """Stráž tasty upsertu (#1605): jen tasty řádek a jen změněná hodnota.
 
-    Vyhodnotí se nad zamčenou aktuální verzí řádku, takže IBKR zápis
-    commitnutý mezi čtením pokrytí a tasty upsertem ji neobejde.
+    `stale_before` (#1610 a) pustí i IBKR řádek přečtený před tímto časem
+    (publikace CME dne): nese předchozí publikaci a po publikaci ho IBKR
+    nepřečte, když strike vypadl z obálky. IBKR čtení po publikaci zůstává
+    nedotknutelné. Vyhodnotí se nad zamčenou aktuální verzí řádku, takže IBKR
+    zápis commitnutý mezi čtením pokrytí a tasty upsertem ji neobejde.
     `oi` je NOT NULL, prosté `!=` stačí.
     """
-    return and_(oi_eod_table.c.captured_ts.is_(None), oi_eod_table.c.oi != excluded_oi)
+    origin: ColumnElement[bool] = oi_eod_table.c.captured_ts.is_(None)
+    if stale_before is not None:
+        # sqlite porovnává uložený UTC čas jako text — práh musí být taky v UTC
+        origin = or_(origin, oi_eod_table.c.captured_ts < stale_before.astimezone(dt.UTC))
+    return and_(origin, oi_eod_table.c.oi != excluded_oi)
 
 
 @dataclass(frozen=True)
@@ -157,8 +168,14 @@ class SourcedRow:
     strike: float
     right: str
     oi: float
-    #: Vyplněný `captured_ts` = hodnotu naposledy zapsalo IBKR
-    ibkr: bool
+    #: Čas IBKR čtení; vyplněný = hodnotu naposledy zapsalo IBKR (#1610 a: čas
+    #: rozliší čtení před a po publikaci CME)
+    captured_ts: dt.datetime | None
+
+    @property
+    def ibkr(self) -> bool:
+        """Hodnotu naposledy zapsalo IBKR (vyplněný `captured_ts`)."""
+        return self.captured_ts is not None
 
 
 @dataclass(frozen=True)
@@ -311,6 +328,7 @@ class OIEodRepository:
         captured_ts: dt.datetime | None = None,
         *,
         tasty_captured_ts: dt.datetime | None = None,
+        stale_before: dt.datetime | None = None,
     ) -> int:
         """Idempotentní zápis (upsert); vrací počet skutečně vložených/změněných řádků.
 
@@ -325,6 +343,10 @@ class OIEodRepository:
         ho pustí jen na tasty řádek se změněnou hodnotou (#1605): řádek
         s `captured_ts` je pro tasty nedotknutelný i při souběhu s IBKR
         archivací a nezměněná hodnota se nepřepisuje (do počtu se nezapočte).
+        Výjimka `stale_before` (#1610 a, jen s tasty): stráž pustí i IBKR řádek
+        přečtený před tímto časem; přepsaný řádek dostane `captured_ts` NULL,
+        takže původ (`captured_ts`) říká dál pravdu. Snímkové sloupce zůstávají
+        z IBKR čtení — jsou to měření v čase čtení, publikaci nese jen `oi`.
 
         Řádky jdou do DB seřazené podle PK: souběžné dávky IBKR a tasty se
         společnými klíči tak zamykají ve stejném pořadí a neuváznou (PG).
@@ -332,8 +354,12 @@ class OIEodRepository:
         if not records:
             return 0
         tasty = tasty_captured_ts is not None
+        if stale_before is not None and not tasty:
+            raise ValueError("upsert_many: `stale_before` platí jen pro tasty zápis (#1610)")
         stamped = "tasty_captured_ts" if tasty else "captured_ts"
-        updatable = ("oi", stamped) if tasty else ("oi", stamped, *SNAPSHOT_COLUMNS)
+        # Tasty zápis nuluje `captured_ts` (#1610 a): stráž ho pustí jen na tasty
+        # řádek (už NULL) nebo předpublikační IBKR řádek, který se tím stane tasty
+        updatable = ("oi", stamped, "captured_ts") if tasty else ("oi", stamped, *SNAPSHOT_COLUMNS)
         rows = [
             {
                 "symbol": r.symbol,
@@ -360,14 +386,14 @@ class OIEodRepository:
             stmt = pg_stmt.on_conflict_do_update(
                 index_elements=primary_key,
                 set_={name: getattr(pg_stmt.excluded, name) for name in updatable},
-                where=_tasty_guard(pg_stmt.excluded.oi) if tasty else None,
+                where=_tasty_guard(pg_stmt.excluded.oi, stale_before) if tasty else None,
             ).returning(oi_eod_table.c.symbol)
         elif dialect == "sqlite":
             sqlite_stmt = sqlite_insert(oi_eod_table).values(rows)
             stmt = sqlite_stmt.on_conflict_do_update(
                 index_elements=primary_key,
                 set_={name: getattr(sqlite_stmt.excluded, name) for name in updatable},
-                where=_tasty_guard(sqlite_stmt.excluded.oi) if tasty else None,
+                where=_tasty_guard(sqlite_stmt.excluded.oi, stale_before) if tasty else None,
             ).returning(oi_eod_table.c.symbol)
         else:
             raise ValueError(f"Nepodporovaný databázový dialekt pro upsert: {dialect!r}")
@@ -733,7 +759,7 @@ class OIEodRepository:
                 strike=float(row.strike),
                 right=str(row.right),
                 oi=float(row.oi),
-                ibkr=row.captured_ts is not None,
+                captured_ts=_as_utc(row.captured_ts),
             )
             for row in rows
         ]
