@@ -13,14 +13,19 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, update
 from sqlalchemy.engine import Engine
 
 from gexlens_api.main import create_app
 from gexlens_engine.compute import daily_setups as ds
+from gexlens_engine.compute.settle import next_trading_session
 from gexlens_engine.compute.setups import SetupParams
 from gexlens_engine.config import Settings
-from gexlens_engine.storage.daily_setups_store import DailySetupRepository, TradeRow
+from gexlens_engine.storage.daily_setups_store import (
+    DailySetupRepository,
+    TradeRow,
+    daily_setup_trades,
+)
 from gexlens_engine.storage.setup_params_store import SetupParamsRepository
 
 UTC = dt.UTC
@@ -232,7 +237,8 @@ def test_uzavreny_obchod_neprovedeny_signal_a_karta(
     record_five_days(repository)
     es = block(client)
     assert es["closed_day"] == "2026-12-03" and es["days"] == 5
-    assert es["incomplete_days"] == ["2026-12-03"] and es["missing_days"] == []
+    assert es["incomplete_days"] == [{"day": "2026-12-03", "minutes": 1380, "excluded": 3}]
+    assert es["missing_days"] == [] and es["error"] is None
     unfilled, closed = es["trades"]  # nejnovější signál nahoře
     assert (unfilled["status"], unfilled["reason"]) == ("unfilled", "stop")
     assert unfilled["entry"] == 79.0 and unfilled["usd"] is None and unfilled["r"] is None
@@ -387,3 +393,96 @@ def test_denni_obchody_nejdou_do_souhrnu_setupu(
     summary = client.get("/setups/summary", params={"symbols": "ES"})
     assert summary.status_code == 200, summary.text
     assert summary.json()["all"]["count"] == 0 and summary.json()["total_count"] == 0
+
+
+def test_cekajici_signal_je_v_knihovne_bez_vstupu(
+    client: TestClient, repository: DailySetupRepository
+) -> None:
+    Record(repository).close(
+        D1, bar(D1, 100.0, 110.0, 90.0, 92.0), ds.State(signal=FIRST, fill_from=ENTRY_TS)
+    )
+    es = block(client)
+    (row,) = es["trades"]
+    assert (row["status"], row["entry"], row["entry_ts"], row["usd"]) == (
+        "pending",
+        None,
+        None,
+        None,
+    )
+    series = es["series"][0]
+    assert (series["pending_signals"], series["open_trades"], series["value_usd"]) == (1, 0, 0.0)
+
+
+def test_nq_pocita_bodem_mikra_a_roll_uvnitr_obchodu_plati_naklad_znovu(
+    client: TestClient, repository: DailySetupRepository
+) -> None:
+    record = Record(repository, "NQ")
+    cost = 2.22  # náklad 1 MNQ
+    trade = replace(OPEN_TRADE, cost=cost)
+    record.close(D1, bar(D1, 100.0, 110.0, 90.0, 92.0), ds.State(signal=FIRST, fill_from=ENTRY_TS))
+    record.close(D2, bar(D2, 93.0, 96.0, 91.0, 95.0), ds.State(trade=trade))
+    boundary = ds.RollBoundary(dt.datetime(2026, 12, 1, 14, 0, tzinfo=UTC), 276.75)
+    rolled = replace(trade, rolls=(boundary,), exit_ts=ds.bar_start(D4), exit=98.0, reason="time")
+    record.close(D3, bar(D3, 95.0, 100.0, 94.0, 99.0, gap_sum=276.75), ds.State(), [rolled])
+    nq = block(client, "NQ")
+    (row,) = nq["trades"]
+    usd = (98.0 - 93.0) * 2.0 - 2 * cost  # bod MNQ 2 $, náklad vstupu a rollu
+    assert row["rolls"] == [{"ts": "2026-12-01T14:00:00+00:00", "gap": 276.75}]
+    assert row["usd"] == pytest.approx(usd)
+    assert row["r"] == pytest.approx(usd / ((93.0 - 82.0) * 2.0))
+    series = nq["series"][0]
+    assert series["card"]["sum_usd"] == pytest.approx(usd)
+    assert series["measured_sharpe"] == 0.82
+    assert block(client)["trades"] == []
+
+
+def test_kontrolni_bod_se_vyhodnoti_po_uzavreni_sveho_dne(
+    client: TestClient, repository: DailySetupRepository
+) -> None:
+    record = Record(repository)
+    first = ds.CHECKPOINTS[0]
+    day = D1
+    while day <= first.day:
+        record.close(day, bar(day, 100.0, 101.0, 99.0, 100.0), ds.State())
+        day = next_trading_session(day)
+    es = block(client)
+    assert es["closed_day"] == first.day.isoformat() and es["days"] == first.sessions
+    series = es["series"][0]
+    assert series["card"]["days"] == first.sessions
+    # řada bez obchodu nic nedokládá: první bod je otevřený, další ještě nenastaly
+    assert [point["state"] for point in series["checkpoints"]] == ["open", None, None, None, None]
+    assert series["hold_usd"] == 0.0 and series["value_usd"] == 0.0
+
+
+def test_vadny_radek_zaznamu_je_videt_jako_chyba_symbolu(
+    client: TestClient, repository: DailySetupRepository, db: Engine
+) -> None:
+    record_five_days(repository)
+    Record(repository, "NQ").close(D1, bar(D1, 100.0, 110.0, 90.0, 92.0), ds.State())
+    with db.begin() as conn:
+        conn.execute(
+            update(daily_setup_trades)
+            .where(daily_setup_trades.c.status == "closed")
+            .values(exit=None)
+        )
+    es = block(client)
+    assert "výstup nesedí" in es["error"]
+    # stav symbolu zůstává vidět, řady a knihovna se za vadný záznam nevydávají
+    assert es["status"]["status"] == "running" and es["status"]["evaluated_to"] is not None
+    assert es["series"] == [] and es["trades"] == [] and es["closed_day"] is None
+    nq = block(client, "NQ")
+    assert nq["error"] is None and nq["closed_day"] == "2026-11-27"
+
+
+def test_rada_jine_verze_definice_se_nevydava_za_v1(
+    client: TestClient, repository: DailySetupRepository, db: Engine
+) -> None:
+    record_five_days(repository)
+    with db.begin() as conn:
+        conn.execute(
+            update(daily_setup_trades)
+            .where(daily_setup_trades.c.status == "unfilled")
+            .values(definition=2)
+        )
+    es = block(client)
+    assert "verze 2" in es["error"] and es["series"] == []

@@ -7,11 +7,17 @@ z uložených polí (výjimka z pravidla „API nepočítá“, ADR-0064 bod 1):
 R nenese a uložené součty by se přepisovaly při každém vyhodnocení.
 
 Tabulky zakládá engine až se zapnutou úlohou (`GEXLENS_DAILY_SETUPS_ENABLED`). Dokud
-neexistují, vrací endpoint `recorded: false` a prázdné řady; nedostupná DB je 503.
+neexistují, vrací endpoint `recorded: false` a prázdné řady; nedostupná DB je 503. Vadný
+záznam symbolu (řádek bez povinného pole, nekonečná hodnota, řada bez kalendáře) nevezme
+druhý symbol ani stav: symbol dostane `error` s textem a prázdné řady.
+
+Čtyři čtení symbolu nejsou jeden snímek: uzavře-li úloha den mezi nimi, může jedna odpověď
+nést stav o den napřed proti řádkům; další požadavek to srovná.
 """
 
 import datetime as dt
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from typing import Any
@@ -40,8 +46,19 @@ def _iso(value: dt.datetime | None) -> str | None:
     return None if value is None else value.isoformat()
 
 
+def _checked(row: TradeRow) -> TradeRow:
+    """Řádek s konečnými čísly; NaN nebo nekonečno je vada záznamu, ne hodnota k zobrazení."""
+    numbers = (row.ibs, row.atr, row.stop, row.entry, row.cost, row.exit)
+    gaps = [boundary.gap for boundary in row.rolls]
+    if not all(math.isfinite(value) for value in (*numbers, *gaps) if value is not None):
+        raise ValueError(f"Řádek {row.symbol} {row.signal_day} nemá konečná čísla")
+    return row
+
+
 def _trade_of(row: TradeRow) -> ds.Trade:
     """Obchod z řádku záznamu; řádek bez vstupu (čekající, neprovedený) obchod není."""
+    if (row.status == "closed") != (row.exit_ts is not None and row.exit is not None):
+        raise ValueError(f"Řádek {row.symbol} {row.signal_day} ({row.status}) a výstup nesedí")
     if row.entry_ts is None or row.entry is None or row.cost is None:
         raise ValueError(f"Řádek {row.symbol} {row.signal_day} ({row.status}) nemá vstup")
     if row.reason not in (None, "stop", "rule", "time"):
@@ -66,6 +83,7 @@ def _trade_payload(row: TradeRow, point: float, *, provisional: bool) -> dict[st
     """Řádek knihovny: uložená pole a k nim USD a R uzavřeného obchodu."""
     usd: float | None = None
     r_multiple: float | None = None
+    _checked(row)
     if row.status == "closed":
         trade = _trade_of(row)
         usd, r_multiple = ds.trade_usd(trade, point), ds.trade_r(trade, point)
@@ -101,6 +119,10 @@ def _series_payload(
     bars: Sequence[ds.DailyBar],
 ) -> dict[str, Any]:
     """Karta jedné řady (varianta × verze definice × instrument) ze záznamu uzavřených dnů."""
+    if key != (ds.VARIANT, ds.DEFINITION_VERSION):
+        # Jiná varianta nebo verze definice je nová řada od svého začátku (ADR-0064 bod 7):
+        # kalendář, kontrolní body ani Sharpe z měření v1 pro ni neplatí
+        raise ValueError(f"Řada {key[0]} verze {key[1]} nemá v bloku kalendář ani meze verdiktu")
     point = ds.point_value(symbol)
     trades = [_trade_of(row) for row in rows if _is_trade(row)]
     unfilled = sum(1 for row in rows if row.status == "unfilled")
@@ -164,6 +186,7 @@ def _empty_symbol(symbol: str) -> dict[str, Any]:
         "symbol": symbol,
         "micro": ds.micro_symbol(symbol),
         "point_usd": ds.point_value(symbol),
+        "error": None,
         "status": None,
         "closed_day": None,
         "days": 0,
@@ -177,7 +200,25 @@ def _empty_symbol(symbol: str) -> dict[str, Any]:
 
 def symbol_block(repository: DailySetupRepository, symbol: str) -> dict[str, Any]:
     """Blok jednoho instrumentu: stav symbolu, výhrady k datům, karty řad a knihovna obchodů."""
-    status = repository.status(symbol)
+    block = _empty_symbol(symbol)
+    try:
+        status = repository.status(symbol)
+    except (ValueError, KeyError, TypeError) as error:
+        # Vadný náhled ve stavu symbolu: bez něj není co ukázat
+        logger.exception("Denní setupy %s: stav symbolu nejde přečíst", symbol)
+        return {**block, "error": f"{type(error).__name__}: {error}"}
+    block["status"] = _status_payload(status)
+    try:
+        return {**block, **_record_block(repository, symbol, status)}
+    except (ValueError, ArithmeticError, KeyError, TypeError) as error:
+        logger.exception("Denní setupy %s: záznam nejde vyhodnotit", symbol)
+        return {**block, "error": f"{type(error).__name__}: {error}"}
+
+
+def _record_block(
+    repository: DailySetupRepository, symbol: str, status: SeriesStatusRow | None
+) -> dict[str, Any]:
+    """Výhrady k datům, přepnutí kontraktu, karty řad a knihovna obchodů ze záznamu."""
     bar_rows = repository.list_bars(symbol)
     rows = repository.list_trades(symbol)
     rolls = repository.rolls(symbol)
@@ -226,15 +267,15 @@ def symbol_block(repository: DailySetupRepository, symbol: str) -> dict[str, Any
     library.sort(key=lambda item: (item["signal_day"], item["variant"]), reverse=True)
 
     return {
-        "symbol": symbol,
-        "micro": ds.micro_symbol(symbol),
-        "point_usd": point,
-        "status": _status_payload(status),
         "closed_day": None if closed_day is None else closed_day.isoformat(),
         # Počet dnů denní řady (od začátku měření do posledního uzavřeného dne)
         "days": len(days),
         # Výhrady k datům: bar s příznakem a den bez baru, včetně historie ATR před začátkem
-        "incomplete_days": [bar.day.isoformat() for bar in bars if bar.incomplete],
+        "incomplete_days": [
+            {"day": bar.day.isoformat(), "minutes": bar.minutes, "excluded": bar.excluded}
+            for bar in bars
+            if bar.incomplete
+        ],
         "missing_days": [row["day"].isoformat() for row in bar_rows if row["close"] is None],
         "rolls": [_roll_payload(row) for row in rolls],
         "series": [
