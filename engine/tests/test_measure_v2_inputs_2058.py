@@ -158,3 +158,45 @@ def test_zaver_na_zdi_neni_nad_zdi(mod: Any) -> None:
     assert mod.wall_vote(7199.75, 7200.0) == "vynechá"
     assert mod.wall_vote(None, 7200.0) == "bez dat"
     assert mod.wall_vote(7200.0, None) == "bez dat"
+
+
+def _weak_day(derived: Path, day: dt.date) -> None:
+    """Bar dne se závěrem u minima (IBS < 0,2): minuty 15:00 a 20:59 UTC."""
+    _write(
+        derived / "ES" / "bars" / f"{day}.parquet",
+        [
+            {
+                "ts_min": _ts(15, 0, day),
+                "open": 7300.0,
+                "high": 7300.0,
+                "low": 7250.0,
+                "close": 7260.0,
+            },
+            {
+                "ts_min": _ts(20, 59, day),
+                "open": 7210.0,
+                "high": 7215.0,
+                "low": 7200.0,
+                "close": 7205.0,
+            },
+        ],
+    )
+
+
+def test_stav_podminky_a_slaby_zaver_se_po_25_11_nepocita(
+    mod: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    derived = tmp_path / "derived"
+    after = dt.date(2026, 12, 1)  # po konci změřených dat #2029
+    _weak_day(derived, DAY)
+    _weak_day(derived, after)
+    mod.measure(derived, "ES", DAY, DAY, None)
+    measured = capsys.readouterr().out
+    assert "slabých závěrů: 1" in measured
+    assert "dnů do 25. 11. se závěrem: 1" in measured
+    mod.audit._read.cache_clear()
+    mod.measure(derived, "ES", after, after, None)
+    later = capsys.readouterr().out
+    assert "obchodních dnů 1" in later
+    assert "slabých závěrů" not in later  # žádný čítač slabého závěru ani stavu podmínky
+    assert "se závěrem" not in later and "nechá" not in later and "vynechá" not in later

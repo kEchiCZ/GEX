@@ -64,6 +64,10 @@ C(D) = C′(D) + G(ts závěrečné minuty)
 
 `C′` a `G` jsou upravená cena a součet mezer rollů z definice v1 (oddíl Ceny přes roll).
 
+Závěr a řádek řetězu musí být z téhož kontraktu. Leží-li mezi závěrečnou minutou a štítkem
+čteného řádku hranice rollu (restart enginu v den rollu před settle: řádek z rána je na starém
+kontraktu, závěr už na novém), má podmínka stav „bez dat“. Cena se přes mezeru nepřepočítává.
+
 ### Řádek k času čtení
 
 Pro čas čtení `T`:
@@ -109,7 +113,10 @@ platí    ⇔  gex_regime(C(D), flip, total_gex) = "positive"
 - Řetěz dalšího dne se stává aktivním řetězem pipeline minutu po settle dne D (#1331), takže ke
   konci obchodování má řádek každou minutu.
 - Závěr dne je z minuty před settle (15:59 ET), řádek řetězu z konce obchodování (16:59 ET).
-  Stejně to měřil audit #2046, podle kterého vlastník pravidlo volil.
+  Stejně to měřil audit #2046, podle kterého vlastník pravidlo volil: po volbě rozhodnutí po
+  konci obchodování (ADR-0064 bod 3) platí jeho čísla pro konec. Čtení v settle by mělo řádek ze
+  stejné minuty jako závěr, ale řetěz dalšího dne je v tu chvíli ještě vedlejší (nižší kadence)
+  a log `features` jeho max pain v settle nenese (2 ze 107 dnů v auditu).
 
 ### `v2_put_wall`: závěr nad put wall dne
 
@@ -163,6 +170,7 @@ Důvody stavu „bez dat“:
 | řádek starší než 15 minut | poslední řádek je starší |
 | prázdný profil | řádek `levels` má nulový nebo chybějící `total_gex` |
 | řádek bez úrovně | řádek nenese put wall, nebo řádek logu nenese max pain |
+| hranice rollu mezi řádkem a závěrem | řádek a závěr dne jsou z různých kontraktů (oddíl Závěr dne) |
 
 - **Pravidlo vezme signál v1, jen když jeho podmínka platí.** Při stavu „neplatí“ je obchod v1
   pro pravidlo **vynechaný**. Při stavu „bez dat“ ho pravidlo také nevezme, ale ve srovnání se
@@ -215,13 +223,14 @@ Měření dostupnosti ke konci obchodování, 112 obchodních dnů 20. 7. až 24
 
 - **Týden rollu.** Od dne rollu jede pipeline na novém kontraktu a denní řetězy dobíhajícího
   kontraktu se nesledují (ADR-0039 bod 1). Řetěz dalšího dne proto chybí pět obchodních dnů (den
-  rollu ke konci obchodování a čtyři další dny) a řetěz dne pět dnů. Opakuje se to každý kvartál,
-  příště kolem 11. 3. 2027: dohromady asi 20 obchodních dnů ročně, ve kterých mají všechny tři
-  podmínky stav „bez dat“.
+  rollu ke konci obchodování a čtyři další dny: 10. až 16. 12.) a řetěz dne pět dnů (11. až
+  17. 12.). Opakuje se to každý kvartál, příště kolem 11. 3. 2027: každá podmínka má stav „bez
+  dat“ asi 20 obchodních dnů ročně, všechny tři naráz asi 16.
 - **Výpadek sběru.** Řádek starší než 15 minut znamená, že v tu chvíli stál sběr (stojí i aktivní
   řetěz).
 - **Log `features`** má proti `levels` navíc dva dny bez řádku (30. 10. a 5. 11. 2026): detektor
-  setupů v hodině po settle řádky řetězu dalšího dne nepsal, ačkoli úrovně řetězu vznikaly.
+  setupů v hodině po settle řádky řetězu dalšího dne nepsal, ačkoli úrovně řetězu vznikaly. Od
+  7. 10. má platný řádek `levels` 48 (ES) a 47 (NQ) dnů z 56, log 46 u obou.
 - Ze slabých závěrů do 25. 11. 2026 (17 u ES, 18 u NQ; jen k počtu) má platný řádek `levels`
   řetězu dalšího dne 15 · 15, platnou put wall dne před US openem 16 · 18 a platný max pain
   v logu 5 ze 6 · 8 z 9 slabých závěrů od 7. 10. (přes všechny dny 6 ze 17 · 8 z 18).
@@ -233,7 +242,7 @@ pravidel výše je napsaný podle něj.
 
 ### 1. Signál s chybějícím nebo neplatným vstupem
 
-Jak často: v týdnu rollu vždy (asi 20 obchodních dnů ročně) a při výpadku sběru; v měřených 112
+Jak často: v týdnu rollu vždy (každá podmínka asi 20 obchodních dnů ročně) a při výpadku sběru; v měřených 112
 dnech nemá platný řádek `levels` 12 až 15 dnů podle vstupu a instrumentu, log `features` 10 z 56
 dnů od 7. 10.
 
@@ -258,7 +267,7 @@ Oba zdroje jsou tatáž data: log `features` je minutový otisk archivu OI.
 
 | Varianta | Co se čte | + | − | Kdo musí co dělat |
 |---|---|---|---|---|
-| **A log `features` ke konci obchodování (doporučeno)** | poslední řádek řetězu dalšího dne se štítkem ≤ 16:59 ET, nejvýš 15 minut starý | uložený řádek se štítkem: stejná hodnota naživo, při pozdním uzavření dne, ve zpětném dopočtu i v popisném běhu; stejné pravidlo čtení jako u dvou ostatních vstupů | řádek je jen z hodiny po settle a jen když detektor setupů běžel: od 7. 10. 2026 platný ve 46 z 56 dnů (o dva dny méně než `levels`); popisný běh (fáze 4c) pokryje jen 6 ze 17 (ES) a 8 z 18 (NQ) slabých závěrů, starší log řetěz dalšího dne skoro nenese | nikdo |
+| **A log `features` ke konci obchodování (doporučeno)** | poslední řádek řetězu dalšího dne se štítkem ≤ 16:59 ET, nejvýš 15 minut starý | uložený řádek se štítkem: stejná hodnota naživo, při pozdním uzavření dne, ve zpětném dopočtu i v popisném běhu; stejné pravidlo čtení jako u dvou ostatních vstupů | řádek je jen z hodiny po settle a jen když detektor setupů běžel: od 7. 10. 2026 platný ve 46 z 56 dnů (o dva dny méně než `levels` u ES, o jeden u NQ); popisný běh (fáze 4c) pokryje jen 6 ze 17 (ES) a 8 z 18 (NQ) slabých závěrů, starší log řetěz dalšího dne skoro nenese; četnost podmínky v auditu (nechá 14 a vynechá 3 u ES, 18 a 0 u NQ) je z archivu OI, ne z logu | nikdo |
 | B archiv OI ve chvíli uzavření dne | `oi_eod` s klíčem dne D pro řetěz dalšího dne v čase, kdy úloha den uzavírá (nejdřív 17:15 ET) | je k dispozici ve 108 ze 112 dnů (chybí jen týden rollu) a nezávisí na běhu detektoru | hodnota závisí na čase uzavření dne: ve zpětném dopočtu (27. 11. 2026 až nasazení) a v popisném běhu nese i zápisy z doby po rozhodnutí (nejpozdější zápis klíče byl 177 minut po konci obchodování), tedy pohled do budoucna; z uložených dat ji později nejde znovu odvodit; jiné pravidlo čtení než u ostatních vstupů | nikdo |
 | C archiv OI, jen když byl naposledy zapsán do konce obchodování | jako B, ale platí jen s posledním zápisem ≤ konec(D) | bez pohledu do budoucna | platný jen ve 32 (ES) a 35 (NQ) ze 108 dnů | nikdo |
 | D log, a když chybí, archiv | A s náhradou B | nejvíc dnů s hodnotou | dvě cesty k témuž údaji; kterou hodnotu signál dostal, závisí na výpadku; nevýhoda B zůstává u všech dnů bez logu | nikdo |
@@ -272,7 +281,7 @@ minuta se nenabízí.
 | Varianta | Co se čte | + | − | Kdo musí co dělat |
 |---|---|---|---|---|
 | **A před US openem dne D, ostrá nerovnost (doporučeno)** | poslední řádek řetězu dne se štítkem ≤ 9:29 ET; platí `C(D) > put wall` | takto ji měřil audit #2046, podle kterého vlastník pravidlo volil (ze slabých závěrů nechá 5 a vynechá 11 u ES, 2 a 16 u NQ); platný řádek v 99 (ES) a 100 (NQ) ze 112 dnů; řádek vzniká po ranním zveřejnění OI (do 7:00 CT) | publikaci OI engine ráno teprve dobírá (#463); jestli ji řádek v 9:29 ET už nesl celou, z dat úrovní poznat nejde | nikdo |
-| B ke konci obchodování předchozího dne, ostrá nerovnost | řádek řetězu dne se štítkem ≤ 16:59 ET předchozího obchodního dne (tentýž řádek, který čte `v2_gamma` o den dřív) | jeden řádek slouží dvěma pravidlům; zeď je známá den předem | zeď stojí na OI o den starším a na ceně předchozího závěru, takže podmínka zahrne i noční pohyb; platný řádek v 98 (ES) a 95 (NQ) ze 112 dnů; sdílí výpadky s `v2_gamma`; je to jiná úroveň než v auditu (stejná jen ve 29 z 92 dnů u ES a 13 z 91 u NQ) a ze slabých závěrů nechá 4, vynechá 10 a u 3 nemá data (ES), u NQ 3, 12 a 3 | nikdo |
+| B ke konci obchodování předchozího dne, ostrá nerovnost | řádek řetězu dne se štítkem ≤ 16:59 ET předchozího obchodního dne (tentýž řádek, který čte `v2_gamma` o den dřív) | jeden řádek slouží dvěma pravidlům; zeď je známá den předem | zeď stojí na OI o den starším a na ceně předchozího závěru, takže podmínka zahrne i noční pohyb; platný řádek v 98 (ES) a 95 (NQ) ze 112 dnů (první den měření 20. 7. předchozí den v datech nemá, bez něj ze 111); sdílí výpadky s `v2_gamma`; je to jiná úroveň než v auditu (ve dnech 20. 7. až 24. 12. s oběma úrovněmi stejná jen ve 29 z 92 u ES a 13 z 91 u NQ) a ze slabých závěrů nechá 4, vynechá 10 a u 3 nemá data (ES), u NQ 3, 12 a 3 | nikdo |
 | C jako A, neostrá nerovnost | platí `C(D) ≥ put wall` | závěr přesně na zdi se počítá jako udržená zeď | odchylka od auditu; zeď sama je definovaná ostře (strike pod cenou) | nikdo |
 
 Závěr přesně na zdi nenastal v žádném z 92 dnů se závěrem do 25. 11. 2026, v žádné z obou minut
