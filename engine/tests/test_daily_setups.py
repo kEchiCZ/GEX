@@ -1328,6 +1328,52 @@ def test_rada_bez_obchodu_zustava_otevrena() -> None:
     assert ds.checkpoint_state([0.0] * 252, 0.92, verdict=True) == "open"
 
 
+def _states(days: Sequence[dt.date], values: Sequence[float]) -> list[str | None]:
+    return [result.state for result in ds.checkpoint_results(days, values, 0.92)]
+
+
+def test_kontrolni_bod_se_hodnoti_az_po_uzavreni_sveho_dne() -> None:
+    first, second = ds.CHECKPOINTS[0], ds.CHECKPOINTS[1]
+    before = ds.trading_days(ds.MEASUREMENT_START, previous_trading_session(first.day))
+    falling = [-1e6 * step * step for step in range(len(before))]
+    assert _states(before, falling) == [None] * len(ds.CHECKPOINTS)
+    assert _states([], []) == [None] * len(ds.CHECKPOINTS)
+    # v den bodu se hodnotí; druhý bod čeká na svůj den
+    days = ds.trading_days(ds.MEASUREMENT_START, first.day)
+    assert len(days) == first.sessions
+    assert _states(days, _values(1.0, len(days))) == ["open", None, None, None, None]
+    days = ds.trading_days(ds.MEASUREMENT_START, second.day)
+    assert _states(days, _values(1.0, len(days))) == ["open", "open", None, None, None]
+
+
+def test_kontrolni_bod_cte_jen_dny_do_sveho_data() -> None:
+    first = ds.CHECKPOINTS[0]
+    days = ds.trading_days(ds.MEASUREMENT_START, next_trading_session(first.day))
+    # kolaps v prvních 60 dnech; den po bodu ho nezmění a další body se už nehodnotí
+    values = [*_values(-4.03, first.sessions), 1e9]
+    assert _states(days, values) == ["collapse", None, None, None, None]
+    # obráceně: propad až po bodu se do něj nepočítá
+    values = [*_values(1.0, first.sessions), -1e9]
+    assert _states(days, values) == ["open", None, None, None, None]
+
+
+def test_konecny_verdikt_dalsi_body_nehodnoti() -> None:
+    year = ds.CHECKPOINTS[2]
+    days = ds.trading_days(ds.MEASUREMENT_START, ds.CHECKPOINTS[3].day)
+    proven = _values(1.65, year.sessions)
+    # po „doloženo“ v roce řada spadne; bod 504 seancí se už nehodnotí
+    values = [*proven, *[proven[-1] - 1e6 * step for step in range(1, len(days) - len(proven) + 1)]]
+    assert _states(days, values) == ["open", "open", "proven", None, None]
+    flat = _values(1.0, len(days))
+    assert _states(days, flat)[:4] == ["open", "open", "open", "open"]
+
+
+def test_denni_rada_musi_mit_hodnotu_na_kazdy_den() -> None:
+    days = ds.trading_days(ds.MEASUREMENT_START, ds.CHECKPOINTS[0].day)
+    with pytest.raises(ValueError, match="hodnot"):
+        ds.checkpoint_results(days, [0.0] * (len(days) - 1), 0.92)
+
+
 def test_kontrolni_body_maji_pocet_seanci_podle_kalendare() -> None:
     assert dt.date(2026, 11, 27) == ds.MEASUREMENT_START
     assert [(item.sessions, item.verdict) for item in ds.CHECKPOINTS] == [
