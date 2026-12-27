@@ -1650,7 +1650,8 @@ Telegram. V Settings → **Notifikace (Telegram)**:
   zotavil, Drift vzorců.
 - **Chování aplikace** — ve výchozím stavu zapnuté výpadky a degradace: Výpadek
   spojení s IBKR, IBKR přihlášen jinde, IBKR odmítá market data, Přepnutí na
-  zálohu tastytrade, Záloha tastytrade nefunguje, Neúplná data opcí, Chybí OI,
+  zálohu tastytrade, Záloha tastytrade nefunguje, Neplatný grant tastytrade,
+  Neúplná data opcí, Chybí OI,
   Instrument nejde spustit, Dochází místo na disku, Noční údržba selhala, Feed zpráv
   nefunguje (ten jako zprávy počká na konec tichých hodin);
   vypnuté diagnostika a zotavení: Kontrola datových toků, Greeks z dopočtu,
@@ -1705,6 +1706,7 @@ Druhy alertů (sloupec **Telegram** = přepínač v Settings → Notifikace a je
 | **Disk limit** | Obsazení dat překročilo limit ze Settings → Engine (hranově, jednou za překročení, #949). Nezaměňovat s alertem **disk_space** (volné místo disku pod 15 / 5 GB + výpis největších tabulek) | Dochází místo na disku (zap.) |
 | **OI nedorazilo** | IBKR nedodalo Open Interest — GEX vrstvy jedou dočasně z volume (viz Řešení potíží) | Chybí OI (zap.) |
 | **Křídla OI z tasty neobnovena** (#1611) | Ani hodinu po publikaci CME (07:00 CT) se OI striků mimo obálku IBKR z tastytrade neliší od předchozího obchodního dne — OI zdi, Max Pain a P/C nesou z poloviny předchozí publikaci (typicky výpadek tastytrade přes noc, kdy tastytrade novou publikaci přebírá). Jednou za den, jen v obchodní den při otevřeném trhu | Chybí OI (zap.) |
+| **Neplatný grant tastytrade** | tastytrade odmítl přístup aplikace (`invalid_grant`, např. po vynuceném resetu hesla) a samo se to nespraví. Běžící stream z tastytrade vydrží nejvýš do vypršení svého tokenu, pak nechodí záloha za IBKR ani CumΔ z tisků. Pomůže nový grant v tastytrade a restart enginu (manuál pro správce, „Vydání a odvolání grantu“). Hlásí se při vzniku a pak jednou denně, dokud to trvá, i o víkendu a v noci, aby byl grant vyměněný před otevřením trhu (#2103) | Neplatný grant tastytrade (zap.) |
 | **Instrument nejde spustit** | Futures z watchlistu se nepodařilo založit v IBKR (podklad nebo řetěz nenalezen) — engine to zkusí znovu za 30 minut. Akcie a ETF tenhle alert nedávají, obstará je tastytrade (#2065) | Instrument nejde spustit (zap.) |
 | Obálka na stropu | Pásmo strikes dosáhlo maxima šířky — vzdálený okraj se posouvá za cenou | Diagnostika modelu (vyp.) |
 | **Svíčky se přestaly kreslit** | Real-time bary z TWS nechodí při otevřeném trhu (mrtvé TWS farmy po noční přestávce) — i když stojí i cena, to je zamrzlý stream (v1.31, #1347); pomáhá restart TWS, díra se po návratu doplní sama | Svíčky nechodí (vyp.) |

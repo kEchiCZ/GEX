@@ -225,6 +225,7 @@ from gexlens_engine.tasty.extended import (
     snapshot_minute,
     validate_disjoint,
 )
+from gexlens_engine.tasty.grant_watch import GrantWatch
 from gexlens_engine.tasty.greeks_validator import GreeksAlert, GreeksValidator
 from gexlens_engine.tasty.kpi import StreamKpi
 from gexlens_engine.tasty.monitor import MAX_AGE_MS, FeedMonitor, tracked_symbols
@@ -2646,6 +2647,8 @@ async def main() -> None:
     crosscheck: CrossCheckDetector | None = None
     publish_crosscheck: Callable[[CrossCheckVerdict], Awaitable[None]] | None = None
     tasty_session: TastySession | None = None
+    # Hlídač neplatného grantu (#2103) — tik z hlavní smyčky, jen s tasty větví
+    grant_watch = GrantWatch(cumdelta_prints=CUMDELTA_PRINTS)
     # Hlídač mlčícího streamu (#1228) — tik z hlavní smyčky; None bez tasty větve
     tasty_silence_tick: Callable[[dt.datetime], Awaitable[None]] | None = None
     # Živý fallback barů (#614 doplněk): funkce sama bez tasty větve vrací 0
@@ -4338,6 +4341,21 @@ async def main() -> None:
                 await tasty_silence_tick(dt.datetime.now(dt.UTC))
             except Exception:
                 logger.exception("Hlídač tasty streamu selhal — příští minuta jede dál")
+        # Neplatný grant tastytrade (#2103): i při zavřeném trhu — výslovné odmítnutí
+        # grantu, ne ticho (výjimka z brány trhu jako hlídka RSS #1451)
+        if tasty_session is not None:
+            grant_message = grant_watch.check(dt.datetime.now(dt.UTC), tasty_session.grant_error)
+            if grant_message is not None:
+                logger.error("Hlídač grantu tastytrade (#2103): %s", grant_message)
+                await publisher.publish(
+                    "alerts",
+                    {
+                        "kind": "tasty_grant_invalid",
+                        "symbol": "*",
+                        "message": grant_message,
+                        "ts": dt.datetime.now(dt.UTC).timestamp(),
+                    },
+                )
         # Účty čte ib_async z připojení; po přepojení se mohou změnit (#446)
         account = classify_accounts(ib.managedAccounts())
         # Status se pushuje i BEZ pipelines (#756). Dřív ho podmiňoval neprázdný
