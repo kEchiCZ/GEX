@@ -3,6 +3,7 @@
 Predikce jsou neměnné — jediná mutace je rating (+1/−1) a poznámka; hodnocení
 je kvalitativní vrstva a nevstupuje do automatické kalibrace confidence.
 Podzáložka Knihovna (#1323) nastavuje stádium buněk ticker × šablona.
+Podzáložka Denní setupy (#2113) ukazuje měřený setup „Slabý závěr“ (ADR-0064).
 */
 import { useState } from 'react'
 import type { ReactNode } from 'react'
@@ -17,6 +18,7 @@ import { useAppState } from '../state/AppState'
 import { CoachSetupsBlock } from './CoachSetupsBlock'
 import { usePersistentState } from '../state/persist'
 import type { SetupsTab } from '../state/AppState'
+import { DailySetups } from './DailySetups'
 import { SetupLibrary } from './SetupLibrary'
 import { useCanWrite } from '../state/role'
 
@@ -187,9 +189,11 @@ function SplitRow({
 const SETUPS_TAB_LABELS: Record<SetupsTab, string> = {
   overview: 'Přehled',
   library: 'Knihovna',
+  daily: 'Denní setupy',
 }
 
-/** Setupy: Přehled (historie a souhrn instrumentu) a Knihovna (stádia buněk, #1323). */
+/** Setupy: Přehled (historie a souhrn instrumentu), Knihovna (stádia buněk, #1323)
+a Denní setupy (měřený setup ES a NQ, #2113). */
 export function SetupsView() {
   const { setupsTab, setSetupsTab } = useAppState()
   return (
@@ -208,7 +212,13 @@ export function SetupsView() {
           </button>
         ))}
       </div>
-      {setupsTab === 'library' ? <SetupLibrary /> : <SetupsOverview />}
+      {setupsTab === 'library' ? (
+        <SetupLibrary />
+      ) : setupsTab === 'daily' ? (
+        <DailySetups />
+      ) : (
+        <SetupsOverview />
+      )}
     </section>
   )
 }

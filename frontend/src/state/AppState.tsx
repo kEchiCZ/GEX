@@ -177,9 +177,10 @@ export type AppView =
   'chart' | 'dashboard' | 'chain' | 'setups' | 'briefing' | 'journal' | 'news' | 'stats' | 'settings' // prettier-ignore
 export type Theme = 'dark' | 'light'
 
-/** Podzáložka obrazovky Setupy (#1323): Přehled / Knihovna — proklik ze zvonku. */
-export type SetupsTab = 'overview' | 'library'
-const SETUPS_TABS: readonly SetupsTab[] = ['overview', 'library']
+/** Podzáložka obrazovky Setupy (#1323): Přehled / Knihovna — proklik ze zvonku;
+Denní setupy (#2113) jsou měřený setup mimo šablony. */
+export type SetupsTab = 'overview' | 'library' | 'daily'
+const SETUPS_TABS: readonly SetupsTab[] = ['overview', 'library', 'daily']
 
 /** Režim zobrazení signálů (#295, SPEC 6.1/S9): výpočet běží vždy, tohle řídí jen UI. */
 export type SignalMode = 'off' | 'news' | 'combined'

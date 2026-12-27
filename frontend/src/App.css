@@ -1868,6 +1868,60 @@ tr.setup-after-settle td {
   cursor: not-allowed;
 }
 
+/* Denní setupy (#2113): blok instrumentu se stavem záznamu, kartou řady a knihovnou obchodů */
+.daily-symbol {
+  margin-bottom: 22px;
+}
+
+.daily-symbol h3 {
+  margin: 14px 0 8px;
+  font-size: 15px;
+}
+
+.daily-series h4 {
+  margin: 10px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.daily-status-waiting {
+  border-color: var(--warn);
+}
+
+.daily-status-halted {
+  border-color: var(--down);
+}
+
+.daily-status-halted strong,
+.daily-setups .setups-summary-error.r-negative,
+.daily-rolls .r-negative {
+  color: var(--down);
+}
+
+.daily-status-detail,
+.daily-status-note {
+  flex-basis: 100%;
+}
+
+.daily-rolls {
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.daily-rolls ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
+.daily-provisional-text,
+.daily-badge {
+  color: var(--warn);
+}
+
+.daily-provisional td {
+  font-style: italic;
+}
+
 /* Mobil (#1323): buňky Knihovny jako karty místo sloupců — popisek z data-label */
 @media (max-width: 700px) {
   .library-table thead {
