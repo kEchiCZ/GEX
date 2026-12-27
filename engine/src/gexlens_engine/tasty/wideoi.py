@@ -13,7 +13,11 @@ Archivují se JEN striky bez IBKR řádku dne: IBKR vlastní, co změřilo, tast
 zbytek řetězu. Původ hodnoty určuje vyplněný `captured_ts` (IBKR); tasty
 řádek má jen `tasty_captured_ts`. Když IBKR strike doarchivuje (rozšíření
 obálky), řádek přepíše a nese pak oba časy — tasty ho od té chvíle nemění
-(stráž v `OIEodRepository.upsert_many`, #1605). Tasty řádky se během dne
+(stráž v `OIEodRepository.upsert_many`, #1605). Výjimkou je IBKR řádek
+přečtený před publikací CME v obchodní den (#1610 a): když strike mezitím
+vypadl z obálky, IBKR ho po publikaci nepřečte a nesl by do konce dne předchozí
+publikaci. Až IBKR expiraci dne po publikaci jednou přečte, smí ho tasty
+přepsat a řádek je pak tasty řádek (`captured_ts` NULL). Tasty řádky se během dne
 obnovují a zapíše se jen změněná hodnota. Novou publikaci OI nese
 `Summary.openInterest` už kolem 01:45–01:55 UTC dne D (20:45–20:55 CT
 předchozího večera), asi o 10 h dřív než IBKR po publikaci CME v 07:00 CT
@@ -26,14 +30,37 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
+from gexlens_engine.compute.settle import is_trading_session
 from gexlens_engine.ibkr.discovery import OptionContractSpec
-from gexlens_engine.storage.oi_archive import OIEodRepository, OIRecord
+from gexlens_engine.storage.oi_archive import OIEodRepository, OIRecord, SourcedRow
 from gexlens_engine.tasty.symbols import ChainSymbols
 
 logger = logging.getLogger(__name__)
 
 #: Lookup OI pro streamer symbol; None = kontrakt v cache není nebo OI nedorazilo
 OiLookup = Callable[[str], float | None]
+#: Čas publikace OI CME pro UTC den archivu (`Settings.oi_publication_utc`)
+PublicationUtc = Callable[[dt.date], dt.datetime]
+
+
+def stale_ibkr_before(
+    rows: Sequence[SourcedRow], day: dt.date, publication_utc: PublicationUtc
+) -> dt.datetime | None:
+    """Práh, pod kterým IBKR řádek dne nese předchozí publikaci a smí ho obnovit tasty.
+
+    #1610 a: jen v obchodní den (o víkendu a o svátku CME nepublikuje,
+    předpublikační řádek je správně) a jen když expirace dne má IBKR čtení po
+    publikaci. Bez té podmínky by tasty v okně mezi publikací a první IBKR
+    obnovou (až 30 min) přepsal celou obálku a vrátil souboj zápisů, kvůli
+    kterému stráž vznikla (#1605). Pokryté je pak jen IBKR čtení po publikaci,
+    totéž kritérium jako `measured_values_for`. None = tasty IBKR řádky nemění.
+    """
+    if not is_trading_session(day):
+        return None
+    publication = publication_utc(day)
+    if not any(row.captured_ts is not None and row.captured_ts >= publication for row in rows):
+        return None
+    return publication
 
 
 def wide_contracts(
@@ -115,6 +142,7 @@ async def wide_oi_pass(
     sample: OptionContractSpec,
     oi_lookup: OiLookup,
     now: dt.datetime,
+    publication_utc: PublicationUtc,
 ) -> int:
     """Jeden průchod širokého OI aktivní expirace → počet skutečně zapsaných řádků.
 
@@ -126,13 +154,23 @@ async def wide_oi_pass(
     nezapsal). Teď se tasty řádky během dne obnovují: zapíše se jen hodnota,
     která se proti tasty řádku téže série liší (porovnání per PK), takže
     minutový běh obvykle nezapíše nic. IBKR řádek nepřepíše ani souběžný
-    zápis — stráž v `upsert_many`.
+    zápis — stráž v `upsert_many`; výjimkou je předpublikační IBKR řádek po
+    první IBKR obnově po publikaci (`stale_ibkr_before`, #1610 a).
 
     `sample` nese exchange/trading_class/multiplier aktivní expirace.
     """
     day = now.date()
     rows = await asyncio.to_thread(repository.sourced_rows, symbol, expiry, day)
-    covered = [replace(sample, strike=row.strike, right=row.right) for row in rows if row.ibkr]
+    stale_before = stale_ibkr_before(rows, day, publication_utc)
+
+    def ibkr_owned(row: SourcedRow) -> bool:
+        return row.captured_ts is not None and (
+            stale_before is None or row.captured_ts >= stale_before
+        )
+
+    covered = [
+        replace(sample, strike=row.strike, right=row.right) for row in rows if ibkr_owned(row)
+    ]
     contracts = wide_contracts(
         chain,
         expiry,
@@ -144,7 +182,9 @@ async def wide_oi_pass(
     )
     if not contracts:
         return 0
-    stored = {(row.trading_class, row.strike, row.right): row.oi for row in rows if not row.ibkr}
+    stored = {
+        (row.trading_class, row.strike, row.right): row.oi for row in rows if not ibkr_owned(row)
+    }
     records = [
         record
         for record in wide_records(contracts, oi_lookup, day)
@@ -152,7 +192,9 @@ async def wide_oi_pass(
     ]
     if not records:
         return 0
-    return await asyncio.to_thread(repository.upsert_many, records, tasty_captured_ts=now)
+    return await asyncio.to_thread(
+        repository.upsert_many, records, tasty_captured_ts=now, stale_before=stale_before
+    )
 
 
 def wide_streamers(
