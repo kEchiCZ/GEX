@@ -140,9 +140,11 @@ function RollLine({ roll }: { roll: DailySetupRoll }) {
     return <li className="muted">výchozí kontrakt záznamu {roll.new_contract}</li>
   }
   const verified =
-    roll.verified_at === null
-      ? 'prozatímní, ověřování běží'
-      : `ověřeno${roll.verified_through === null ? '' : ` dnem ${formatDay(roll.verified_through)}`}`
+    roll.halt_reason !== null
+      ? 'neověřeno, ověřování stojí'
+      : roll.verified_at === null
+        ? 'prozatímní, ověřování běží'
+        : `ověřeno${roll.verified_through === null ? '' : ` dnem ${formatDay(roll.verified_through)}`}`
   return (
     <li>
       {roll.old_contract} → {roll.new_contract}:{' '}
@@ -151,7 +153,13 @@ function RollLine({ roll }: { roll: DailySetupRoll }) {
         : `hranice ${formatMinute(roll.boundary_ts)}`}
       {roll.gap !== null && `, mezera ${formatSigned(roll.gap)} b`}
       {roll.excluded_minutes > 0 && `, vyřazeno ${roll.excluded_minutes} minut jiného kontraktu`} (
-      <span className={roll.verified_at === null ? 'daily-provisional-text' : undefined}>
+      <span
+        className={
+          roll.verified_at === null && roll.halt_reason === null
+            ? 'daily-provisional-text'
+            : undefined
+        }
+      >
         {verified}
       </span>
       )

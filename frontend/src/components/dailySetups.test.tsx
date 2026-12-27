@@ -7,6 +7,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import {
   checkpointStateLabel,
   formatMinute,
+  formatSigned,
   HALTED_ROLL_NOTE,
   statusText,
   tradeEntryText,
@@ -412,7 +413,7 @@ test('čeká na ověření rollu: důvod, podrobnost, čas vyhodnocení a prozat
   )
   renderDaily()
   const status = await screen.findByTestId('daily-status-ES')
-  expect(status.textContent).toContain('čeká: čeká na ověření přepnutí kontraktu (historie z IBKR)')
+  expect(status.textContent).toContain('čeká: ověření přepnutí kontraktu (historie z IBKR)')
   expect(status.textContent).toContain('spojení s IBKR není')
   expect(screen.getByTestId('daily-evaluated-ES').textContent).toContain(
     `vyhodnoceno do: ${formatMinute('2026-12-10T21:59:00+00:00')}`,
@@ -459,6 +460,9 @@ test('stojí: důvod je vidět a text neslibuje, že záznam bude pokračovat s�
   )
   expect(screen.getByTestId('daily-rolls-ES').textContent).toContain(`záznam stojí: ${halt}`)
   expect(screen.getByTestId('daily-rolls-ES').textContent).toContain('hranice zatím nezměřena')
+  // stojící přepnutí se nevydává za běžící ověřování
+  expect(screen.getByTestId('daily-rolls-ES').textContent).toContain('neověřeno, ověřování stojí')
+  expect(screen.getByTestId('daily-rolls-ES').textContent).not.toContain('ověřování běží')
 })
 
 test('nedostupné API: chyba místo prázdné stránky; výpadek při obnově drží poslední záznam', async () => {
@@ -510,6 +514,14 @@ test('texty stavů: chyba vyhodnocení, neznámé kódy a kontrolní body', () =
   // čas v zóně prohlížeče: okamžik složený z místního času se vypíše stejně
   expect(formatMinute(new Date(2026, 10, 30, 0, 5).toISOString())).toBe('30. 11. 2026 0:05')
   expect(formatMinute(null)).toBe('—')
+  // nula a zaokrouhlená nula bez znaménka
+  expect([0, -0.001, 0.004, 0.39, -5].map((value) => formatSigned(value))).toEqual([
+    '0.00',
+    '0.00',
+    '0.00',
+    '+0.39',
+    '-5.00',
+  ])
   expect(formatMinute('není čas')).toBe('—')
   // čekající signál bez vstupní minuty a neprovedený signál bez open
   expect(tradeEntryText({ ...UNFILLED, status: 'pending', entry_ts: null, entry: null })).toBe('—')

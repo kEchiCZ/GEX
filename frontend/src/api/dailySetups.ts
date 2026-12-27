@@ -173,8 +173,12 @@ export function formatPrice(value: number | null): string {
   return value === null ? '—' : value.toFixed(2)
 }
 
+/** Číslo se znaménkem; nula (i zaokrouhlená) bez znaménka, ať nevypadá jako zisk. */
 export function formatSigned(value: number | null, digits = 2): string {
-  return value === null ? '—' : `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`
+  if (value === null) return '—'
+  const text = value.toFixed(digits)
+  if (Number(text) === 0) return (0).toFixed(digits)
+  return value > 0 ? `+${text}` : text
 }
 
 /** USD se znaménkem na centy („+21.28 $“). */
@@ -205,7 +209,7 @@ const WAIT_REASON_LABELS: Record<string, string> = {
   no_pipeline: 'pipeline symbolu neběží, neví se, který kontrakt se měří',
   no_contract: 'pipeline nezná expiraci svého front kontraktu',
   startup_backfill: 'běží startovní doplnění barů',
-  roll_verification: 'čeká na ověření přepnutí kontraktu (historie z IBKR)',
+  roll_verification: 'ověření přepnutí kontraktu (historie z IBKR)',
 }
 
 /** Stojící záznam se sám nerozjede (rozhodnutí vlastníka 26. 12. 2026, ADR-0064 bod 5). */
