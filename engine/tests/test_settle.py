@@ -9,6 +9,7 @@ import datetime as dt
 from gexlens_engine.compute.settle import (
     CME_TZ,
     ET_TZ,
+    before_settle,
     easter_sunday,
     expiry_settle,
     is_early_close,
@@ -184,3 +185,15 @@ def test_dalsi_a_predchozi_obchodni_den_preskoci_vikend_i_svatek() -> None:
     # svátek v pátek 3. 7. 2026 a víkend: čtvrtek ↔ pondělí
     assert next_trading_session(dt.date(2026, 7, 2)) == dt.date(2026, 7, 6)
     assert previous_trading_session(dt.date(2026, 7, 6)) == dt.date(2026, 7, 2)
+
+
+def test_before_settle_bar_zacinajici_v_settle_nepatri() -> None:
+    """Close k settle = bar 15:59 ET; bar 16:00 ET (začátek minuty) už ne (#1597)."""
+    summer = dt.date(2026, 7, 14)  # settle 20:00 UTC
+    assert before_settle(dt.datetime(2026, 7, 14, 19, 59, tzinfo=dt.UTC), summer)
+    assert not before_settle(dt.datetime(2026, 7, 14, 20, 0, tzinfo=dt.UTC), summer)
+    # Zkrácená seance 24. 12. 2026: settle 13:00 ET = 18:00 UTC
+    early = dt.date(2026, 12, 24)
+    assert is_early_close(early)
+    assert before_settle(dt.datetime(2026, 12, 24, 17, 59, tzinfo=dt.UTC), early)
+    assert not before_settle(dt.datetime(2026, 12, 24, 18, 0, tzinfo=dt.UTC), early)

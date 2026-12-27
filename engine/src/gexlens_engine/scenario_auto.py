@@ -37,6 +37,7 @@ from gexlens_engine.compute.dayverdict import (
 )
 from gexlens_engine.compute.settle import (
     ET_TZ,
+    before_settle,
     is_trading_session,
     settle_ts,
     trading_session_date,
@@ -162,7 +163,7 @@ def _settle_close(bars: list[dict[str, Any]]) -> float | None:
             ts = ts.replace(tzinfo=dt.UTC)
         day = ts.astimezone(ET_TZ).date()
         # Obchodní den z jediného predikátu (#1309) — víkendový bar PDC není
-        if is_trading_session(day) and us_open_ts(day) <= ts < settle_ts(day):
+        if is_trading_session(day) and us_open_ts(day) <= ts and before_settle(ts, day):
             settle = float(bar["close"])
     return settle
 

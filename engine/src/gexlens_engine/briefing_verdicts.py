@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.compute.settle import (
+    before_settle,
     is_trading_session,
     session_bounds,
     settle_ts,
@@ -56,7 +57,6 @@ def session_ohlc(data_dir: Path, symbol: str, session: dt.date) -> SessionOhlc |
     """Otevření Globex seance, otevření US RTH a close do settle z bars partic."""
     bars_dir = data_dir / "derived" / symbol / "bars"
     start, _end = session_bounds(session)
-    settle = settle_ts(session)
     # Táž hranice jako stráž zápisu v API (#1585): verdikt je zmrazený od tohoto okamžiku
     open_ts = us_open_ts(session)
     rows: list[tuple[dt.datetime, float, float]] = []
@@ -71,7 +71,7 @@ def session_ohlc(data_dir: Path, symbol: str, session: dt.date) -> SessionOhlc |
             continue
         for record in table.to_pylist():
             ts = record["ts_min"]
-            if ts is None or ts < start or ts > settle:
+            if ts is None or ts < start or not before_settle(ts, session):
                 continue
             rows.append((ts, float(record["open"]), float(record["close"])))
     if not rows:

@@ -14,9 +14,9 @@ from pathlib import Path
 
 from gexlens_engine.compute.settle import (
     ET_TZ,
+    before_settle,
     is_trading_session,
     session_time_utc,
-    settle_ts,
     us_open_ts,
 )
 from gexlens_engine.compute.setups import gex_regime, max_pain_strike
@@ -105,13 +105,12 @@ def read_daily_closes(data_dir: Path, symbol: str, today: dt.date) -> DailyClose
             )
         except Exception:
             return None
-        boundary = settle_ts(day)
         best_ts: dt.datetime | None = None
         best_close: float | None = None
         for ts, close in zip(
             table.column("ts_min").to_pylist(), table.column("close").to_pylist(), strict=True
         ):
-            if ts >= boundary:
+            if not before_settle(ts, day):
                 continue
             if best_ts is None or ts > best_ts:
                 best_ts = ts
