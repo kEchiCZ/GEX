@@ -95,8 +95,8 @@ Co z toho plyne:
   sám (bod 5). Endpointy `/setups*` se nemění. Součty výkonové karty počítá při čtení čistá funkce
   z `compute/`, stejně jako `GET /setups/summary` (ADR-0030, dodatek 2026-09-28). Je to výjimka
   z pravidla „API nepočítá“ (AGENTS.md): uložené součty by se musely přepisovat při každém
-  vyhodnocení a vzorec zůstává na jednom místě. Výčet výjimek v AGENTS.md se doplní s fází 3, kdy
-  endpoint vznikne.
+  vyhodnocení a vzorec zůstává na jednom místě. Endpoint je `GET /daily-setups` (fáze 3,
+  #2057) a výčet výjimek v AGENTS.md ho uvádí.
 - **Stránka Setupy:** třetí záložka „Denní setupy“ vedle Přehledu a Knihovny
   (`frontend/src/components/SetupsView.tsx:187-211`). Obsah: seznam všech obchodů v1 i v2 pro ES
   a NQ (signál, vstup, stop, výstup, důvod, R, USD na 1 mikro, stav positioningu u v2) a výkonová
@@ -792,8 +792,8 @@ celého úseku dne (níže).
   z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055)
-  a zjištění s ověřením rollu od fáze 2c (#2056); uživatelský manuál (#628) přijde s fází 3, kdy
-  vznikne záložka.
+  a zjištění s ověřením rollu od fáze 2c (#2056) a čtecí endpoint od fáze 3a (#2057);
+  uživatelský manuál (#628) přijde s fází 3b (#2113), kdy vznikne záložka.
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 

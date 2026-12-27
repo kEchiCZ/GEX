@@ -45,6 +45,7 @@ from gexlens_api.candles import (
 )
 from gexlens_api.coach_routes import build_coach_router
 from gexlens_api.crud import build_router
+from gexlens_api.daily_setup_routes import build_daily_setup_router
 from gexlens_api.data import DataRepository, PartitionNotFoundError, session_bounds
 from gexlens_api.full_backup import build_full_backup_router
 from gexlens_api.heatmap import (
@@ -402,6 +403,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ).start()
     app.include_router(build_router(meta_repository, machine_settings))
     app.include_router(build_briefing_router(meta_repository))
+    # Blok „Denní setupy“ (#2057, ADR-0064 bod 1): jen čtení záznamu úlohy enginu
+    app.include_router(build_daily_setup_router(meta_repository.engine))
 
     # Scénář dne (#1173): tabulka sdílená s enginem (vyhodnocení), snímky na disku.
     # Snímky scénářů a PNG plánů QQQ (F4b #1744) leží v data/scenarios a mají jedno

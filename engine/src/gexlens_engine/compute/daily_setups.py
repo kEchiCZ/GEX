@@ -929,3 +929,36 @@ def checkpoint_state(
     if stats.sharpe + ONE_SIDED_95 * stats.error < measured_sharpe:
         return "rejected"
     return "open"
+
+
+@dataclass(frozen=True)
+class CheckpointResult:
+    """Kontrolní bod řady a její stav v něm."""
+
+    checkpoint: Checkpoint
+    #: None = bod ještě nenastal, nebo řada dostala konečný verdikt v dřívějším bodě
+    state: VerdictState | None
+
+
+def checkpoint_results(
+    days: Sequence[dt.date], values: Sequence[float], measured_sharpe: float
+) -> list[CheckpointResult]:
+    """Stav řady v kontrolních bodech `CHECKPOINTS` po řadě (definice v1, Meze verdiktu).
+
+    `days` jsou uzavřené obchodní dny řady vzestupně a `values` její denní řada
+    (`daily_values`). Bod se hodnotí z dnů do svého data včetně, až když je jeho den uzavřený.
+    Kolaps, „doloženo“ a „zamítnuto“ jsou konečné: další body se už nehodnotí.
+    """
+    if len(days) != len(values):
+        raise ValueError(f"Denní řada má {len(values)} hodnot na {len(days)} dnů")
+    results: list[CheckpointResult] = []
+    final = False
+    for checkpoint in CHECKPOINTS:
+        if final or not days or days[-1] < checkpoint.day:
+            results.append(CheckpointResult(checkpoint, None))
+            continue
+        count = sum(1 for day in days if day <= checkpoint.day)
+        state = checkpoint_state(values[:count], measured_sharpe, verdict=checkpoint.verdict)
+        final = state != "open"
+        results.append(CheckpointResult(checkpoint, state))
+    return results
