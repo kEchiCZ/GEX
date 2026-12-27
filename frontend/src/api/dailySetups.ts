@@ -212,6 +212,11 @@ const WAIT_REASON_LABELS: Record<string, string> = {
   roll_verification: 'ověření přepnutí kontraktu (historie z IBKR)',
 }
 
+export function formatIbs(value: number): string {
+  // Tři místa: signál žádá IBS pod 0,2 a 0,196 by se na dvě místa ukázalo jako 0.20
+  return value.toFixed(3)
+}
+
 /** Stojící záznam se sám nerozjede (rozhodnutí vlastníka 26. 12. 2026, ADR-0064 bod 5). */
 export const HALTED_ROLL_NOTE =
   'Záznam se sám nerozjede. Rozjede ho jen session na výzvu vlastníka, po dohledání příčiny.'
@@ -219,7 +224,11 @@ export const HALTED_ROLL_NOTE =
 const HALTED_ERROR_NOTE =
   'Úloha vyhodnocení při dalším běhu zkusí znovu; dokud chyba trvá, záznam stojí.'
 
-export function statusText(status: DailySetupStatus | null): StatusText {
+export function statusText(status: DailySetupStatus | null, unreadable = false): StatusText {
+  if (status === null && unreadable) {
+    // Chyba symbolu bez stavu: API stav nepřečetlo, neznamená to „úloha nic nezapsala“
+    return { tone: 'halted', label: 'stav symbolu nejde přečíst', detail: null, note: null }
+  }
   if (status === null) {
     return {
       tone: 'none',
@@ -353,11 +362,12 @@ export const MEASURED_ONLY_TOOLTIP = [
 
 export const STATUS_TOOLTIP = [
   'Stav záznamu symbolu:',
-  '• běží = úloha enginu symbol vyhodnocuje každou minutu',
+  '• běží = úloha enginu symbol sleduje; den vyhodnotí po jeho skončení',
+  '• minuty neuzavřeného dne prochází jen s čekajícím signálem nebo otevřeným obchodem, nejvýš po 5 minutách',
   '• čeká = úloha zatím nemá, co potřebuje; pokračuje sama, až to bude',
   '• stojí kvůli přepnutí kontraktu = sám se nerozjede, rozjede ho jen session na výzvu vlastníka',
   '• stojí kvůli chybě = úloha to zkouší znovu při každém běhu',
-  '• vyhodnoceno do = poslední minuta, kterou úloha prošla',
+  '• vyhodnoceno do = poslední minuta, kterou úloha prošla; bez signálu a obchodu je to konec posledního uzavřeného dne',
 ].join('\n')
 
 export const TRADES_TOOLTIP = [
@@ -384,6 +394,7 @@ export const HOLD_TOOLTIP = [
   'Měřítko držení:',
   '• 1 mikro držené od začátku měření do posledního uzavřeného dne',
   '• stejné období a stejné bary jako řada setupu',
+  '• bez nákladů',
 ].join('\n')
 
 export const DRAWDOWN_TOOLTIP = [
@@ -417,7 +428,7 @@ export const CHECKPOINTS_TOOLTIP = [
 export const PRICES_TOOLTIP = [
   'Ceny v knihovně:',
   '• jsou upravené o mezery přepnutí kontraktu, jak je drží záznam',
-  '• s cenami v grafu se proto přes roll neshodují',
+  '• od prvního přepnutí kontraktu se proto od cen v grafu liší o součet mezer',
   '• dokud přepnutí není ověřené, hranice a mezera jsou prozatímní',
 ].join('\n')
 

@@ -13,6 +13,7 @@ import {
   DRAWDOWN_TOOLTIP,
   EXIT_TOOLTIP,
   formatDay,
+  formatIbs,
   formatMinute,
   formatPrice,
   formatSharpe,
@@ -83,7 +84,7 @@ function recentDays(days: string[]): string {
 }
 
 function StatusLine({ block }: { block: DailySetupSymbol }) {
-  const text = statusText(block.status)
+  const text = statusText(block.status, block.error !== null)
   const evaluated = block.status?.evaluated_to ?? null
   return (
     <div
@@ -139,12 +140,13 @@ function RollLine({ roll }: { roll: DailySetupRoll }) {
   if (roll.old_contract === null) {
     return <li className="muted">výchozí kontrakt záznamu {roll.new_contract}</li>
   }
+  // Stát může i ověřené přepnutí (pipeline sleduje starší kontrakt): ověření se tím nemaže
   const verified =
-    roll.halt_reason !== null
-      ? 'neověřeno, ověřování stojí'
-      : roll.verified_at === null
-        ? 'prozatímní, ověřování běží'
-        : `ověřeno${roll.verified_through === null ? '' : ` dnem ${formatDay(roll.verified_through)}`}`
+    roll.verified_at !== null
+      ? `ověřeno${roll.verified_through === null ? '' : ` dnem ${formatDay(roll.verified_through)}`}`
+      : roll.halt_reason !== null
+        ? 'neověřeno, ověřování stojí'
+        : 'prozatímní, ověřování běží'
   return (
     <li>
       {roll.old_contract} → {roll.new_contract}:{' '}
@@ -296,7 +298,7 @@ function TradeRow({ block, trade }: { block: DailySetupSymbol; trade: DailySetup
     >
       <td data-label="Signál">{formatDay(trade.signal_day)}</td>
       <td data-label="Varianta">{trade.variant}</td>
-      <td data-label="IBS">{trade.ibs.toFixed(2)}</td>
+      <td data-label="IBS">{formatIbs(trade.ibs)}</td>
       <td data-label="ATR">{formatPrice(trade.atr)}</td>
       <td data-label="Stav" title={unfilled ? UNFILLED_TOOLTIP : undefined}>
         <span>
@@ -375,10 +377,10 @@ function Trades({ block }: { block: DailySetupSymbol }) {
         </table>
       </div>
       <p className="muted setups-page-note">
-        Ceny jsou upravené o mezery přepnutí kontraktu, s grafem se přes roll neshodují · náhled =
-        neuzavřený den, řádek se může změnit a do karty nevstupuje · u neprovedeného signálu je ve
-        sloupci Vstup vstupní minuta, ne vstup · R a USD jen u uzavřeného obchodu, za 1{' '}
-        {block.micro} po nákladech · časy v čase prohlížeče
+        Ceny jsou upravené o mezery přepnutí kontraktu, od prvního přepnutí se od grafu liší o
+        součet mezer · náhled = neuzavřený den, řádek se může změnit a do karty nevstupuje · u
+        neprovedeného signálu je ve sloupci Vstup vstupní minuta, ne vstup · R a USD jen u
+        uzavřeného obchodu, za 1 {block.micro} po nákladech · časy v čase prohlížeče
       </p>
     </>
   )

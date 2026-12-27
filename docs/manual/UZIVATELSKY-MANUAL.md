@@ -2571,14 +2571,17 @@ na 1 mikro), takže to není obchodovatelný setup podle pravidel účtu:
 
 **Stav záznamu** (rámeček pod názvem instrumentu):
 
-- **běží**: úloha symbol vyhodnocuje každou minutu;
+- **běží**: úloha symbol sleduje. Den vyhodnotí po jeho skončení; minuty běžícího
+  dne prochází jen s čekajícím signálem nebo otevřeným obchodem, nejvýš po 5 minutách;
 - **čeká** (žlutý rámeček) s důvodem: pipeline symbolu neběží, kontrakt není
   znám, běží startovní doplnění barů, nebo se ověřuje přepnutí kontraktu.
   Pokračuje sama, až bude mít, co potřebuje;
 - **stojí** (červený rámeček) s důvodem. Stojí-li kvůli přepnutí kontraktu,
   **sám se nerozjede**: rozjede ho jen session na tvou výzvu, po dohledání
   příčiny. Stojí-li kvůli chybě vyhodnocení, úloha to zkouší znovu při každém běhu;
-- **vyhodnoceno do** je poslední minuta, kterou úloha prošla. Je vidět vždy,
+- **vyhodnoceno do** je poslední minuta, kterou úloha prošla. Bez signálu a bez
+  obchodu je to konec posledního uzavřeného dne, takže den starý čas (přes víkend
+  starší) není výpadek. Je vidět vždy,
   takže poznáš, jak stará čísla čteš; **poslední uzavřený den** je den, ze
   kterého je karta.
 
@@ -2604,7 +2607,7 @@ běží“ znamená, že hranice a mezera se ještě mohou změnit.
 | Úspěšnost · Σ R · Ø R | podíl obchodů v zisku; R = USD obchodu / riziko od vstupu ke stopu |
 | USD uzavřených | součet uzavřených obchodů za 1 mikro po nákladech |
 | Hodnota řady | totéž včetně otevřeného obchodu oceněného závěrem dne |
-| Držení 1 MES / 1 MNQ | měřítko: 1 mikro držené od začátku měření za stejné období |
+| Držení 1 MES / 1 MNQ | měřítko: 1 mikro držené od začátku měření za stejné období, bez nákladů |
 | Největší propad · Nejhorší den | z denní řady všech obchodních dnů |
 | Sharpe ± chyba · Sharpe z měření | roční Sharpe denní řady se směrodatnou chybou a hodnota z měření do 25. 11. 2026 (ES 0,92, NQ 0,82); se Sharpe setupů v Přehledu ho nejde srovnat |
 
@@ -2624,8 +2627,9 @@ doložena“, „výkon z měření zamítnut“, jinak „otevřené“). Stav 
   či pod ním. Ve sloupci Vstup je u něj vstupní minuta, ne vstup.
 - **Důvod výstupu:** stop, pravidlo (IBS nad 0,5), čas (druhý den).
 - **R a USD** jsou jen u uzavřeného obchodu.
-- **Ceny** jsou upravené o mezery přepnutí kontraktu, s cenami v grafu se proto
-  přes roll neshodují. Časy jsou v čase prohlížeče.
+- **Ceny** jsou upravené o mezery přepnutí kontraktu: od prvního přepnutí se od
+  cen v grafu liší o součet mezer (i stop a vstup obchodu, který roll nepřekročil).
+  Časy jsou v čase prohlížeče.
 
 Karty tří pravidel verze 2 (s daty positioningu) přibudou, až je engine začne
 počítat; do té doby je v záložce jen v1.

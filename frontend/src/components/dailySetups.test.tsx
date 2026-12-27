@@ -6,6 +6,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 import {
   checkpointStateLabel,
+  formatIbs,
   formatMinute,
   formatSigned,
   HALTED_ROLL_NOTE,
@@ -465,6 +466,35 @@ test('stojí: důvod je vidět a text neslibuje, že záznam bude pokračovat s�
   expect(screen.getByTestId('daily-rolls-ES').textContent).not.toContain('ověřování běží')
 })
 
+test('ověřené přepnutí, na kterém záznam stojí, zůstává ověřené', async () => {
+  const halt = 'pipeline sleduje kontrakt 202612, starší než poslední zapsaný 202703'
+  mockApi(
+    record({
+      ...OPEN_RECORD,
+      status: { ...RUNNING, status: 'halted', reason: 'roll', detail: halt },
+      rolls: [
+        {
+          old_contract: '202612',
+          new_contract: '202703',
+          detected_at: '2026-12-10T21:01:00+00:00',
+          boundary_ts: '2026-12-10T21:01:00+00:00',
+          gap: 63.5,
+          excluded_minutes: 0,
+          verified_through: '2026-12-10',
+          verified_at: '2026-12-11T22:15:00+00:00',
+          halt_reason: halt,
+        },
+      ],
+    }),
+  )
+  renderDaily()
+  await screen.findByTestId('daily-status-ES')
+  const rolls = screen.getByTestId('daily-rolls-ES').textContent ?? ''
+  expect(rolls).toContain('ověřeno dnem 10. 12. 2026')
+  expect(rolls).not.toContain('neověřeno')
+  expect(rolls).toContain(`záznam stojí: ${halt}`)
+})
+
 test('nedostupné API: chyba místo prázdné stránky; výpadek při obnově drží poslední záznam', async () => {
   const { state } = mockApi(null)
   const view = renderDaily()
@@ -523,6 +553,10 @@ test('texty stavů: chyba vyhodnocení, neznámé kódy a kontrolní body', () =
     '-5.00',
   ])
   expect(formatMinute('není čas')).toBe('—')
+  // chyba symbolu bez stavu není „úloha nic nezapsala“; IBS na tři místa (0,196 není 0.20)
+  expect(statusText(null, true).label).toBe('stav symbolu nejde přečíst')
+  expect(statusText(null).label).toBe('úloha o symbolu ještě nic nezapsala')
+  expect(formatIbs(0.196)).toBe('0.196')
   // čekající signál bez vstupní minuty a neprovedený signál bez open
   expect(tradeEntryText({ ...UNFILLED, status: 'pending', entry_ts: null, entry: null })).toBe('—')
   expect(tradeEntryText({ ...UNFILLED, reason: 'late', entry: null })).toBe(
