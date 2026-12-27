@@ -23,7 +23,13 @@ from gexlens_engine.compute.expiry_calendar import (
     next_quarterly_expiry,
     roll_date,
 )
-from gexlens_engine.compute.settle import ET_TZ, session_time_utc, soq_ts, trading_session_date
+from gexlens_engine.compute.settle import (
+    ET_TZ,
+    session_time_utc,
+    soq_ts,
+    trading_session_date,
+    us_open_ts,
+)
 from gexlens_engine.runtime import PublisherLike
 
 FIRE_WINDOW = dt.timedelta(minutes=30)
@@ -49,7 +55,7 @@ def planned_alerts(today: dt.date) -> list[CalendarAlert]:
         alerts.append(
             CalendarAlert(
                 "roll",
-                session_time_utc(today, 9, 30, ET_TZ),
+                us_open_ts(today),
                 f"Roll futures: od dneška je front kontrakt {contract} (kvartální expirace "
                 f"{expiry_txt} 9:30 ET). Bary, CumΔ i řetěz aplikace jedou na novém kontraktu; "
                 "objem ve starém dobíhá.",

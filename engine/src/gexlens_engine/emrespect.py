@@ -33,11 +33,10 @@ from gexlens_engine.compute.emrespect import (
     straddle_em,
 )
 from gexlens_engine.compute.settle import (
-    ET_TZ,
     is_trading_session,
-    session_time_utc,
     settle_ts,
     trading_session_date,
+    us_open_ts,
 )
 from gexlens_engine.storage.emrespect_store import EmRespectRepository
 from gexlens_engine.storage.oi_archive import oi_eod_table
@@ -46,9 +45,6 @@ logger = logging.getLogger(__name__)
 
 #: Odklad po settle — bary poslední minuty musí stihnout dorazit (vzor #713).
 SETTLE_GRACE_MINUTES = 5
-
-#: US open 9:30 ET — referenční minuta EM (zrcadlo frontend usOpenMs, #674).
-US_OPEN_LOCAL = dt.time(9, 30)
 
 
 @dataclass(frozen=True)
@@ -182,7 +178,8 @@ def straddle_reference(
     except Exception:
         logger.exception("Snapshot partice %s nečitelná — EM ze straddlu není", path)
         return None
-    us_open = session_time_utc(session, US_OPEN_LOCAL.hour, US_OPEN_LOCAL.minute, ET_TZ)
+    # US open 9:30 ET — referenční minuta EM (zrcadlo frontend usOpenMs, #674)
+    us_open = us_open_ts(session)
     by_minute: dict[dt.datetime, dict[float, dict[str, float]]] = {}
     for record in table.to_pylist():
         ts = record["ts_min"]
