@@ -23,7 +23,9 @@ from gexlens_engine.scenario_auto import (
     CreatedScenario,
     PreOpenVerdict,
     ScenarioGenerator,
+    VerdictContext,
     gather_context,
+    gather_day_levels,
     verdict_input,
 )
 from gexlens_engine.storage.parquet_store import LevelsRow
@@ -534,3 +536,52 @@ def test_verdikt_po_utesu_gamma_nehlasuje() -> None:
     assert thin.vote == 0 and "tenká" in thin.reason
     assert both.vote == 0 and "útesu" in both.reason and "tenká" in both.reason
     assert day_verdict(inp(0.83, True)).score == cliffed.score
+
+
+def _rth_bars(day: dt.date, close: float) -> list[dict[str, Any]]:
+    """Dva bary US RTH seance `day`: US open a poslední minuta před settle (close)."""
+    last = settle_ts(day) - dt.timedelta(minutes=1)
+    return [
+        {
+            "ts_min": us_open_ts(day).isoformat(),
+            "high": close + 5,
+            "low": close - 5,
+            "close": close,
+        },
+        {"ts_min": last.isoformat(), "high": close + 1, "low": close - 1, "close": close},
+    ]
+
+
+def _day_levels(
+    session: dt.date, partitions: dict[dt.date, list[dict[str, Any]]]
+) -> VerdictContext:
+    routes: dict[str, Any] = {f"/bars/ES?date={session.isoformat()}": {"bars": []}}
+    for day, bars in partitions.items():
+        routes[f"/bars/ES?date={day.isoformat()}"] = {"bars": bars}
+    return asyncio.run(gather_day_levels(FakeApi(routes), "ES", session))  # type: ignore[arg-type]
+
+
+def test_pdc_z_predchozi_obchodni_seance_z_kalendare() -> None:
+    """#1653: pondělí → pátek, den po svátku → den před ním, výpadek RTH = mezera."""
+    friday, monday = dt.date(2026, 9, 18), dt.date(2026, 9, 21)
+    sunday_globex = [
+        {"ts_min": "2026-09-20T22:30:00+00:00", "high": 7770.0, "low": 7750.0, "close": 7760.0}
+    ]
+    ctx = _day_levels(
+        monday, {friday: _rth_bars(friday, 7734.5), monday.replace(day=20): sunday_globex}
+    )
+    assert ctx.prev_close == 7734.5 and ctx.prev_high == 7739.5 and not ctx.missing
+    # Den po Díkůvzdání (čt 26. 11. svátek NYSE): předchozí seance je středa 25. 11.
+    wednesday = dt.date(2026, 11, 25)
+    ctx = _day_levels(dt.date(2026, 11, 27), {wednesday: _rth_bars(wednesday, 7800.0)})
+    assert ctx.prev_close == 7800.0 and not ctx.missing
+    # Výpadek RTH předchozí seance: pondělí 14. 9. má jen Globex, páteční settle se nebere
+    tuesday, monday_out, friday_before = (dt.date(2026, 9, d) for d in (15, 14, 11))
+    globex_only = [
+        {"ts_min": "2026-09-14T02:00:00+00:00", "high": 7610.0, "low": 7590.0, "close": 7600.0}
+    ]
+    ctx = _day_levels(
+        tuesday, {monday_out: globex_only, friday_before: _rth_bars(friday_before, 7550.0)}
+    )
+    assert ctx.prev_close is None and ctx.prev_high is None and ctx.prev_low is None
+    assert "bary včerejška: seance 2026-09-14 bez US close" in ctx.missing
