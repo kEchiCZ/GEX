@@ -793,7 +793,7 @@ celého úseku dne (níže).
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055)
   a zjištění s ověřením rollu od fáze 2c (#2056) a čtecí endpoint od fáze 3a (#2057);
-  uživatelský manuál (#628) přijde s fází 3b (#2113), kdy vznikne záložka.
+  uživatelský manuál (#628) popisuje záložku od fáze 3b (#2113).
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 
