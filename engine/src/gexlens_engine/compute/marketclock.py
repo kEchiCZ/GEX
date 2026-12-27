@@ -41,6 +41,8 @@ from zoneinfo import ZoneInfo
 
 from gexlens_engine.compute.settle import (
     EARLY_CLOSE_LOCAL,
+    SETTLE_LOCAL,
+    US_OPEN_LOCAL,
     is_early_close,
     is_globex_closed_holiday,
     is_trading_session,
@@ -110,8 +112,8 @@ def is_market_closed(ts: dt.datetime) -> bool:
 #: US RTH 9:30–16:00 New York — okno, ve kterém remediace (#877 C) NESMÍ
 #: zasahovat: reconnect uprostřed hlavní seance = nenahraditelná díra.
 _NY_TZ = ZoneInfo("America/New_York")
-_US_RTH_OPEN = dt.time(9, 30)
-_US_RTH_CLOSE = dt.time(16, 0)
+_US_RTH_OPEN = US_OPEN_LOCAL
+_US_RTH_CLOSE = SETTLE_LOCAL
 
 
 def outside_us_rth(ts: dt.datetime) -> bool:

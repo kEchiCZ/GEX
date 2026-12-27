@@ -22,13 +22,12 @@ from dataclasses import dataclass
 from typing import Literal
 
 from gexlens_engine.compute.settle import (
-    ET_TZ,
     QUARTER_MONTHS,
     is_quarterly_expiry,
     quarterly_expiry,
-    session_time_utc,
     settle_ts,
     soq_ts,
+    us_open_ts,
 )
 
 #: CME roll date = 8 kalendářních dní před expirací (čtvrtek předchozího týdne)
@@ -198,7 +197,7 @@ def calendar_markers(
                         CalendarMarker(
                             roll,
                             "roll",
-                            session_time_utc(roll, 9, 30, ET_TZ),
+                            us_open_ts(roll),
                             f"Roll futures → další kontrakt (expirace {friday.isoformat()})",
                         )
                     )
@@ -210,11 +209,7 @@ def calendar_markers(
                 )
         vix = vix_expiry_before(friday)
         if start <= vix <= end:
-            markers.append(
-                CalendarMarker(
-                    vix, "vix_expiry", session_time_utc(vix, 9, 30, ET_TZ), "VIX expirace"
-                )
-            )
+            markers.append(CalendarMarker(vix, "vix_expiry", soq_ts(vix), "VIX expirace"))
         month += 1
         if month > 12:
             month, year = 1, year + 1

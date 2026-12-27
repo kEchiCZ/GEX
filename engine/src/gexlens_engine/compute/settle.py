@@ -133,7 +133,8 @@ def session_time_utc(day: dt.date, hh: int, mm: int, tz: ZoneInfo) -> dt.datetim
 
 
 QUARTER_MONTHS = (3, 6, 9, 12)
-# SOQ (Special Opening Quotation) kvartální expirace: 9:30 ET (#1189, ADR-0039)
+# SOQ (Special Opening Quotation) kvartální expirace: 9:30 ET (#1189, ADR-0039).
+# Samostatný pojem, časem se kryje s US openem (`US_OPEN_LOCAL`, #1593).
 SOQ_LOCAL = dt.time(9, 30)
 
 
@@ -253,7 +254,8 @@ def settle_ts(day: dt.date) -> dt.datetime:
     return session_time_utc(day, local.hour, local.minute, ET_TZ)
 
 
-# Otevření US RTH (cash open NYSE) — i ve zkrácené seanci
+# Otevření US RTH (cash open NYSE) — i ve zkrácené seanci. Jediný zdroj 9:30 ET
+# pro US open (#1593): marketclock, emrespect, coach_setups, roll v kalendáři.
 US_OPEN_LOCAL = dt.time(9, 30)
 
 

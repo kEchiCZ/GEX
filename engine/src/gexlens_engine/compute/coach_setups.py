@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from gexlens_engine.compute.settle import ET_TZ, session_time_utc
+from gexlens_engine.compute.settle import ET_TZ, session_time_utc, us_open_ts
 from gexlens_engine.compute.setups import Direction, is_counter_regime
 from gexlens_engine.compute.setupstats import wilson_lower_bound
 
@@ -53,7 +53,7 @@ def session_segment(ts: dt.datetime) -> str:
     """Segment seance pro okamžik `ts` (UTC) — hranice od US openu/close v ET
     (DST-korektně), stejné jako report card v deníku (#712)."""
     et_day = ts.astimezone(ET_TZ).date()
-    open_ts = session_time_utc(et_day, 9, 30, ET_TZ)
+    open_ts = us_open_ts(et_day)
     close_ts = session_time_utc(et_day, 16, 0, ET_TZ)
     minute = dt.timedelta(minutes=1)
     if ts < open_ts - 90 * minute:
