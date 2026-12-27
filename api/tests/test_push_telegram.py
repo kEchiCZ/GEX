@@ -67,6 +67,7 @@ PUBLISHED_KINDS = frozenset(
         "spot_fallback",
         "chain_fallback",
         "feed_backup_dead",
+        "tasty_grant_invalid",
         "feed_crosscheck",
         "feed_probe",
         "feed_silent",
@@ -121,6 +122,8 @@ def _legacy_category(kind: str) -> str:
         "degraded_start",
         "competing_session",
         "feed_backup_dead",
+        # tasty_grant_invalid (#2103) vznikl po #1175 — neplatný grant zálohy patří k provozu
+        "tasty_grant_invalid",
         "instrument_error",
         "subscription_error",
         "greeks_stalled",
@@ -197,7 +200,7 @@ def test_kazdy_druh_prave_jeden_prepinac() -> None:
     assert sum(len(topic.kinds) for topic in PUSH_TOPICS) == len(KIND_TOPIC)  # žádný dvakrát
     # broker je druh zprávy v kanálu news, retro_pass jde také kanálem news
     assert "broker" not in KIND_TOPIC and "retro_pass" not in KIND_TOPIC
-    assert len(PUSH_TOPICS) == 33
+    assert len(PUSH_TOPICS) == 34
     assert all(len(topic.setting) <= 64 for topic in PUSH_TOPICS)
     assert {topic.key for topic in PUSH_TOPICS if not topic.bell} == {"maintenance"}
 
@@ -250,7 +253,7 @@ def test_setting_keys_jen_master_a_topic() -> None:
         for key in PUSH_SETTING_KEYS
     )
     assert "push_telegram_news" not in PUSH_SETTING_KEYS
-    assert len(PUSH_SETTING_KEYS) == len(PUSH_TOPICS) + 1 == 34
+    assert len(PUSH_SETTING_KEYS) == len(PUSH_TOPICS) + 1 == 35
 
 
 # ── Dědění a efektivní stav ────────────────────────────────────────

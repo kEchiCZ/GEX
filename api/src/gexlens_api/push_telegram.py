@@ -416,6 +416,18 @@ PUSH_TOPICS: tuple[PushTopic, ...] = (
         ("Při výpadku IBKR by nebylo na co přepnout",),
     ),
     PushTopic(
+        "tasty_grant",
+        "app",
+        "ops",
+        ("tasty_grant_invalid",),
+        "Neplatný grant tastytrade",
+        "Tastytrade odmítá grant aplikace (invalid_grant) a sám se to nespraví.",
+        (
+            "Nutný nový grant a restart enginu",
+            "Při vzniku a pak jednou denně, i při zavřeném trhu",
+        ),
+    ),
+    PushTopic(
         "option_data",
         "app",
         "ops",

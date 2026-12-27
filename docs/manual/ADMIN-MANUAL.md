@@ -634,6 +634,7 @@ zjišťuje pipeline jednou v `run_minute`, před sweepem.
 | `vol_concentration` (#208, #1309) | Nehledá se. Objem kotací je zmrzlý z poslední seance a po sobotním rollu se nový sekundární řetěz plní postupně (26. 9. 00:05 UTC „7900C 19,7× medián" nad 10 snímky s páteční volume). Sekundární sweep běží dál. | Beze změny, první minutou po otevření. |
 | `feed_silent` (#1228, #1604) | Hlídač celého streamu ani hlídač opčního univerza nezasahují (ticho není porucha) a epizoda končí. | Ticho univerza instrumentu se měří nejdřív od openu seance, takže poslední event z pátku nebo z pauzy zásah nespustí; univerzum nové expirace po rollu od okamžiku změny. Prahy jsou stejné jako v seanci. |
 | `feed_crosscheck`, `chain_fallback`, `feed_probe` | Křížová kontrola vrací `quiet` a nuluje série. dxFeed posílá snímek posledních hodnot při resubskripci i přechodu seance, takže „tasty čerstvé" tu nic nedokazuje. | Série od nuly, prahy beze změny. |
+| `tasty_grant_invalid` (#2103) | **Výjimka, hlásí se** (rozhodnutí vlastníka 27. 12. 2026, jako hlídka RSS #1451): reaguje na výslovné odmítnutí grantu `400 invalid_grant`, ne na ticho, a grant je potřeba vyměnit před otevřením. Při vzniku a pak nejvýš jednou za 24 h, dokud stav trvá. Přechodné chyby obnovy (5xx, síť) alert nedávají. | Beze změny: otevření alert neopakuje, připomínka jde 24 h po předchozím. |
 | `connection_stall`, `disconnect` (API) | Jen log (watchdog enginu), API hranu výpadku nenatáhne. | Trvá-li výpadek, `connection_stall` nese celou délku a `disconnect` odejde s prvním statusem po otevření. |
 | `competing_session`, `subscription_error` | Chyby 10197 a 354 jdou do diagnostiky (`/status`), do alertovacího prahu ne, takže nespotřebují ani cooldown. | Práh se plní od nuly; drží-li mobil feed i po otevření, ohlásí se to do pár minut. |
 | `degraded_start`, `instrument_error` | Jen log. Sobotní roll v 00:00 UTC se kryje s denním odpojením IBKR. | Trvající výpadek ohlásí `disconnect`; setup instrumentu se po cooldownu zkusí znovu a jeho selhání se ohlásí. |
@@ -1989,13 +1990,31 @@ fallbacky (#614) a OI fill (#664) — IBKR cesta běží dál. Jantarový chip
 v hlavičce svítí jen při **aktivním fallbacku**, tedy při výpadku IBKR. Ztrátu
 tasty při zdravém IBKR ukáže `/status` (`tasty_connected: false`) a alert
 křížové kontroly „Mrtvá tastytrade záloha“. Ten 24. 12. 2026 přišel jen 2× za
-40 h výpadku a neplatný grant engine zvlášť nehlásí (nález #2103).
+40 h výpadku, proto má neplatný grant od #2103 vlastní alert (níže).
+
+**Hlídač neplatného grantu (#2103).** Odmítne-li `/oauth/token` obnovu s `400`
+a kódem `invalid_grant`, drží `TastySession` stav `grant_error` (od kdy, popis
+z těla odpovědi) a zaloguje jednou ERROR `tasty grant neplatný: HTTP 400
+invalid_grant (Grant deactivated) — sám se nespraví …`. Jiné odmítnutí
+obnovy (5xx, jiný kód, 401) stav nevytvoří, jen WARNING `tasty OAuth obnova
+odmítnuta: HTTP <status> <kód> (<popis>)`. Z těla se čtou jen pole
+`error_code` (`error`) a `error_description`, tokeny v logu nejsou. Hlídač
+`tasty/grant_watch.GrantWatch` v minutovém cyklu pošle alert
+`tasty_grant_invalid` (Telegram „Neplatný grant tastytrade“, provozní, výchozí
+zapnuto, i v tichých hodinách) při vzniku a pak nejvýš jednou za 24 h, dokud
+stav trvá, **i při zavřeném trhu** (rozhodnutí vlastníka 27. 12. 2026, výjimka
+z brány trhu jako hlídka RSS #1451). Platná obnova tokenu stav nuluje. Stav
+„ohlášeno“ je v paměti: po restartu enginu se trvající neplatný grant ohlásí
+znovu první obnovou tokenu. Engine obnovu zkouší dál každou minutu, ale
+traceback volajících (`Shadow symbols refresh selhal`, `DXLink spojení spadlo`)
+zůstává.
 
 **Po vynuceném resetu hesla tastytrade** (23. 12. 2026, #2098) tastytrade granty
 deaktivuje. Obnova access tokenu pak vrací `400` s tělem
 `{"error_code": "invalid_grant", "error_description": "Grant deactivated"}`.
-V logu enginu je jen `HTTPStatusError: Client error '400 Bad Request' for url
-'https://api.tastytrade.com/oauth/token'` s tracebackem, každou minutu. Běžící
+V logu enginu je `HTTPStatusError: Client error '400 Bad Request' for url
+'https://api.tastytrade.com/oauth/token'` s tracebackem každou minutu a od #2103
+při vzniku ERROR `tasty grant neplatný` a alert `tasty_grant_invalid`. Běžící
 stream DXLink dodává data dál, dokud nevyprší quote token z posledního připojení
 (na PC 23. 12. ve 22:00 grant neplatný, stream stál od 24. 12. 01:00). Starý
 grant se neobnoví, postup je:
@@ -2260,7 +2279,7 @@ Pipeline se založí sama, jakmile se spojení objeví. Restart enginu není pot
 | Graf zamrzl, engine hlásí connected | Souběh s mobilem (error 10197) — market data jsou per uživatel. Od #614 přebírá data tastytrade: do 30 s cena, do 3 min celý řetěz; v hlavičce svítí jantarový chip. Zamrzne-li i tak, ověř tasty větev: `docker compose logs engine | grep -i tasty`. |
 | CumΔ stojí, zbytek jede | Očekávané chování při fallbacku řetězu (#614) — tasty denní objem v sémantice IBKR nedodává, tak se nevymýšlí. Skončí návratem na IBKR. |
 | V logu není ani řádek `tasty` | Chybí grant v `.env` (`GEXLENS_TASTY_CLIENT_SECRET`, `_REFRESH_TOKEN`) nebo je vypnutý `GEXLENS_TASTY_ENABLED` (od #763; zastaralý `GEXLENS_TASTY_SHADOW`, je-li nastaven, ho přebíjí a engine to hlásí varováním), viz kap. 11. |
-| V logu enginu každou minutu `HTTPStatusError: Client error '400 Bad Request' for url 'https://api.tastytrade.com/oauth/token'` | Grant je neplatný (`invalid_grant`, např. po vynuceném resetu hesla tastytrade 23. 12. 2026). Sám se nespraví: nový client secret a nové granty podle „Vydání a odvolání grantu (#620)“, pak restart enginu. Stream DXLink běží do vypršení quote tokenu, pak tasty stojí (#2098, #2103). |
+| Alert „Neplatný grant tastytrade“ (`tasty_grant_invalid`), v logu enginu ERROR `tasty grant neplatný: HTTP 400 invalid_grant …` a každou minutu `HTTPStatusError: Client error '400 Bad Request' for url 'https://api.tastytrade.com/oauth/token'` | Grant je neplatný (`invalid_grant`, např. po vynuceném resetu hesla tastytrade 23. 12. 2026). Sám se nespraví: nový client secret a nové granty podle „Vydání a odvolání grantu (#620)“, pak restart enginu. Stream DXLink běží do vypršení quote tokenu, pak tasty stojí (#2098, #2103). Alert přijde při vzniku a pak jednou denně i při zavřeném trhu. Samotné `400` bez ERROR `tasty grant neplatný` má jinou příčinu, kód a popis jsou ve WARNING `tasty OAuth obnova odmítnuta`. |
 | `Error 200, reqId 5/6` po startu | Známé (#734): `BRFUPDN` a `DJ` nemají celofeedovou pásku. Není to porucha, zprávy tečou z `BRFG` a `DJNL`. |
 | Zvonek `greeks_bs_fallback` / vysoké `greeks_bs_share` ve /status | TWS přestala dodávat model greeks a engine je dopočítává BS modelem z mid (#547) — data tečou dál, jen z jiného modelu (přesně bouře #862: 29 h na BS, vyléčil až restart TWS). `/status.greeks_bs_share` nese podíl per symbol; alert přijde po 15 min epizody nad 20 %. Při plném fallbacku (>80 % ≥ 30 min) zasáhne engine sám (#877, varianta C): 1. pokus vynucená obnova subskripcí (bez díry), 2. pokus reconnect — **výhradně mimo US RTH**; každý pokus hlásí zvonek. Vypnutí zásahů: `GEXLENS_BS_FALLBACK_RECONNECT=false` (alert zůstává). Nepomůže-li ani reconnect, restartuj TWS. |
 | `Hlídač tasty streamu (#1228)` nebo `Hlídač opčního univerza (#1604)` v logu, alert `feed_silent` | Při otevřeném trhu mlčí tastytrade nad práh (US RTH 3 min, Globex 10 min, `GEXLENS_TASTY_SILENT_WATCHDOG`). **Celý stream** včetně podkladu (`symbol` `*`): vynucené přepojení, backoff 5 min. **Jen opční řetěz jednoho instrumentu**, podklad tiká (`symbol` ES/NQ, #1604): napřed `DXLink: cílená resubskripce N symbolů` jen univerza aktivního řetězu (bez díry ve futures a druhém instrumentu); když při dalším tiku pořád mlčí, vynucené přepojení; pak backoff 5 min. Alert jen na začátku epizody; epizoda končí, až eventy univerza chodí aspoň práh po posledním zásahu (snímek po resubskripci nestačí). Měří se poslední event univerza (`TastyChainCache.last_event_among`, týž predikát `watchdog.universe_silence` jako trade větev CumΔ) od openu seance, po rollu od změny expirace a po (re)connectu až od dokončení plné subskripce (`DXLink subskripce kompletní`, během ní se eventy neodbavují). Mlčí-li i podklad, zasahuje jen hlídač #1228 (i v jeho backoffu). Po přepojení v tiku další instrumenty nezasahují; zastaralé trasy po rollu se přeskočí do obnovy plánu. Po 2 vynucených přepojeních bez důkazu života hlídač v epizodě dál nezasahuje a jednou zaloguje `… mlčí i po 2 přepojeních — další zásah až s novou epizodou (#2062)`; žebřík se obnoví s důkazem života, po zavřeném trhu nebo se změnou expirace (roll). 18. 12. 2026 mlčela třída vypořádaná v SOQ a bez stropu šlo 55 přepojení do rollu. Kontrakt se na streamer symbol mapuje podle trading class (`ChainSymbols.by_class`, #2062): třída, kterou tasty na dané datum nemá, je mezera, ne jiný kontrakt. Zkontroluj `tasty_symbol_breakdown` a odmítnutí ve `tasty_stream_last_error`. |

@@ -16,6 +16,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-27 — trvalé odmítnutí vypadalo jako přechodná chyba, tasty stálo 40 h (#2103).**
+  Po vynuceném resetu hesla tastytrade vracela obnova tokenu `400 invalid_grant`. Log nesl jen
+  `400 Bad Request` s tracebackem, každou minutu stejně jako výpadek sítě, a tělo odpovědi s kódem
+  se nelogovalo. Hlídače čekaly na ticho a odpojený stream za ticho nepovažovaly.
+  → U chyby z cizího API logovat kód a popis z těla (bez tokenů) a stav, který se sám nespraví
+  (neplatný grant, odvolaný přístup), držet jako stav s vlastním alertem. Takový alert reaguje
+  na výslovné odmítnutí, ne na ticho, a proto platí i při zavřeném trhu (výjimka v AGENTS.md).
+
 - **2026-12-26 — heslo k PG bylo čitelné ve výpisu procesů (#2105).**
   Noční `walkforward-nightly.ps1` složil URL databáze z `GEXLENS_PG_PASSWORD` a předal ji Pythonu
   argumentem `--db`. Skript hodnotu nikam nevypisoval, takže pravidlo „obsah `.env` se nevypisuje“
