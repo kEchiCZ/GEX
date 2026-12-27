@@ -378,8 +378,9 @@ Pravděpodobnost výsledku jednoho pohledu podle toho, jaký Sharpe má pravidlo
 - Řady jsou dvě a silně spolu souvisí (ES a NQ dávají signál často ve stejný den). Každý závazný
   pohled má 5 % planých „doloženo“ při skutečném Sharpe 0 a 5 % planých „zamítnuto“ při skutečném
   Sharpe `S`; tři pohledy dávají na řadu nejvýš 15 %.
-- Tři pravidla v2 (volba D z 19. 12. 2026) dostanou vlastní zápis před svým prvním výpočtem (fáze
-  4b v #2039). Rozdíl v2 proti v1 se za rok průkazně neukáže a bude jen popisný.
+- Tři pravidla v2 (volba D z 19. 12. 2026) mají vlastní zápis před svým prvním výpočtem (fáze
+  4b v #2039): `docs/research/2039-denni-setup-slaby-zaver-v2.md`. Rozdíl v2 proti v1 se za rok
+  průkazně neukáže a bude jen popisný.
 
 ## Čím se v1 liší od měření
 

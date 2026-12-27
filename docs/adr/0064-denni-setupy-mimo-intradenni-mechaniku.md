@@ -106,7 +106,8 @@ Co z toho plyne:
   `docs/research/2039-v2-audit-positioningu.md`): kladný gamma režim řetězu dalšího dne, závěr nad
   put wall dne, max pain dalšího dne nad závěrem. Každé je vlastní varianta s vlastní kartou, takže
   blok má na instrument čtyři karty: v1 a tři pravidla v2. U každého signálu v1 se ukládají stavy
-  všech tří podmínek. Pravidla zapíše do `main` fáze 4b před prvním výpočtem.
+  všech tří podmínek. Pravidla zapisuje před prvním výpočtem fáze 4b (#2058):
+  `docs/research/2039-denni-setup-slaby-zaver-v2.md`.
 
 ### 2. Životní cyklus
 
