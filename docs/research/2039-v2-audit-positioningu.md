@@ -195,8 +195,9 @@ Co D mění na zadání a na pravidlech linie:
 Jedna karta v2 by znamenala B (z A až C má nejvíc obchodů na ES, na NQ asi čtyři ročně) nebo E.
 Vlastník 19. 12. 2026 zvolil D; jednu kartu podle A, B nebo C ani variantu E nezvolil.
 
-Otevřené detaily pro fázi 4b (zapíšou se před prvním výpočtem; varianty a měření k nim jsou
-v `docs/research/2039-denni-setup-slaby-zaver-v2.md`, #2058):
+Otevřené detaily pro fázi 4b (zapíšou se před prvním výpočtem). Vlastník je rozhodl 27. 12. 2026;
+varianty, měření a zvolené znění jsou v `docs/research/2039-denni-setup-slaby-zaver-v2.md`
+(#2058):
 
 - **Chybějící data.** Když vstup chybí nebo je neplatný: (a) pravidlo signál nevezme a zapíše
   důvod, nebo (b) vezme ho jako v1. V týdnu rollu chybí řetěz dalšího dne 4 až 5 dnů a put wall

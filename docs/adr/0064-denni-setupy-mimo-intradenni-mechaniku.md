@@ -144,6 +144,12 @@ Vlastník zvolil A s podmínkou „pokud se tím blížíme konzistentnějším 
 k tomu odpověděla, že A výsledek sama nezlepší ani nezhorší: dává srovnání vzatých a vynechaných
 obchodů na týchž obchodech v1, takže se nejdřív pozná, které pravidlo má lepší čisté R.
 
+Fáze 4b (#2058) k tomu doplnila třetí skupinu (vlastník 27. 12. 2026, detail 1: A): signál,
+u kterého podmínku nejde vyhodnotit, protože data chybějí, pravidlo nevezme a ve srovnání se vede
+zvlášť jako „bez dat“, ne mezi vynechanými. Definice tří pravidel a čtení jejich vstupů je
+v `docs/research/2039-denni-setup-slaby-zaver-v2.md`. Pro pravidlo max pain čte úloha při
+uzavření dne navíc archiv OI v PG (detail 2: E), jednou za den, bez IBKR a mimo minutový cyklus.
+
 ### 3. Bar seance z minutových barů
 
 Pravidlo se měřilo na denní řadě Yahoo: maximum a minimum z celé seance Globexu (18:00 → 17:00 ET),

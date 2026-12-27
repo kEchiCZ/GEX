@@ -1,6 +1,6 @@
 """Dostupnost a stáří vstupů tří pravidel v2 denního setupu „Slabý závěr“ (#2058, #2039). Jen čte.
 
-Podklad pro otevřené detaily definice v2 (`docs/research/2039-denni-setup-slaby-zaver-v2.md`).
+Podklad pro detaily definice v2 (`docs/research/2039-denni-setup-slaby-zaver-v2.md`).
 Pro každý obchodní den D měří ke konci obchodování (17:00 ET, zkrácená seance 13:15 ET):
 
 - řádek `levels` řetězu dalšího obchodního dne (platnost a stáří, jako audit #2046);
