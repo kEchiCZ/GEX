@@ -1,6 +1,6 @@
 ﻿# GEXLens — Uživatelský manuál
 
-*Verze 1.32 · říjen 2026 · pro aplikaci GEXLens v0.1*
+*Verze 1.33 · prosinec 2026 · pro aplikaci GEXLens v0.1*
 
 GEXLens je aplikace pro intradenní tradery futures opcí (ES, NQ a další CME podklady). Vizualizuje **opční positioning** — kde sedí koncentrace open interestu a volume, kde je zero-gamma flip, kde jsou call/put walls a Max Pain — a jak se to všechno vyvíjí v čase. Hlavním zdrojem dat je tvůj účet u **Interactive Brokers** (TWS/IB Gateway API); od verze 1.9 slouží **tastytrade** jako záloha, která převezme data, když IBKR přestane posílat (kap. 17). Žádná data neodcházejí mimo tvůj počítač.
 
@@ -1899,11 +1899,12 @@ neběžela, přijde jen T−15.
 
 Když detektor najde setup, přijde alert **Nový setup** a nad grafem se ukáže **karta setupu** pro daný instrument: směr (LONG/SHORT), šablona, **datum a čas vzniku** (kdy se splnily podmínky), úrovně **Entry / Cíl / Stop**, RRR a důvěra (od v1.16 **kalibrovaná z track recordu**: Wilsonova dolní mez úspěšnosti šablony v daném gamma režimu při ≥ 30 uzavřených setupech, jinak konstanta šablony — najetím na číslo zjistíš zdroj), od v1.16 štítek **polohy v tlumící zóně** (uvnitř pásma / přechod / mimo pásmo / bez pásma; posun důvěry jen u setupů do bumpu v6, kap. 18), plus krátké zdůvodnění. Stejné úrovně se kreslí jako linie přímo v heatmapě. Kartu skryješ křížkem (setup dál běží). Historii, úspěšnost a hodnocení 👍/👎 najdeš na obrazovce **Setupy** v sidebaru.
 
-**Přehled a Knihovna (v1.27, #1323).** Obrazovka Setupy má nahoře dvě podzáložky. **Přehled** je
+**Přehled, Knihovna a Denní setupy (v1.27, #1323; v1.33, #2113).** Obrazovka Setupy má nahoře tři podzáložky. **Přehled** je
 dosavadní obrazovka zobrazeného instrumentu (souhrn, účet, dnešní seance, tabulka setupů).
 **Knihovna** ukazuje všechny tickery watchlistu najednou po buňkách šablona × ticker a nastavuje se
-v ní, co se smí obchodovat (stádium Auto / Stín / Zkouška, kap. 18 „Knihovna setupů“). Aplikace si
-pamatuje, kterou podzáložku jsi měl otevřenou.
+v ní, co se smí obchodovat (stádium Auto / Stín / Zkouška, kap. 18 „Knihovna setupů“).
+**Denní setupy** ukazují měřený denní setup „Slabý závěr“ pro ES a NQ naráz, s vlastními součty
+(kap. 18 „Denní setupy“). Aplikace si pamatuje, kterou podzáložku jsi měl otevřenou.
 
 **Výsledek podle skutečné cesty ceny (v1.26, #1320).** Setup se uzavírá jen
 podle minutových svíček v pořadí, v jakém trh šel, počínaje svíčkou po té,
@@ -2546,6 +2547,88 @@ zkoušky vždy — začíná řádek štítkem **edge neprokázán:**, jinak **D
 šablon a nové setupy přijdou v dalších fázích #1323. Diskreční setup (např. NQ
 + Fibonacci) si zatím založ jako kartu v Deník → Playbook a obchody jí značkuj
 i s plánovaným stopem.
+
+### Denní setupy — měřený setup „Slabý závěr“ (v1.33, #2113)
+
+Setupy → podzáložka **Denní setupy**. Je to jiný druh setupu než šablony v Přehledu
+a v Knihovně: obchod se drží přes noc, nejdéle dva dny, a aplikace ho **jen měří**.
+Záložka ukazuje ES a NQ pod sebou bez ohledu na to, který instrument máš v grafu,
+a sama se obnovuje jednou za minutu.
+
+**Pravidlo (definice v1).** Po obchodním dni, který zavřel ve spodní pětině svého
+rozpětí (IBS pod 0,2), nákup 1 mikro kontraktu na open dalšího baru. Stop je
+2,5× denní ATR(20) pod závěrem dne signálu. Výstup na open po dni s IBS nad 0,5,
+nejpozději po dvou dnech. Měří se od 27. 11. 2026.
+
+**Proč jen měřený.** Stop je vždy nad rozpočtem rizika (stovky až tisíce dolarů
+na 1 mikro), takže to není obchodovatelný setup podle pravidel účtu:
+
+- nepřijde k němu upozornění a nemá stádia ani bránu;
+- nepočítá se do brzd ani do souhrnu Přehledu a Knihovny, součty jsou zvlášť;
+- USD jsou skutečné za 1 mikro kontrakt po nákladech (MES 5 $ za bod, MNQ 2 $
+  za bod), ne ×10 jako v Přehledu;
+- žádný výsledek ani verdikt není svolení obchodovat.
+
+**Stav záznamu** (rámeček pod názvem instrumentu):
+
+- **běží**: úloha symbol vyhodnocuje každou minutu;
+- **čeká** (žlutý rámeček) s důvodem: pipeline symbolu neběží, kontrakt není
+  znám, běží startovní doplnění barů, nebo se ověřuje přepnutí kontraktu.
+  Pokračuje sama, až bude mít, co potřebuje;
+- **stojí** (červený rámeček) s důvodem. Stojí-li kvůli přepnutí kontraktu,
+  **sám se nerozjede**: rozjede ho jen session na tvou výzvu, po dohledání
+  příčiny. Stojí-li kvůli chybě vyhodnocení, úloha to zkouší znovu při každém běhu;
+- **vyhodnoceno do** je poslední minuta, kterou úloha prošla. Je vidět vždy,
+  takže poznáš, jak stará čísla čteš; **poslední uzavřený den** je den, ze
+  kterého je karta.
+
+Když je místo instrumentu věta **„Záznam na tomto stroji ještě není“**, úloha tu
+ještě neběžela (do prvního výpočtu je vypnutá). Červená věta „Záznam … nejde
+vyhodnotit“ znamená vadný záznam symbolu: karta a obchody se pak neukazují, aby
+se za ně nevydávala prázdná čísla. Hláška „Server teď neodpovídá“ říká, že údaje
+jsou z posledního úspěšného načtení.
+
+**Výhrady k datům.** „Bar s příznakem“ je den, kterému chyběly nebo byly vyřazeny
+minuty, „den bez baru“ obchodní den bez použitelných minut. Patří sem i dny
+historie pro ATR před začátkem měření.
+
+**Přepnutí kontraktu.** Řádek ukazuje starý a nový kontrakt, hranici, mezeru
+v bodech a kolik minut jiného kontraktu se nepoužilo. „Prozatímní, ověřování
+běží“ znamená, že hranice a mezera se ještě mohou změnit.
+
+**Karta řady** je jen z uzavřených dnů:
+
+| Dlaždice | Význam |
+|---|---|
+| Obchody · Neprovedené signály | uzavřené obchody; signály, které nevstoupily, zvlášť |
+| Úspěšnost · Σ R · Ø R | podíl obchodů v zisku; R = USD obchodu / riziko od vstupu ke stopu |
+| USD uzavřených | součet uzavřených obchodů za 1 mikro po nákladech |
+| Hodnota řady | totéž včetně otevřeného obchodu oceněného závěrem dne |
+| Držení 1 MES / 1 MNQ | měřítko: 1 mikro držené od začátku měření za stejné období |
+| Největší propad · Nejhorší den | z denní řady všech obchodních dnů |
+| Sharpe ± chyba · Sharpe z měření | roční Sharpe denní řady se směrodatnou chybou a hodnota z měření do 25. 11. 2026 (ES 0,92, NQ 0,82); se Sharpe setupů v Přehledu ho nejde srovnat |
+
+**Kontrolní body** jsou data, ve kterých se řada hodnotí: 24. 2. 2027 a 28. 5. 2027
+jen kolaps, 29. 11. 2027, 28. 11. 2028 a 29. 11. 2029 i verdikt („kladná hrana
+doložena“, „výkon z měření zamítnut“, jinak „otevřené“). Stav je výpočet z denní
+řady. Jako verdikt platí, až má každá výhrada k datům zapsanou příčinu.
+
+**Knihovna obchodů** (nejnovější signál nahoře; na mobilu je každý řádek karta):
+
+- **Stav:** čeká na vstup, otevřený, uzavřený, neprovedený; přes roll je u obchodu
+  mezera („roll +63.50 b“).
+- **Náhled** (kurzíva, žlutý štítek) je řádek neuzavřeného dne: do uzavření dne
+  se může změnit a do karty nevstupuje.
+- **Neprovedený signál** nese důvod: pozdní rozhodnutí (den signálu se uzavřel
+  až ve vstupní minutě nebo po ní), vstupní minuta chybí, nebo open na stopu
+  či pod ním. Ve sloupci Vstup je u něj vstupní minuta, ne vstup.
+- **Důvod výstupu:** stop, pravidlo (IBS nad 0,5), čas (druhý den).
+- **R a USD** jsou jen u uzavřeného obchodu.
+- **Ceny** jsou upravené o mezery přepnutí kontraktu, s cenami v grafu se proto
+  přes roll neshodují. Časy jsou v čase prohlížeče.
+
+Karty tří pravidel verze 2 (s daty positioningu) přibudou, až je engine začne
+počítat; do té doby je v záložce jen v1.
 
 ### Flip: naměřený vs. dynamický = flip ZÓNA
 
