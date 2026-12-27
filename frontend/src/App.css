@@ -1591,6 +1591,8 @@ tr.setup-after-settle td {
 /* Podzáložky Setupy (#1323): Přehled / Knihovna */
 .setups-tabs {
   display: flex;
+  /* tři podzáložky se vedle otevřeného menu na telefonu nevejdou na řádek (#2113) */
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
 }
