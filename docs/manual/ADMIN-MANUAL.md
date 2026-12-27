@@ -709,6 +709,26 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
   a upsert víkendový řádek přepíše; ostatní zůstávají jako audit (tabulku nic
   jiného nečte). `fa_alpha_history` `next_day` nemá, víkendový bod (18. a 25. 9.
   2026, medián 0 → α beze změny, #1172) proto dál blokuje bod téhož pátku.
+- **Platný den a dopočet FA validace** (#1544, #1668, `collect_fa_validation`):
+  ranní job projde posledních 5 obchodních dnů (`fa_validation.recent_sessions`,
+  `CATCH_UP_SESSIONS`) a dopočítá seance, které bod nemají. Den, kdy job neběžel
+  (výpadek enginu, archiv bez finality), tak dopočítá další běh (bod NQ 8. → 9. 10.
+  2026 chyběl). Bod seance D páruje objem D s ΔOI archivů D → další obchodní den;
+  chybí-li archiv jednoho z nich, bod nevznikne (dřív se objem D pároval s ΔOI
+  přes dvě seance). Objem a platný den bere ze snímků stejně jako kalibrace ρ
+  (`fa_validation.snapshot_session_volumes`, ADR-0061 bod 3):
+  - objem strany = maximum kumulativu v seanci do řezu ze dvou UTC partic (dřív
+    poslední hodnota v partici dne D, NULL jako 0);
+  - den, jehož snímky končí víc než 5 min před koncem obchodu nebo mají mezeru
+    nad 10 min, bod nedá ani nezamkne (log „FA validace … snímky končí 14:18,
+    obchod do 21:00 UTC — den bez bodu (#1668)“; 9. 10. 2026 dal useknutý den
+    open-ratio NQ 4,9);
+  - strana se snímkem bez objemu v posledních 5 min před koncem obchodu je
+    „nevíme“, ne tichá strana s objemem 0 (NQ 29. 9. 2026: objem NULL
+    18:16–21:33 UTC); log bodu ji počítá jako „bez objemu u řezu“.
+
+  Body uložené před #1668 v tabulce zůstávají; přehrát je jde
+  `scripts/recompute_fa.py` (níže).
 - **FA validace a kalibrace α jen nad finálním OI snímkem** (#1314,
   `InstrumentPipeline._run_fa_jobs`): dřív běžely hned po prvním archivu dne
   v 00:00 UTC, tedy nad OI před publikací CME (07:00 CT) — ΔOI ≈ 0
@@ -824,7 +844,8 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
       (#1981), chip proto ukáže i částečnou publikaci.
   - **Dopočet promeškaných dnů** (`pending_rho_sessions`, #1668): ranní job projde
     seance po posledním bodu symbolu (`last_history_day`, bod jakéhokoli zdroje)
-    až do předchozí seance, v pořadí dnů (EMA), nejvýš 5 (`CATCH_UP_SESSIONS`).
+    až do předchozí seance, v pořadí dnů (EMA), nejvýš 5 (`CATCH_UP_SESSIONS`,
+    společné s FA validací).
     Den starší než poslední bod se nedopočítá (EMA by šla mimo pořadí), starší
     mezeru dorovná zpětný dopočet. Dedup `history_exists` zůstává.
   - **Stav a historie** v `fa_alpha` a `fa_alpha_history` se `source = 'volume'`

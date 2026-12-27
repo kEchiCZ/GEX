@@ -61,10 +61,12 @@ from gexlens_engine.storage.fa_calibration import (  # noqa: E402
     calibrated_chain,
     collect_alpha_calibration,
     fa_alpha_history_table,
+)
+from gexlens_engine.storage.fa_validation import (  # noqa: E402
+    measured_oi_pair,
     next_session,
     snapshot_session_volumes,
 )
-from gexlens_engine.storage.fa_validation import measured_oi_pair  # noqa: E402
 from gexlens_engine.storage.oi_archive import OIEodRepository  # noqa: E402
 
 #: Průměr denních mediánů ΔOI/objem z rozboru #1612 (bez 9. 10., issuecomment-6373807743)

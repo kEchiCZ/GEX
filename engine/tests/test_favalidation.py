@@ -2,7 +2,6 @@
 
 import datetime as dt
 import logging
-import random
 from pathlib import Path
 
 import pyarrow as pa
@@ -14,11 +13,13 @@ from gexlens_engine.compute.favalidation import (
     FaValidationPoint,
     compute_fa_validation,
 )
+from gexlens_engine.compute.marketclock import daily_close_utc
+from gexlens_engine.compute.settle import session_bounds
 from gexlens_engine.storage.fa_validation import (
     FaValidationRecord,
     FaValidationRepository,
     collect_fa_validation,
-    volumes_at_cutoff,
+    recent_sessions,
 )
 from gexlens_engine.storage.oi_archive import OIEodRepository, OIRecord
 
@@ -111,70 +112,81 @@ def _write_snapshot(path: Path, day: dt.date, rows: list[tuple[int, float, str, 
     pq.write_table(table, path)
 
 
-def test_volumes_at_cutoff_rez_21_utc(tmp_path: Path) -> None:
-    path = tmp_path / "snap.parquet"
-    _write_snapshot(
-        path,
-        DAY,
-        [
-            (14, 7000.0, "C", 50.0),
-            (20, 7000.0, "C", 120.0),  # poslední hodnota před řezem vyhrává
-            (22, 7000.0, "C", 5.0),  # po resetu counteru — ignorovat
-            (15, 7005.0, "P", 30.0),
-        ],
-    )
-    volumes = volumes_at_cutoff(path, DAY)
-    assert volumes == {(7000.0, "C"): 120.0, (7005.0, "P"): 30.0}
+MIN = dt.timedelta(minutes=1)
 
 
-def _volumes_by_rows(
-    rows: list[tuple[dt.datetime | None, float, str, float | None]], cutoff: dt.datetime
-) -> dict[tuple[float, str], float]:
-    """Řádkový výpočet před #1695 (Python smyčka nad `to_pylist`) — reference shody."""
-    latest: dict[tuple[float, str], tuple[dt.datetime, float]] = {}
-    for ts, strike, right, volume in rows:
-        if ts is None or ts > cutoff:
-            continue
-        key = (float(strike), str(right))
-        current = latest.get(key)
-        if current is None or ts >= current[0]:
-            latest[key] = (ts, float(volume) if volume is not None else 0.0)
-    return {key: volume for key, (_, volume) in latest.items()}
+def _write_session(
+    base: Path,
+    expiry: str,
+    session: dt.date,
+    volumes: dict[float, float],
+    *,
+    every: int = 3,
+    end: dt.datetime | None = None,
+    no_volume_from: dict[float, dt.datetime] | None = None,
+) -> None:
+    """Snímky seance (17:00 CT předchozího dne → řez 16:00 CT) jako píše sekundár.
 
-
-def test_volumes_at_cutoff_shoda_s_radkovym_vypoctem(tmp_path: Path) -> None:
-    """pyarrow dá totéž co dřívější řádkový výpočet (#1695).
-
-    Promíchané pořadí, řádky po řezu, NULL čas i objem a shodná minuta strany
-    dvakrát — vyhrává pozdější řádek souboru.
+    Call strany s kumulativem rostoucím k objemu v řezu (`volumes`: strike →
+    objem), snímek každý `every`. cyklus a v minutě řezu; `end` = poslední
+    minuta se snímkem, `no_volume_from` = strike → od kdy nese volume NULL.
     """
-    rng = random.Random(1695)
-    cutoff = dt.datetime.combine(DAY, dt.time(21), tzinfo=dt.UTC)
-    rows: list[tuple[dt.datetime | None, float, str, float | None]] = []
-    for minute in range(18 * 60, 23 * 60):  # 18:00–22:59 UTC, řez ve 21:00
-        ts = dt.datetime.combine(DAY, dt.time(minute // 60, minute % 60), tzinfo=dt.UTC)
-        for strike in (6990.0, 7000.0, 7010.0):
-            for right in "CP":
-                if rng.random() < 0.7:
-                    volume = None if rng.random() < 0.15 else float(rng.randint(0, 400))
-                    rows.append((ts, strike, right, volume))
-    rng.shuffle(rows)
-    rows.append((cutoff, 7000.0, "C", 11.0))
-    rows.append((cutoff, 7000.0, "C", None))  # shodná minuta: pozdější řádek = NULL → 0
-    rows.append((None, 7020.0, "P", 5.0))  # NULL čas se nečte
-    path = tmp_path / "snap.parquet"
-    table = pa.table(
-        {
-            "ts_min": pa.array([r[0] for r in rows], type=pa.timestamp("us", tz="UTC")),
-            "strike": pa.array([r[1] for r in rows], type=pa.float64()),
-            "right": pa.array([r[2] for r in rows], type=pa.string()),
-            "volume": pa.array([r[3] for r in rows], type=pa.float64()),
-        }
+    start = session_bounds(session)[0]
+    cutoff = daily_close_utc(session)
+    last = end or cutoff
+    total = (cutoff - start) / MIN
+    by_day: dict[dt.date, dict[str, list[object]]] = {}
+    moment = start
+    while moment <= last:
+        if ((moment - start) // MIN) % every == 0 or moment == cutoff:
+            cols = by_day.setdefault(
+                moment.date(), {"ts_min": [], "strike": [], "right": [], "volume": []}
+            )
+            for strike, final in volumes.items():
+                frozen = no_volume_from is not None and moment >= no_volume_from.get(
+                    strike, cutoff + MIN
+                )
+                cols["ts_min"].append(moment)
+                cols["strike"].append(strike)
+                cols["right"].append("C")
+                cols["volume"].append(None if frozen else final * ((moment - start) / MIN) / total)
+        moment += MIN
+    for day, cols in by_day.items():
+        path = base / "ES" / expiry / f"{day.isoformat()}.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        table = pa.table(
+            {
+                "ts_min": pa.array(cols["ts_min"], type=pa.timestamp("us", tz="UTC")),
+                "strike": pa.array(cols["strike"], type=pa.float64()),
+                "right": pa.array(cols["right"], type=pa.string()),
+                "volume": pa.array(cols["volume"], type=pa.float64()),
+            }
+        )
+        if path.exists():  # UTC partice nese konec jedné seance a začátek další
+            table = pa.concat_tables([pq.read_table(path), table])
+        pq.write_table(table, path)
+
+
+def _ladder(strikes: list[float]) -> dict[float, float]:
+    """Objem 10·(i+1) po stranách — s ΔOI 0,4·objem dává open-ratio přesně 0,4."""
+    return {strike: 10.0 * (i + 1) for i, strike in enumerate(strikes)}
+
+
+def _repos() -> tuple[OIEodRepository, FaValidationRepository]:
+    db = create_engine("sqlite://")
+    oi_repo = OIEodRepository(db)
+    oi_repo.ensure_schema()
+    fa_repo = FaValidationRepository(db)
+    fa_repo.ensure_schema()
+    return oi_repo, fa_repo
+
+
+def _archive(oi_repo: OIEodRepository, expiry: str, day: dt.date, oi: dict[float, float]) -> None:
+    """IBKR archiv dne změřený po publikaci (#1605)."""
+    oi_repo.upsert_many(
+        [OIRecord("ES", expiry, strike, "C", day, value) for strike, value in oi.items()],
+        _after_pub(day),
     )
-    pq.write_table(table, path, row_group_size=7)  # víc chunků: pořadí přes hranice row groups
-    volumes = volumes_at_cutoff(path, DAY)
-    assert volumes == _volumes_by_rows(rows, cutoff)
-    assert volumes[(7000.0, "C")] == 0.0 and (7020.0, "P") not in volumes
 
 
 def test_repository_upsert_a_exists() -> None:
@@ -205,11 +217,7 @@ def test_collect_spocita_ulozi_a_dedupuje(tmp_path: Path) -> None:
     fa_repo.ensure_schema()
 
     strikes = [7000.0 + 5 * i for i in range(12)]
-    _write_snapshot(
-        tmp_path / "ES" / EXPIRY / f"{DAY.isoformat()}.parquet",
-        DAY,
-        [(20, s, "C", 10.0 * (i + 1)) for i, s in enumerate(strikes)],
-    )
+    _write_session(tmp_path, EXPIRY, DAY, _ladder(strikes))
     oi_repo.upsert_many(
         [OIRecord("ES", EXPIRY, s, "C", DAY, 100.0) for s in strikes], _after_pub(DAY)
     )
@@ -222,11 +230,7 @@ def test_collect_spocita_ulozi_a_dedupuje(tmp_path: Path) -> None:
     )
     # Mrtvá expirace: snapshot i včerejší OI, ale dnešní OI chybí → přeskočit
     dead = "20260723"
-    _write_snapshot(
-        tmp_path / "ES" / dead / f"{DAY.isoformat()}.parquet",
-        DAY,
-        [(20, s, "P", 20.0) for s in strikes],
-    )
+    _write_session(tmp_path, dead, DAY, dict.fromkeys(strikes, 20.0))
     oi_repo.upsert_many([OIRecord("ES", dead, s, "P", DAY, 50.0) for s in strikes], _after_pub(DAY))
 
     records = _collect(tmp_path, oi_repo, fa_repo, NEXT)
@@ -253,12 +257,13 @@ def test_collect_vikend_nic_pondeli_proti_patku(tmp_path: Path) -> None:
     monday = dt.date(2026, 9, 28)
     expiry = "20261002"
     strikes = [7000.0 + 5 * i for i in range(12)]
-    for day in (friday, sunday):  # nedělní partice nese páteční volume bez obchodu
-        _write_snapshot(
-            tmp_path / "ES" / expiry / f"{day.isoformat()}.parquet",
-            day,
-            [(20, s, "C", 10.0 * (i + 1)) for i, s in enumerate(strikes)],
-        )
+    _write_session(tmp_path, expiry, friday, _ladder(strikes))
+    # nedělní partice nese páteční volume bez obchodu
+    _write_snapshot(
+        tmp_path / "ES" / expiry / f"{sunday.isoformat()}.parquet",
+        sunday,
+        [(20, s, "C", 10.0 * (i + 1)) for i, s in enumerate(strikes)],
+    )
     for day in (friday, saturday, sunday):  # víkendové klíče = kopie pátku
         oi_repo.upsert_many(
             [OIRecord("ES", expiry, s, "C", day, 100.0) for s in strikes], _after_pub(day)
@@ -293,11 +298,7 @@ def test_vikendovy_radek_neblokuje_pondelni_bod(tmp_path: Path) -> None:
     friday, saturday, monday = dt.date(2026, 9, 25), dt.date(2026, 9, 26), dt.date(2026, 9, 28)
     expiry = "20260928"
     strikes = [7000.0 + 5 * i for i in range(12)]
-    _write_snapshot(
-        tmp_path / "ES" / expiry / f"{friday.isoformat()}.parquet",
-        friday,
-        [(20, s, "C", 10.0 * (i + 1)) for i, s in enumerate(strikes)],
-    )
+    _write_session(tmp_path, expiry, friday, _ladder(strikes))
     oi_repo.upsert_many(
         [OIRecord("ES", expiry, s, "C", friday, 100.0) for s in strikes], _after_pub(friday)
     )
@@ -346,11 +347,11 @@ def test_collect_bere_jen_strany_s_ibkr_merenim_po_publikaci(
     tasty_d = [7200.0]  # D jen tasty před publikací D, D+1 změřeno
     tasty_d_after = [7300.0]  # D tasty obnovené po publikaci D (B+), D+1 změřeno
     tasty_no_volume = [7400.0]  # jako 7300, ale bez řádku ve snímku D
-    _write_snapshot(
-        tmp_path / "ES" / EXPIRY / f"{DAY.isoformat()}.parquet",
+    _write_session(
+        tmp_path,
+        EXPIRY,
         DAY,
-        [(20, s, "C", 10.0 * (i + 1)) for i, s in enumerate(measured + tasty_d_after)]
-        + [(20, s, "C", 100.0) for s in tasty_d1 + tasty_d],
+        _ladder(measured + tasty_d_after) | dict.fromkeys(tasty_d1 + tasty_d, 100.0),
     )
     oi_repo.upsert_many(
         [OIRecord("ES", EXPIRY, s, "C", DAY, 100.0) for s in measured + tasty_d1], _after_pub(DAY)
@@ -388,7 +389,7 @@ def test_collect_bere_jen_strany_s_ibkr_merenim_po_publikaci(
     assert point.silent_share == 0.0
     assert (
         "17 obchodovaných stran, 4 mimo strany změřené po publikaci (D+1 3, D 1), D tasty 1, "
-        "D tasty bez volume 1" in caplog.text
+        "D tasty bez volume 1, bez objemu u řezu 0" in caplog.text
     )
 
 
@@ -402,11 +403,7 @@ def test_collect_bez_ibkr_mereni_po_publikaci_bod_neulozi(
     fa_repo = FaValidationRepository(db)
     fa_repo.ensure_schema()
     strikes = [7000.0 + 5 * i for i in range(12)]
-    _write_snapshot(
-        tmp_path / "ES" / EXPIRY / f"{DAY.isoformat()}.parquet",
-        DAY,
-        [(20, s, "C", 10.0 * (i + 1)) for i, s in enumerate(strikes)],
-    )
+    _write_session(tmp_path, EXPIRY, DAY, _ladder(strikes))
     oi_repo.upsert_many(
         [OIRecord("ES", EXPIRY, s, "C", DAY, 100.0) for s in strikes], _after_pub(DAY)
     )
@@ -422,17 +419,108 @@ def test_collect_bez_ibkr_mereni_po_publikaci_bod_neulozi(
     assert not fa_repo.exists("ES", EXPIRY, DAY)
 
 
-def test_volumes_at_cutoff_zimni_cas_rez_22_utc(tmp_path: Path) -> None:
-    """#1460: v zimě je řez 16:00 CST = 22:00 UTC — poslední hodina Globexu do dne patří."""
-    winter = dt.date(2026, 11, 4)
-    path = tmp_path / "snap.parquet"
-    _write_snapshot(
-        path,
-        winter,
-        [
-            (20, 7000.0, "C", 120.0),
-            (21, 7000.0, "C", 140.0),  # 15:00–16:00 CST: dřív za řezem 21:00 UTC
-            (23, 7000.0, "C", 5.0),  # po resetu counteru v 17:00 CST
-        ],
+def test_recent_sessions_obchodni_dny_pred_dneskem() -> None:
+    """#1544: dopočet bere obchodní dny, ne kalendářní — svátek a víkend přeskočí."""
+    monday = dt.date(2026, 12, 28)  # pá 25. 12. svátek, čt 24. 12. zkrácená seance
+    assert recent_sessions(monday, limit=3) == [
+        dt.date(2026, 12, 22),
+        dt.date(2026, 12, 23),
+        dt.date(2026, 12, 24),
+    ]
+    assert recent_sessions(dt.date(2026, 9, 28)) == [
+        dt.date(2026, 9, 21),
+        dt.date(2026, 9, 22),
+        dt.date(2026, 9, 23),
+        dt.date(2026, 9, 24),
+        dt.date(2026, 9, 25),
+    ]
+
+
+def test_promeskany_den_dopocita_dalsi_beh(tmp_path: Path) -> None:
+    """#1544: job v den D+1 neběžel (výpadek enginu, NQ 9. 10. 2026) — běh v D+2
+    dopočítá bod D → D+1 vedle bodu D+1 → D+2."""
+    oi_repo, fa_repo = _repos()
+    monday, tuesday, wednesday = dt.date(2026, 7, 20), dt.date(2026, 7, 21), dt.date(2026, 7, 22)
+    strikes = [7000.0 + 5 * i for i in range(12)]
+    for session in (monday, tuesday):
+        _write_session(tmp_path, EXPIRY, session, _ladder(strikes))
+    _archive(oi_repo, EXPIRY, monday, dict.fromkeys(strikes, 100.0))
+    _archive(oi_repo, EXPIRY, tuesday, {s: 100.0 + 4.0 * (i + 1) for i, s in enumerate(strikes)})
+    _archive(oi_repo, EXPIRY, wednesday, {s: 100.0 + 8.0 * (i + 1) for i, s in enumerate(strikes)})
+
+    records = _collect(tmp_path, oi_repo, fa_repo, wednesday)
+
+    assert [(r.day, r.next_day) for r in records] == [(monday, tuesday), (tuesday, wednesday)]
+    assert all(r.point.open_ratio == pytest.approx(0.4) for r in records)
+    assert _collect(tmp_path, oi_repo, fa_repo, wednesday) == []
+
+
+def test_chybejici_archiv_neparuje_pres_dve_seance(tmp_path: Path) -> None:
+    """Archiv D+1 chybí (engine celý den stál): objem D se nepáruje s ΔOI D → D+2,
+    ta by sčítala tok dvou seancí proti objemu jedné."""
+    oi_repo, fa_repo = _repos()
+    monday, wednesday = dt.date(2026, 7, 20), dt.date(2026, 7, 22)
+    strikes = [7000.0 + 5 * i for i in range(12)]
+    _write_session(tmp_path, EXPIRY, monday, _ladder(strikes))
+    _archive(oi_repo, EXPIRY, monday, dict.fromkeys(strikes, 100.0))
+    _archive(oi_repo, EXPIRY, wednesday, {s: 100.0 + 8.0 * (i + 1) for i, s in enumerate(strikes)})
+
+    assert _collect(tmp_path, oi_repo, fa_repo, wednesday) == []
+    assert not fa_repo.exists("ES", EXPIRY, monday)
+
+
+def test_strana_bez_objemu_u_rezu_je_nevime(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1668 bod 2: strana bez objemu v posledním úseku před řezem (NQ 29. 9. 2026:
+    18:16–21:33 UTC `volume` NULL) není tichá strana s objemem 0 — vypadne."""
+    oi_repo, fa_repo = _repos()
+    strikes = [7000.0 + 5 * i for i in range(12)]
+    blind = 7200.0
+    _write_session(
+        tmp_path,
+        EXPIRY,
+        DAY,
+        _ladder(strikes) | {blind: 500.0},
+        no_volume_from={blind: dt.datetime(2026, 7, 23, 18, 16, tzinfo=dt.UTC)},
     )
-    assert volumes_at_cutoff(path, winter) == {(7000.0, "C"): 140.0}
+    _archive(oi_repo, EXPIRY, DAY, dict.fromkeys([*strikes, blind], 100.0))
+    _archive(
+        oi_repo,
+        EXPIRY,
+        NEXT,
+        {s: 100.0 + 4.0 * (i + 1) for i, s in enumerate(strikes)} | {blind: 400.0},
+    )
+
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.fa_validation"):
+        records = _collect(tmp_path, oi_repo, fa_repo, NEXT)
+
+    assert len(records) == 1
+    point = records[0].point
+    assert point.contracts == 12
+    assert point.open_ratio == pytest.approx(0.4)  # jako tichá strana by dala 1,17
+    assert point.silent_share == 0.0
+    assert "bez objemu u řezu 1" in caplog.text
+
+
+def test_useknuty_den_bez_bodu(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """#1668 bod 3: snímky dne končí před řezem (9. 10. 2026 ve 14:18 UTC) — den bod
+    nedá (open-ratio NQ by vyšlo 4,9) a nezamkne se."""
+    oi_repo, fa_repo = _repos()
+    strikes = [7000.0 + 5 * i for i in range(12)]
+    _write_session(
+        tmp_path,
+        EXPIRY,
+        DAY,
+        _ladder(strikes),
+        every=1,
+        end=dt.datetime(2026, 7, 23, 14, 18, tzinfo=dt.UTC),
+    )
+    _archive(oi_repo, EXPIRY, DAY, dict.fromkeys(strikes, 100.0))
+    _archive(oi_repo, EXPIRY, NEXT, {s: 100.0 + 4.0 * (i + 1) for i, s in enumerate(strikes)})
+
+    with caplog.at_level(logging.INFO, logger="gexlens_engine.storage.fa_validation"):
+        assert _collect(tmp_path, oi_repo, fa_repo, NEXT) == []
+
+    assert "snímky končí 14:18, obchod do 21:00 UTC — den bez bodu (#1668)" in caplog.text
+    assert not fa_repo.exists("ES", EXPIRY, DAY)

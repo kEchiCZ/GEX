@@ -24,8 +24,6 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
 from sqlalchemy import (
     Column,
     Date,
@@ -52,20 +50,20 @@ from gexlens_engine.compute.facalibration import (
     MIN_VOLUME,
     AlphaCalibrationPoint,
     Key,
-    SessionVolumeCoverage,
     calibrate_alpha,
     calibrate_rho,
-    session_coverage_from_summary,
     update_alpha,
 )
 from gexlens_engine.compute.marketclock import daily_close_utc
-from gexlens_engine.compute.settle import is_trading_session, session_bounds
+from gexlens_engine.compute.settle import is_trading_session
 from gexlens_engine.compute.setups import CUMDELTA_PRINTS
 from gexlens_engine.storage.fa_validation import (
+    CATCH_UP_SESSIONS,
     PublicationUtc,
     measured_oi_pair,
-    rows_in_window,
-    side_keys,
+    next_session,
+    previous_session,
+    snapshot_session_volumes,
 )
 from gexlens_engine.storage.oi_archive import (
     NEAR_UNDERLYING,
@@ -115,9 +113,6 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
 }
 #: Zdroj kalibrace pod v6 (ADR-0061 bod 4): ρ z objemu seance místo α z netu
 SOURCE_VOLUME = "volume"
-#: Ranní job dopočítá nejvýš tolik obchodních dnů bez bodu po posledním bodu
-#: (promeškaný den, #1668); starší mezeru dorovná zpětný dopočet ρ
-CATCH_UP_SESSIONS = 5
 #: Stráž částečné publikace (#1965): archiv seance nenese publikaci, když se
 #: z IBKR stran u podkladu (`NEAR_UNDERLYING`) změnilo méně než 15 %. Historie
 #: 4. 8.–9. 12. 2026 (kalibrovaný řetěz): vyřadí NQ 4. 12. (0/96), 18. 8. (2/92) a 14. 8.
@@ -328,14 +323,6 @@ def live_alpha(state: FaAlphaState | None, *, prints: bool) -> float | None:
     return state.alpha
 
 
-def _previous_session(today: dt.date) -> dt.date:
-    """Poslední obchodní den před `today` (pondělí → pátek, svátky NYSE přeskočí)."""
-    day = today - dt.timedelta(days=1)
-    while not is_trading_session(day):
-        day -= dt.timedelta(days=1)
-    return day
-
-
 def calibrated_chain(exp_dirs: list[Path], session: dt.date) -> Path | None:
     """Řetěz, který byl celou seanci `session` sekundárem: první expirace po ní (#1580).
 
@@ -364,58 +351,6 @@ def netflow_at_cutoff(path: Path, day: dt.date) -> dict[Key, float]:
     """
     cutoff = daily_close_utc(day)
     return read_netflow_latest(path, end=cutoff + dt.timedelta(minutes=1), sources=None)
-
-
-def snapshot_session_volumes(chain_dir: Path, session: dt.date) -> SessionVolumeCoverage:
-    """Objem stran řetězu za seanci `session` a pokrytí seance ze snímků (ADR-0061 bod 3).
-
-    Seance začíná v 17:00 CT předchozího dne, takže leží ve dvou UTC particích
-    (#1002); čte se jen `ts_min`, strana a kumulativní `volume`.
-
-    Souhrn stran a minut počítá pyarrow, do Pythonu jde jen výsledek po
-    stranách (#1695): `to_pylist()` obou partic držel GIL 6–9 s a smyčka
-    asyncio stála až 5,8 s. Pokrytí z něj spočítá táž čistá funkce
-    (`session_coverage_from_summary`) jako z řádků.
-    """
-    start = session_bounds(session)[0]
-    cutoff = daily_close_utc(session)
-    peak: dict[Key, float] = {}
-    last_volume: dict[Key, dt.datetime] = {}
-    seen: set[Key] = set()
-    minutes: set[dt.datetime] = set()
-    for day in sorted({start.date(), session}):
-        path = chain_dir / f"{day.isoformat()}.parquet"
-        if not path.exists():
-            continue
-        table = rows_in_window(
-            pq.read_table(path, columns=["ts_min", "strike", "right", "volume"]),
-            start=start,
-            end=cutoff,
-        )
-        minutes.update(pc.unique(table.column("ts_min")).to_pylist())
-        seen.update(side_keys(table.group_by(["strike", "right"], use_threads=False).aggregate([])))
-        measured = table.filter(pc.is_valid(table.column("volume")))
-        sides = measured.group_by(["strike", "right"], use_threads=False).aggregate(
-            [("volume", "max"), ("ts_min", "max")]
-        )
-        for key, volume, ts in zip(
-            side_keys(sides),
-            sides.column("volume_max").to_pylist(),
-            sides.column("ts_min_max").to_pylist(),
-            strict=True,
-        ):
-            peak[key] = max(peak.get(key, 0.0), float(volume))
-            if key not in last_volume or ts > last_volume[key]:
-                last_volume[key] = ts
-    return session_coverage_from_summary(peak, last_volume, seen, minutes, start, cutoff)
-
-
-def next_session(day: dt.date) -> dt.date:
-    """První obchodní den po `day` (pátek → pondělí, svátky NYSE přeskočí)."""
-    day += dt.timedelta(days=1)
-    while not is_trading_session(day):
-        day += dt.timedelta(days=1)
-    return day
 
 
 def archive_carries_publication(check: IbkrArchiveChange | None) -> bool | None:
@@ -479,12 +414,12 @@ def pending_rho_sessions(
     před `today`; nejvýš `limit` seancí, starší dorovná zpětný dopočet ρ.
     """
     sessions: list[dt.date] = []
-    day = _previous_session(today)
+    day = previous_session(today)
     while len(sessions) < limit and (last_point is None or day > last_point):
         sessions.append(day)
         if last_point is None:
             break
-        day = _previous_session(day)
+        day = previous_session(day)
     return sorted(sessions)
 
 

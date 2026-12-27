@@ -4,8 +4,9 @@ Spustí `collect_fa_validation` a výpočet ρ (`_collect_rho`) nad jedním dnem
 z produkčních partic ve vlákně (`asyncio.to_thread`, jako engine) a souběžně
 sondu lagu smyčky (`sleep(0.05)`, maximum zpoždění). Pak rozloží řádkový
 postup z doby před opravou (čtení parquetu, `to_pylist`, smyčka v Pythonu)
-na kroky, změří lag každého kroku a porovná jeho výsledek s dodávanou
-`volumes_at_cutoff` (pyarrow).
+na kroky a změří lag každého kroku i dodávané `snapshot_session_volumes`
+(pyarrow; od #1668 objem seance ze dvou partic místo `volumes_at_cutoff`,
+výsledky se proto už neporovnávají).
 
 Naměřeno 10. 11. 2026 (ES 9. 11.): před opravou FA validace lag 4,03 s a ρ
 4,34 s, z toho `to_pylist` `ts_min` 4,60 s v jednom volání. Po opravě je lag
@@ -39,7 +40,8 @@ from gexlens_engine.storage.fa_calibration import FaAlphaRepository
 from gexlens_engine.storage.fa_validation import (
     FaValidationRepository,
     collect_fa_validation,
-    volumes_at_cutoff,
+    previous_session,
+    snapshot_session_volumes,
 )
 from gexlens_engine.storage.oi_archive import OIEodRepository
 
@@ -115,7 +117,7 @@ async def measured(
 def steps_volumes(
     path: Path, day: dt.date
 ) -> tuple[dict[str, float], dict[tuple[float, str], float]]:
-    """Řádkový `volumes_at_cutoff` z doby před #1695 po krocích — časy kroků a výsledek."""
+    """Řádkový postup objemu k řezu z doby před #1695 po krocích — časy kroků a výsledek."""
     times: dict[str, float] = {}
     t = time.perf_counter()
     table = pq.read_table(path, columns=["ts_min", "strike", "right", "volume"])
@@ -194,8 +196,8 @@ async def main(symbol: str, today: dt.date) -> None:
 async def steps_only(
     probe: Probe, probe_task: asyncio.Task[None], settings: Settings, symbol: str, today: dt.date
 ) -> None:
-    previous = fa_calibration._previous_session(today)
-    # Největší partice předchozího dne = nejhorší krok volumes_at_cutoff
+    previous = previous_session(today)
+    # Největší partice předchozího dne = nejhorší krok objemu seance
     paths = [
         p / f"{previous}.parquet"
         for p in (settings.snapshots_dir / symbol).iterdir()
@@ -212,12 +214,14 @@ async def steps_only(
     for name, value in steps.items():
         print(f"  {name}: {value:.3f}" if name != "rows" else f"  rows: {value:.0f}", flush=True)
 
-    shipped = await measured(
-        probe, "volumes_at_cutoff (pyarrow)", volumes_at_cutoff, biggest, previous
+    await measured(
+        probe,
+        "snapshot_session_volumes (pyarrow, dvě partice)",
+        snapshot_session_volumes,
+        biggest.parent,
+        previous,
     )
-    print(
-        f"  shoda s řádkovým postupem: {shipped == reference} ({len(reference)} stran)", flush=True
-    )
+    print(f"  řádkový postup: {len(reference)} stran", flush=True)
 
     # Jednotlivý to_pylist ts_min: jedno volání C bez uvolnění GIL?
     table = pq.read_table(biggest, columns=["ts_min"])
