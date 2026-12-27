@@ -254,6 +254,16 @@ def settle_ts(day: dt.date) -> dt.datetime:
     return session_time_utc(day, local.hour, local.minute, ET_TZ)
 
 
+def before_settle(ts_min: dt.datetime, day: dt.date) -> bool:
+    """Patří minutový bar (`ts_min` = začátek minuty) do seance `day` před settle?
+
+    Bar začínající v okamžiku settle už ne: jeho tisky jsou po settle (16:00 ET,
+    ve zkrácené seanci 13:00 ET). Close k settle = close posledního baru, pro který
+    to platí. Jediná konvence pro t6, scenario_auto, emrespect a briefing_verdicts (#1597).
+    """
+    return ts_min < settle_ts(day)
+
+
 # Otevření US RTH (cash open NYSE) — i ve zkrácené seanci. Jediný zdroj 9:30 ET
 # pro US open (#1593): marketclock, emrespect, coach_setups, roll v kalendáři.
 US_OPEN_LOCAL = dt.time(9, 30)

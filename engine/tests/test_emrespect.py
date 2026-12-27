@@ -20,8 +20,13 @@ from gexlens_engine.compute.emrespect import (
     negative_gamma,
     straddle_em,
 )
-from gexlens_engine.compute.settle import ET_TZ, session_time_utc
-from gexlens_engine.emrespect import EmRespectCollector, compute_session, load_flips
+from gexlens_engine.compute.settle import ET_TZ, session_time_utc, settle_ts
+from gexlens_engine.emrespect import (
+    EmRespectCollector,
+    compute_session,
+    load_flips,
+    load_session_bars,
+)
 from gexlens_engine.storage.emrespect_store import EmRespectRepository, em_respect_metadata
 from gexlens_engine.storage.oi_archive import metadata as oi_metadata
 from gexlens_engine.storage.oi_archive import oi_eod_table
@@ -431,3 +436,22 @@ def test_necitelna_particie_seanci_nechava_nevyhodnocenou(tmp_path: Path) -> Non
     record = compute_session(tmp_path, db, "ES", SESSION)
     assert record is not None
     assert record.negative_gamma_share is None and record.negative_gamma_minutes is None
+
+
+def test_load_session_bars_bar_zacinajici_v_settle_nepatri(tmp_path: Path) -> None:
+    """Bar 16:00 ET má tisky po settle: do high/low/close seance nepatří (#1597)."""
+    settle = settle_ts(SESSION)
+    last = settle - dt.timedelta(minutes=1)
+    write_parquet(
+        tmp_path / "derived" / "ES" / "bars" / f"{SESSION.isoformat()}.parquet",
+        {
+            "ts_min": [last, settle],
+            "high": [7605.0, 7700.0],
+            "low": [7595.0, 7590.0],
+            "close": [7600.0, 7690.0],
+        },
+    )
+    bars = load_session_bars(tmp_path, "ES", SESSION)
+    assert bars is not None
+    assert (bars.high, bars.low, bars.close) == (7605.0, 7595.0, 7600.0)
+    assert list(bars.spots) == [last]

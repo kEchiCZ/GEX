@@ -33,6 +33,7 @@ from gexlens_engine.compute.emrespect import (
     straddle_em,
 )
 from gexlens_engine.compute.settle import (
+    before_settle,
     is_trading_session,
     settle_ts,
     trading_session_date,
@@ -68,7 +69,6 @@ def _session_files(base: Path, session: dt.date) -> list[Path]:
 
 def load_session_bars(data_dir: Path, symbol: str, session: dt.date) -> _SessionBars | None:
     """High/low/close seance do settle + spot per minuta; None bez barů."""
-    boundary = settle_ts(session)
     spots: dict[dt.datetime, float] = {}
     high: float | None = None
     low: float | None = None
@@ -82,7 +82,7 @@ def load_session_bars(data_dir: Path, symbol: str, session: dt.date) -> _Session
             continue
         for record in table.to_pylist():
             ts = record["ts_min"]
-            if ts is None or trading_session_date(ts) != session or ts > boundary:
+            if ts is None or trading_session_date(ts) != session or not before_settle(ts, session):
                 continue
             spots[ts] = float(record["close"])
             high = max(high, float(record["high"])) if high is not None else float(record["high"])
@@ -96,7 +96,7 @@ def load_session_bars(data_dir: Path, symbol: str, session: dt.date) -> _Session
 
 
 def _session_levels(
-    files: list[Path], session: dt.date, boundary: dt.datetime
+    files: list[Path], session: dt.date
 ) -> tuple[int, dict[dt.datetime, float]] | None:
     """(počet minut levels v seanci do settle, flip per minuta) z partic jedné expirace.
 
@@ -113,7 +113,7 @@ def _session_levels(
             return None
         for record in table.to_pylist():
             ts = record["ts_min"]
-            if ts is None or trading_session_date(ts) != session or ts > boundary:
+            if ts is None or trading_session_date(ts) != session or not before_settle(ts, session):
                 continue
             minutes.add(ts)
             if record["flip"] is not None:
@@ -141,7 +141,6 @@ def load_flips(data_dir: Path, symbol: str, session: dt.date) -> dict[dt.datetim
     root = data_dir / "derived" / symbol
     if not root.is_dir():
         return {}
-    boundary = settle_ts(session)
     session_key = session.strftime("%Y%m%d")
     expiries = sorted(
         entry.name
@@ -156,7 +155,7 @@ def load_flips(data_dir: Path, symbol: str, session: dt.date) -> dict[dt.datetim
         files = _session_files(root / expiry / "levels", session)
         if not files:
             continue
-        levels = _session_levels(files, session, boundary)
+        levels = _session_levels(files, session)
         if levels is None:
             return None
         minutes, flips = levels

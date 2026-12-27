@@ -436,3 +436,14 @@ def test_upsert_o_vikendu_a_svatku_odmitne(settings: Settings) -> None:
                 votes=[],
                 rules_version=3,
             )
+
+
+def test_session_ohlc_bar_zacinajici_v_settle_do_close_nepatri(tmp_path: Path) -> None:
+    """Bar 16:00 ET má tisky po settle: close k settle je z baru 15:59 ET (#1597)."""
+    s = Settings(data_dir=tmp_path, database_url=f"sqlite+pysqlite:///{tmp_path / 'meta.sqlite'}")
+    bars = _bars(SESSION)
+    settle = settle_ts(SESSION)
+    bars.insert(4, Bar(ts=settle, open=7041.0, high=7092.0, low=7040.0, close=7090.0, volume=10.0))
+    SnapshotWriter(s).write_bars_by_day("ES", bars)
+    ohlc = session_ohlc(s.data_dir, "ES", SESSION)
+    assert ohlc == SessionOhlc(open=7000.0, us_open=7010.0, close=7040.0)
