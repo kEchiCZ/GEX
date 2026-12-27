@@ -1049,12 +1049,13 @@ class InstrumentPipeline:
     async def _oi_archive_done(self, archive: OIArchivePass, result: ArchiveResult) -> bool:
         """Výsledek celého průchodu: log, upozornění a finalita (joby až po něm)."""
         today, now, has_snapshot = archive.day, archive.started, archive.has_snapshot
+        # Kontrakt, který IBKR nezná, mezi chybějící nepatří (#2014, archiver ho vynechá)
         coverage = result.written / max(1, result.written + len(result.missing))
         # Důvod nefinality (#1650): finální je jen průchod bez změněné hodnoty,
         # bez chybějícího dřív archivovaného kontraktu a s pokrytím nad prahem
         logger.info(
             "OI archiv %s %s: %d zapsáno, %d chybí — pokrytí %.1f %%, změněno %d, "
-            "chybí dřív archivovaných %d",
+            "chybí dřív archivovaných %d, IBKR nezná %d",
             self.symbol,
             today,
             result.written,
@@ -1062,6 +1063,7 @@ class InstrumentPipeline:
             coverage * 100,
             result.changed_values,
             result.missing_archived,
+            len(self.archiver.unknown(today)),
         )
         if result.written == 0:
             # Bez zápisu joby po archivu nepoběží; uložená α se ale propsat musí,

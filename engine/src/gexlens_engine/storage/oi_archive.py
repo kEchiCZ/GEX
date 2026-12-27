@@ -203,8 +203,11 @@ class OIMiss(StrEnum):
     NO_TICK = "bez ticku"
     #: Ticky chodily (kotace, greeks), ale OI strany kontraktu ne
     NO_OI = "tick bez OI"
-    #: Kontrakt nejde kvalifikovat (sec-def farma mlčí nebo kontrakt nezná)
+    #: Kontrakt nejde kvalifikovat: odpověď nepřišla (sec-def farma mlčí, socket dolů)
     UNQUALIFIED = "nekvalifikováno"
+    #: IBKR odpověděl, že kontrakt nezná (#2014): do konce dne se nečte a do pokrytí
+    #: ani mezi chybějící nejde
+    UNKNOWN = "IBKR nezná"
     #: Čtení spadlo výjimkou (detail v logu „fetch_snapshot selhal“)
     ERROR = "chyba"
 
@@ -965,6 +968,21 @@ class OIArchiver:
         self._repository = repository
         self._fetcher = fetcher
         self._settings = settings
+        # Kontrakty, které IBKR v UTC den archivu nezná (#2014, směr A)
+        self._unknown_day: dt.date | None = None
+        self._unknown: set[OptionContractSpec] = set()
+
+    def unknown(self, day: dt.date) -> frozenset[OptionContractSpec]:
+        """Kontrakty, které IBKR v den `day` nezná (kvalifikace bez shody, #2014).
+
+        Striky třídy z `reqSecDefOptParams` jsou sjednocené přes expirace, takže
+        univerzum archivu nese i kontrakty, které neexistují (NQ `QN3 20270115`
+        po rollu 10. 12. 2026: 52 z 334). Do pokrytí počítané jako chybějící
+        držely archiv nefinální celý den (84 % < 90 %) a bez FA jobů. Takový
+        kontrakt se do konce UTC dne znovu nečte (bez Error 200 každou obnovu)
+        a nový den se zkusí znovu.
+        """
+        return frozenset(self._unknown) if day == self._unknown_day else frozenset()
 
     async def archive_day(
         self,
@@ -996,12 +1014,17 @@ class OIArchiver:
         """
         records: list[OIRecord] = []
         missing: list[OptionContractSpec] = []
+        if day != self._unknown_day:
+            self._unknown_day, self._unknown = day, set()
+        # Kontrakt, který IBKR dnes nezná, se nečte znovu (#2014)
+        skipped = sum(1 for spec in batch if spec in self._unknown)
+        to_read = [spec for spec in batch if spec not in self._unknown]
         loop = asyncio.get_running_loop()
         started = loop.time()
         probe = LoopLagProbe()
         probe_task = asyncio.create_task(probe.run(), name="oi-loop-lag")
         try:
-            values = await asyncio.gather(*(self._fetch_one(spec) for spec in batch))
+            values = await asyncio.gather(*(self._fetch_one(spec) for spec in to_read))
         finally:
             probe_task.cancel()
         elapsed, lag = loop.time() - started, probe.worst()
@@ -1009,10 +1032,14 @@ class OIArchiver:
         # Přečteno/celkem po sériích v pořadí průchodu: vypadávají celé expirace
         # (#1650) — a jsou to ty, které čte i sweep (hypotéza 3)?
         series: dict[str, list[int]] = {}
-        for spec, snapshot in zip(batch, values, strict=True):
+        for spec, snapshot in zip(to_read, values, strict=True):
             tally = series.setdefault(f"{spec.trading_class or ''} {spec.expiry}".strip(), [0, 0])
             tally[1] += 1
-            if isinstance(snapshot, OIMiss):
+            if snapshot is OIMiss.UNKNOWN:
+                # Neexistující kontrakt nechybí: mimo pokrytí i dočtení (#2014)
+                reasons[snapshot] += 1
+                self._unknown.add(spec)
+            elif isinstance(snapshot, OIMiss):
                 reasons[snapshot] += 1
                 missing.append(spec)
             else:
@@ -1036,7 +1063,8 @@ class OIArchiver:
                     )
                 )
         logger.info(
-            "OI archiv %s %s: dávka %d–%d/%d (%s) — přečteno %d, %s; %.1f s, lag smyčky max %.2f s",
+            "OI archiv %s %s: dávka %d–%d/%d (%s) — přečteno %d, %s, přeskočeno (IBKR nezná) %d; "
+            "%.1f s, lag smyčky max %.2f s",
             batch[0].symbol,
             day,
             offset + 1,
@@ -1045,6 +1073,7 @@ class OIArchiver:
             ", ".join(f"{name} {read}/{size}" for name, (read, size) in series.items()),
             len(records),
             ", ".join(f"{reason} {reasons[reason]}" for reason in OIMiss),
+            skipped,
             elapsed,
             lag,
         )
