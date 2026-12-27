@@ -20,6 +20,8 @@ from sqlalchemy import create_engine
 from gexlens_engine.compute.cumdelta import SOURCE_MIDPOINT
 from gexlens_engine.compute.facalibration import AlphaCalibrationPoint
 from gexlens_engine.compute.favalidation import FaValidationPoint
+from gexlens_engine.compute.marketclock import daily_close_utc
+from gexlens_engine.compute.settle import session_bounds
 from gexlens_engine.config import Settings
 from gexlens_engine.storage.fa_calibration import FaAlphaRepository
 from gexlens_engine.storage.fa_validation import FaValidationRecord, FaValidationRepository
@@ -31,6 +33,7 @@ PREV = dt.date(2026, 7, 16)  # čtvrtek
 TODAY = dt.date(2026, 7, 17)  # pátek
 EXPIRY = "20260724"  # expiruje po dni netflow → kalibrace ji bere
 STRIKES = [7500.0 + 10 * i for i in range(12)]
+MINUTE = dt.timedelta(minutes=1)
 
 
 def _load(prints: bool = False) -> Any:
@@ -75,19 +78,28 @@ def _seed(tmp_path: Path) -> tuple[str, Settings]:
             for s in STRIKES
         ],
     )
-    path = settings.snapshots_dir / "ES" / EXPIRY / f"{PREV.isoformat()}.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "ts_min": pa.array([ts] * len(STRIKES), type=pa.timestamp("us", tz="UTC")),
-                "strike": pa.array(STRIKES, type=pa.float64()),
-                "right": pa.array(["C"] * len(STRIKES), type=pa.string()),
-                "volume": pa.array([100.0] * len(STRIKES), type=pa.float64()),
-            }
-        ),
-        path,
-    )
+    # Snímky celé seance PREV (17:00 CT předchozího dne → řez 16:00 CT): platný den
+    # FA validace jako u kalibrace ρ (#1668), seance leží ve dvou UTC particích
+    start, cutoff = session_bounds(PREV)[0], daily_close_utc(PREV)
+    minutes = [start + dt.timedelta(minutes=i) for i in range(int((cutoff - start) / MINUTE) + 1)]
+    for day in sorted({minute.date() for minute in minutes}):
+        moments = [minute for minute in minutes if minute.date() == day]
+        path = settings.snapshots_dir / "ES" / EXPIRY / f"{day.isoformat()}.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(
+            pa.table(
+                {
+                    "ts_min": pa.array(
+                        [moment for moment in moments for _ in STRIKES],
+                        type=pa.timestamp("us", tz="UTC"),
+                    ),
+                    "strike": pa.array(STRIKES * len(moments), type=pa.float64()),
+                    "right": pa.array(["C"] * len(STRIKES) * len(moments), type=pa.string()),
+                    "volume": pa.array([100.0] * len(STRIKES) * len(moments), type=pa.float64()),
+                }
+            ),
+            path,
+        )
     # Zamčené body z předpublikačního běhu: |ΔOI| 0 a α 0 (stav NQ před #1314)
     FaValidationRepository(db).upsert(
         FaValidationRecord(
@@ -235,5 +247,9 @@ def test_v6_bod_midpointu_neni_stary_bod_rho(tmp_path: Path) -> None:
     assert module.own_sources() == frozenset({"volume"})
     assert all(day != PREV for day, _, _ in result.stale_alpha)
     assert result.old_alpha is None
-    # Snímek _seed pokrývá jedinou minutu seance — platný den ρ to není (ADR-0061 bod 3)
-    assert result.alpha_points == {}
+    # Snímky _seed pokrývají celou seanci (#1668): bod ρ seance vznikne nový, midpoint
+    # bod ze _seed není jeho stará hodnota
+    assert list(result.alpha_points) == [PREV]
+    old_median, old_alpha, *new = result.alpha_points[PREV]
+    assert (old_median, old_alpha) == (None, None)
+    assert new == [pytest.approx(0.4), 12, pytest.approx(0.4)]

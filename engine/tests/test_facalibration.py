@@ -35,8 +35,8 @@ from gexlens_engine.storage.fa_calibration import (
     live_alpha,
     netflow_at_cutoff,
     pending_rho_sessions,
-    snapshot_session_volumes,
 )
+from gexlens_engine.storage.fa_validation import snapshot_session_volumes
 from gexlens_engine.storage.oi_archive import IbkrArchiveChange, OIEodRepository, OIRecord
 from gexlens_engine.storage.parquet_store import NetFlowRow, SnapshotWriter
 

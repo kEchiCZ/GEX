@@ -67,7 +67,8 @@ def compute_fa_validation(
     oi_before: Mapping[Key, float],
     oi_after: Mapping[Key, float],
 ) -> FaValidationPoint | None:
-    """Metriky dne: volumes = poslední kumulativní volume stran k řezu 16:00 CT,
+    """Metriky dne: volumes = objem seance stran (maximum kumulativu do řezu 16:00 CT,
+    `storage.fa_validation.snapshot_session_volumes`, #1668),
     oi_before/oi_after = archivní OI ráno téhož a následujícího dne.
 
     Vrací None při nedostatečném vzorku (málo obchodovaných stran nebo volume) —
