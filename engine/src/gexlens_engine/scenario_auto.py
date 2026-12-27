@@ -39,6 +39,7 @@ from gexlens_engine.compute.settle import (
     ET_TZ,
     before_settle,
     is_trading_session,
+    previous_trading_session,
     settle_ts,
     trading_session_date,
     us_open_ts,
@@ -171,14 +172,14 @@ def _settle_close(bars: list[dict[str, Any]]) -> float | None:
 async def gather_day_levels(
     api: ApiReader, symbol: str, session: dt.date, ctx: VerdictContext | None = None
 ) -> VerdictContext:
-    """ONH/ONL (dnešní bary do US openu) a PDH/PDL/PDC (poslední seance s US close).
+    """ONH/ONL (dnešní bary do US openu) a PDH/PDL/PDC (předchozí obchodní seance).
 
     Část `gather_context` (scénář a verdikt dne), kterou čte i plán opce QQQ sestavený
     v 9:31 ET (F2c #1769, ADR-0062 Odvozeno: ONH/ONL od začátku seance do minuty vzniku).
     Selhané čtení jde do `ctx.failures` („bars dnes“, „bars včera“), ne pád.
     """
     ctx = ctx if ctx is not None else VerdictContext()
-    # Bary: dnešní (ONH/ONL do openu) a poslední uložený den před dneškem (PDH/PDL/PDC)
+    # Bary: dnešní (ONH/ONL do openu) a předchozí obchodní seance (PDH/PDL/PDC)
     try:
         today = await api.get(f"/bars/{symbol}", {"date": session.isoformat()})
         open_ts = us_open_ts(session)
@@ -193,33 +194,23 @@ async def gather_day_levels(
             ctx.on_low = low if ctx.on_low is None else min(ctx.on_low, low)
     except Exception as exc:  # noqa: BLE001
         ctx.fail("bars dnes", exc)
+    # PDC = settle předchozí obchodní seance z kalendáře (#1241, #1653): v pondělí
+    # pátek, po svátku den před ním. Ne poslední uložená partice s US close: při
+    # výpadku RTH předchozí seance by se tiše vzal settle starší seance (SPEC 3.7).
+    # RTH seance leží celé v UTC partici téhož dne (13:30–21:00 UTC).
+    prev_day = previous_trading_session(session)
     try:
-        days_payload = await api.get(f"/instruments/{symbol}/days")
-        days = sorted(
-            str(item["date"]) for item in days_payload.get("days", []) if item.get("date")
-        )
-        before = [day for day in days if day < session.isoformat()]
-        # PDC = settle poslední seance s US close (#1241): pondělní „včerejšek“ je
-        # nedělní Globex partice bez RTH — bral se její poslední bar, ne páteční
-        # settle; zpět nejvýš 4 partice (dlouhý víkend)
-        found = False
-        for day in reversed(before[-4:]):
-            prev = await api.get(f"/bars/{symbol}", {"date": day})
-            bars = prev.get("bars", [])
-            settle = _settle_close(bars)
-            if settle is None:
-                continue
+        prev = await api.get(f"/bars/{symbol}", {"date": prev_day.isoformat()})
+        bars = prev.get("bars", [])
+        settle = _settle_close(bars)
+        if settle is None:
+            ctx.missing.append(f"bary včerejška: seance {prev_day.isoformat()} bez US close")
+        else:
             for bar in bars:
                 high, low = float(bar["high"]), float(bar["low"])
                 ctx.prev_high = high if ctx.prev_high is None else max(ctx.prev_high, high)
                 ctx.prev_low = low if ctx.prev_low is None else min(ctx.prev_low, low)
             ctx.prev_close = settle
-            found = True
-            break
-        if before and not found:
-            ctx.missing.append("bary včerejška: žádná partice s US close")
-        if not before:
-            ctx.missing.append("bary včerejška: žádný uložený den")
     except Exception as exc:  # noqa: BLE001
         ctx.fail("bars včera", exc)
     return ctx
