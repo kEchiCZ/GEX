@@ -224,7 +224,18 @@ async def test_oi_snapshot_rozlisi_tick_bez_oi_a_nekvalifikovany_kontrakt() -> N
     await task
     assert ib.cancelled  # odhlášeno i bez OI
 
+    # IBKR odpověděl bez shody (Error 200): kontrakt nezná (#2014)
     unknown = _FakeIB(SimpleNamespace(conId=0))
     fetcher = IbOIFetcher(cast(IB, unknown), IbQuoteStreamer(cast(IB, unknown)))
-    assert await fetcher.fetch_snapshot(SPEC, timeout_s=0.6) is OIMiss.UNQUALIFIED
+    assert await fetcher.fetch_snapshot(SPEC, timeout_s=0.6) is OIMiss.UNKNOWN
     assert not unknown.cancelled  # bez kontraktu se nic nepřihlásilo
+
+    # Odpověď nepřišla (socket dolů): o existenci kontraktu nic neříká
+    class _DownIB(_FakeIB):
+        async def qualifyContractsAsync(self, contract: Any) -> list[Any]:
+            raise ConnectionError("mock: API socket dolů")
+
+    down = _DownIB(_contract())
+    fetcher = IbOIFetcher(cast(IB, down), IbQuoteStreamer(cast(IB, down)))
+    assert await fetcher.fetch_snapshot(SPEC, timeout_s=0.6) is OIMiss.UNQUALIFIED
+    assert await IbQuoteStreamer(cast(IB, down))._contract(SPEC) is None

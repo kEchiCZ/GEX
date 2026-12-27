@@ -323,7 +323,8 @@ async def test_davka_loguje_pozici_serie_a_duvody_chybeni(
     (line,) = [r.getMessage() for r in _batch_lines(caplog)]
     assert line.startswith(
         "OI archiv ES 2026-07-15: dávka 81–87/1344 (E3D 20260716 3/6, E3E 20260717 0/1) — "
-        "přečteno 3, bez ticku 1, tick bez OI 1, nekvalifikováno 1, chyba 1; "
+        "přečteno 3, bez ticku 1, tick bez OI 1, nekvalifikováno 1, IBKR nezná 0, chyba 1, "
+        "přeskočeno (IBKR nezná) 0; "
     )
     assert "lag smyčky max" in line
 
@@ -710,3 +711,49 @@ async def test_loop_lag_probe_take_worst_vrati_a_vynuluje() -> None:
         assert probe.take_worst() == 0.0  # žádný dokončený spánek od minulého volání
     finally:
         task.cancel()
+
+
+async def test_kontrakt_ktery_ibkr_nezna_nechybi_a_dnes_se_necte_znovu(
+    repository: OIEodRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#2014 (směr A): striky třídy jsou sjednocené přes expirace a univerzum nese
+    i neexistující kontrakty (NQ `QN3 20270115`, 52 z 334). Kontrakt, který IBKR
+    nezná, nepatří mezi chybějící (pokrytí, dočtení), do konce dne se nečte
+    a nový den se zkusí znovu."""
+    caplog.set_level(logging.INFO, logger="gexlens_engine.storage.oi_archive")
+    specs = [
+        OptionContractSpec(
+            symbol="ES",
+            sec_type="FOP",
+            expiry="20260716",
+            strike=7500.0 + 5 * i,
+            right="C",
+            exchange="CME",
+            trading_class="E3D",
+            multiplier="50",
+        )
+        for i in range(4)
+    ]
+    fetcher = MockOIFetcher(
+        dict.fromkeys(specs[:2], 500.0),
+        misses={specs[2]: OIMiss.UNKNOWN, specs[3]: OIMiss.UNQUALIFIED},
+    )
+    archiver = OIArchiver(repository, fetcher, Settings())
+
+    records, missing = await archiver.fetch_batch(specs, DAY_1, offset=0, total=4)
+    assert len(records) == 2
+    assert missing == [specs[3]]  # farma mlčí = chybí; neznámý kontrakt ne
+    assert archiver.unknown(DAY_1) == {specs[2]}
+
+    fetcher.fetch_calls.clear()
+    records, missing = await archiver.fetch_batch(specs, DAY_1, offset=0, total=4)
+    assert specs[2] not in fetcher.fetch_calls  # bez Error 200 každou obnovu
+    assert missing == [specs[3]]
+    assert (
+        "IBKR nezná 0, chyba 0, přeskočeno (IBKR nezná) 1" in _batch_lines(caplog)[-1].getMessage()
+    )
+
+    fetcher.fetch_calls.clear()
+    await archiver.fetch_batch(specs, DAY_2, offset=0, total=4)
+    assert specs[2] in fetcher.fetch_calls  # nový den = nový pokus
+    assert archiver.unknown(DAY_1) == frozenset()

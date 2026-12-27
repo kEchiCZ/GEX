@@ -110,12 +110,24 @@ class IbQuoteStreamer:
         )
 
     async def _contract(self, spec: OptionContractSpec) -> Contract | None:
+        result = await self._qualify(spec)
+        return None if isinstance(result, OIMiss) else result
+
+    async def _qualify(self, spec: OptionContractSpec) -> Contract | OIMiss:
+        """Kvalifikovaný kontrakt, nebo proč není (#2014).
+
+        `OIMiss.UNKNOWN`: IBKR odpověděl a kontrakt nezná (bez `conId`, Error 200
+        „No security definition“) — striky třídy se sjednocují přes expirace
+        (`reqSecDefOptParams`), takže univerzum nese i neexistující kontrakty.
+        `OIMiss.UNQUALIFIED`: odpověď nepřišla (sec-def farma mlčí, socket dolů);
+        o existenci kontraktu nic neříká.
+        """
         cached = self._qualified.get(spec)
         if cached is not None:
             return cached
         dead_since = self._qualify_dead_since
         if dead_since is not None and time.monotonic() - dead_since < QUALIFY_DEAD_FOR_S:
-            return None  # farma před chvílí mlčela — nečekat znovu 20 s per kontrakt
+            return OIMiss.UNQUALIFIED  # farma před chvílí mlčela — nečekat znovu 20 s
         try:
             # Kvalifikace jde přes sec-def farmu; při Error 1100 (souběh
             # s mobilem) neodpoví nikdy a bez stropu visí celý OI archiv
@@ -143,11 +155,11 @@ class IbQuoteStreamer:
                     QUALIFY_DEAD_FOR_S,
                 )
             self._qualify_dead_since = time.monotonic()
-            return None
+            return OIMiss.UNQUALIFIED
         self._qualify_dead_since = None
         first = results[0] if results else None
         if first is None or not first.conId:
-            return None
+            return OIMiss.UNKNOWN
         self._qualified[spec] = first
         return first
 
@@ -237,9 +249,9 @@ class IbOIFetcher:
     async def fetch_snapshot(
         self, spec: OptionContractSpec, timeout_s: float
     ) -> ContractSnapshot | OIMiss:
-        contract = await self._streamer._contract(spec)  # sdílená kvalifikační cache
-        if contract is None:
-            return OIMiss.UNQUALIFIED
+        contract = await self._streamer._qualify(spec)  # sdílená kvalifikační cache
+        if isinstance(contract, OIMiss):
+            return contract
         ticker = self._ib.reqMktData(contract, "101", False, False)
         self._streamer.remember(ticker, contract)
         if self._streamer._line_gauge is not None:

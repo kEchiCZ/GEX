@@ -2709,7 +2709,7 @@ async def test_log_pruchodu_po_davkach_nese_pozici_davek_a_duvod_nefinality(
     assert f"OI archiv ES {day}: dočtení 1 chybějících kontraktů průchodu (#1674)" in messages
     n = len(specs)
     pruchod = f"OI archiv ES {day}: {n - 1} zapsáno, 1 chybí — pokrytí {100 * (n - 1) / n:.1f} %"
-    assert f"{pruchod}, změněno {n - 1}, chybí dřív archivovaných 1" in messages
+    assert f"{pruchod}, změněno {n - 1}, chybí dřív archivovaných 1, IBKR nezná 0" in messages
     assert pipeline.oi_final is False
 
 
@@ -4034,3 +4034,30 @@ async def test_neuplny_bar_ibkr_bez_baru_z_tasty_je_mezera_i_v_partici(
         "Neúplný bar IBKR ES 14:59 nepoužit (5s bary 10/12, chybí :00–:05, objem 30) "
         "— minutu dodala tasty"
     ) in caplog.text
+
+
+async def test_kontrakty_ktere_ibkr_nezna_neblokuji_finalitu(
+    env: tuple[Settings, SnapshotWriter, OIEodRepository, RecordingPublisher],
+) -> None:
+    """#2014 (směr A): 14. 12. 2026 držel archiv NQ nefinální celý den 52 kontraktů,
+    které IBKR nezná (pokrytí 84 % < 90 %). Mimo jmenovatel pokrytí je archiv finální."""
+    settings, writer, repository, publisher = env
+    pipeline = make_pipeline("ES", 7600.0, settings, writer, repository, publisher)
+    today = TS.date()
+    specs = list(pipeline.runtime.contracts)
+    unknown = specs[: len(specs) // 4]  # čtvrtina univerza neexistuje → pokrytí 75 %
+    po_okne = settings.oi_publication_utc(today) + dt.timedelta(minutes=5)
+    pipeline.archiver = OIArchiver(
+        repository,
+        MockOIFetcher(
+            {spec: 500.0 for spec in specs if spec not in unknown},
+            misses=dict.fromkeys(unknown, OIMiss.UNKNOWN),
+        ),
+        settings,
+    )
+
+    assert await archive_pass(pipeline, today, po_okne) is True
+    assert await archive_pass(pipeline, today, po_okne) is True
+
+    assert pipeline.oi_final is True
+    assert pipeline.archiver.unknown(today) == set(unknown)
