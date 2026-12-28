@@ -1,18 +1,22 @@
 """Testy IV Ranku (#871): okno rank/percentil, tři řady, izolace zdrojů."""
 
 import datetime as dt
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, insert
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.compute.settle import ET_TZ, session_time_utc
 from gexlens_engine.ivrank import (
+    RETRY_AFTER,
     IvRankCollector,
     rank_of,
+    transient_error,
     window_context,
 )
 from gexlens_engine.storage.ivrank_store import (
@@ -217,3 +221,118 @@ async def test_pad_jedne_rady_neshodi_ostatni(tmp_path: Path) -> None:
     await run_collector(collector)
     sources = {row["source"] for row in repository.latest("ES")}
     assert SOURCE_IBKR in sources and SOURCE_TASTY not in sources
+
+
+def _http_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.tastytrade.com/market-metrics?symbols=%2FES")
+    return httpx.HTTPStatusError(
+        "err", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+class _FlakyTasty(_FakeTasty):
+    """Prvních `failures` volání skončí chybou `error`, pak vrací položky."""
+
+    def __init__(self, items: list[dict[str, object]], error: Exception, failures: int) -> None:
+        super().__init__(items)
+        self._error = error
+        self._failures = failures
+
+    async def get_json(self, path: str) -> dict[str, Any]:
+        self.paths.append(path)
+        if len(self.paths) <= self._failures:
+            raise self._error
+        return {"data": {"items": self._items}}
+
+
+TASTY_ES: list[dict[str, object]] = [
+    {
+        "symbol": "/ES",
+        "implied-volatility-index": "0.15",
+        "implied-volatility-index-rank": "0.2",
+        "implied-volatility-percentile": "0.3",
+    }
+]
+
+
+async def test_tasty_5xx_varovani_bez_tracebacku_a_dalsi_pokus(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#2128: HTTP 500 tasty = přechodná chyba; po RETRY_AFTER se řada doplní,
+    ibkr se znovu nečte a v logu není traceback (kontrola nasazení ho bere za pád)."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+    ib = _FakeIb(ib_bars(70))
+    tasty = _FlakyTasty(TASTY_ES, _http_error(500), failures=1)
+    collector = IvRankCollector(symbol="ES", repository=repository, db=db, ib=ib, tasty=tasty)
+    first = session_time_utc(SESSION, 16, 20, ET_TZ)
+    with caplog.at_level(logging.WARNING, logger="gexlens_engine.ivrank"):
+        await collector.on_minute(first)
+    assert all(record.exc_info is None for record in caplog.records)
+    assert any("HTTP 500 /market-metrics" in record.getMessage() for record in caplog.records)
+    assert SOURCE_TASTY not in {row["source"] for row in repository.latest("ES")}
+    # Před uplynutím odkladu se nic nevolá
+    await collector.on_minute(first + RETRY_AFTER - dt.timedelta(minutes=1))
+    assert len(tasty.paths) == 1
+    await collector.on_minute(first + RETRY_AFTER)
+    assert len(tasty.paths) == 2
+    assert SOURCE_TASTY in {row["source"] for row in repository.latest("ES")}
+    assert len(ib.requests) == 1  # úspěšná řada ibkr se neopakuje
+    # Hotová seance už nic nevolá
+    await collector.on_minute(first + 2 * RETRY_AFTER)
+    assert len(tasty.paths) == 2
+
+
+async def test_ibkr_nepripojene_je_prechodne(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#2128: ib_async bez spojení hází ConnectionError — varování, další pokus."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+
+    class _DisconnectedIb(_FakeIb):
+        connected = False
+
+        async def reqContractDetailsAsync(self, contract: Any) -> list[SimpleNamespace]:
+            if not self.connected:
+                raise ConnectionError("Not connected")
+            return await super().reqContractDetailsAsync(contract)
+
+    ib = _DisconnectedIb(ib_bars(70))
+    collector = IvRankCollector(symbol="ES", repository=repository, db=db, ib=ib)
+    first = session_time_utc(SESSION, 16, 20, ET_TZ)
+    with caplog.at_level(logging.WARNING, logger="gexlens_engine.ivrank"):
+        await collector.on_minute(first)
+    assert all(record.exc_info is None for record in caplog.records)
+    assert any("ConnectionError: Not connected" in r.getMessage() for r in caplog.records)
+    ib.connected = True
+    await collector.on_minute(first + RETRY_AFTER)
+    assert SOURCE_IBKR in {row["source"] for row in repository.latest("ES")}
+
+
+async def test_jina_chyba_s_tracebackem_bez_dalsiho_pokusu(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Chyba kódu nebo dat (HTTP 4xx, RuntimeError) se loguje s tracebackem
+    a v téže seanci se neopakuje."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+    tasty = _FlakyTasty(TASTY_ES, _http_error(400), failures=1)
+    collector = IvRankCollector(
+        symbol="ES", repository=repository, db=db, ib=_FakeIb(ib_bars(70)), tasty=tasty
+    )
+    first = session_time_utc(SESSION, 16, 20, ET_TZ)
+    with caplog.at_level(logging.ERROR, logger="gexlens_engine.ivrank"):
+        await collector.on_minute(first)
+    assert any(record.exc_info is not None for record in caplog.records)
+    await collector.on_minute(first + RETRY_AFTER)
+    assert len(tasty.paths) == 1
+
+
+def test_transient_error_rozlisi_zdroj() -> None:
+    assert transient_error(_http_error(503))
+    assert not transient_error(_http_error(404))
+    assert transient_error(ConnectionError("Not connected"))
+    assert transient_error(TimeoutError())
+    assert transient_error(httpx.ConnectError("dns"))
+    assert not transient_error(RuntimeError("bug"))
