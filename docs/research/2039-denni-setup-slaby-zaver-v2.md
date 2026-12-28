@@ -7,7 +7,7 @@
 > popisuje ADR-0064.
 > **Žádný obchod a žádný výnos.** Stav podmínky a stav „slabý závěr“ se pro tento zápis počítaly
 > jen do 25. 11. 2026 a jen k počtu, stejně jako v auditu #2046.
-> **Tři detaily z auditu rozhodl vlastník 27. 12. 2026** (oddíl Rozhodnuté detaily; Rozhodnuto
+> **Tři detaily z auditu rozhodl vlastník 27. a 28. 12. 2026** (oddíl Rozhodnuté detaily; Rozhodnuto
 > v #2039): signál bez dat se vede zvlášť, max pain se naživo čte z archivu OI při uzavření dne
 > a put wall dne před US openem.
 > **Podle těchto pravidel se neobchoduje:** jsou to výběry z obchodů v1, který je jen měřený.
@@ -285,6 +285,10 @@ Tři detaily z auditu #2046 rozhodl vlastník 27. 12. 2026: **1 A, 2 E a 3 A** (
 Tabulky jsou ve znění, v jakém je session předložila; u bodu 2 doporučila A a po námitce
 vlastníka doplnila variantu E (řádek E je shrnutí, doslovné znění je v #2039,
 issuecomment-8129650807). Text pravidel výše odpovídá zvoleným variantám.
+
+K variantě E vlastník 28. 12. 2026 potvrdil tři čtení session (#2039, issuecomment-8129782002):
+když archiv OI řetěz nenese, log se jako náhrada nečte; archiv se čte stejně jako intradenní max
+pain, bez další podmínky platnosti; závěr dne a řetěz archivu z různých kontraktů dají „bez dat“.
 
 ### 1. Signál s chybějícím nebo neplatným vstupem
 
