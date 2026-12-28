@@ -1559,8 +1559,9 @@ a píše záznam.
     z partice UTC dne času čtení. Na čase uzavření dne nezáleží.
   - `v2_max_pain`: den s časem uzavření čte archiv OI (`oi_eod`, řetěz dalšího dne pod klíčem
     dne signálu, `OIEodRepository.values_for`, součet přes série). Úloha ho čte u každého
-    uzavíraného dne s časem před přečtením hodin, takže čas přečtení není pozdější než čas
-    uzavření dne (jeden dotaz na den a symbol, mimo minutový cyklus). Den bez času uzavření
+    uzavíraného dne s časem ještě před přečtením hodin pro čas uzavření a čas přečtení ukládá
+    (`read_at`), takže je vždy dřívější než čas uzavření dne (jeden dotaz na den a symbol, mimo
+    minutový cyklus). Den bez času uzavření
     (zpětný dopočet) čte řádek logu `features` řetězu dalšího dne stejným pravidlem jako
     `levels`; archiv se u něj nečte a u dne s časem uzavření se nečte log.
   - Stav `no_data` nese důvod: `no_chain` (složka řetězu není, typicky týden rollu),
@@ -1568,8 +1569,13 @@ a píše záznam.
     chybějící `total_gex`), `no_level` (řádek bez put wall nebo bez max pain), `no_archive`
     (archiv řetěz nenese nebo z něj max pain nejde spočítat), `roll` (řádek nebo řetěz archivu
     a závěr dne jsou z různých kontraktů). U řádku rozhoduje hranice rollu mezi jeho štítkem
-    a závěrečnou minutou; u archivu se kontrakt řetězu (nejbližší kvartální kontrakt s expirací
-    v den řetězu nebo později) porovná s kontraktem závěrečné minuty podle `daily_setup_rolls`.
+    a závěrečnou minutou; u archivu hranice rollu po začátku UTC dne jeho klíče a nejpozději na
+    závěrečné minutě (restart v den rollu před settle). U logu `features` důvod `no_chain`
+    nevzniká, chybějící řetěz dá `no_row`.
+  - Sloupec `positioning` zakládá `create_all` jen spolu s tabulkou. Na stroji, kde tabulka
+    `daily_setup_trades` vznikla před #2126 (jen vývojová DB se zapnutým příznakem; na PC ani na
+    serveru tabulka 28. 12. 2026 není), zápis signálu spadne s chybou chybějícího sloupce
+    a tabulky je potřeba založit znovu.
   - Chyba čtení archivu nebo partice je chyba symbolu (`halted` / `error`): den se neuzavře
     a další běh to zkusí znovu.
 - **Zpětný dopočet:** po řadě všechny skončené dny bez řádku. Řada začíná 29. 10. 2026 (dvacet

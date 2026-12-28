@@ -223,24 +223,28 @@ def test_hranice_rollu_mezi_radkem_a_zaverem_da_bez_dat() -> None:
             assert (wall.state, wall.values, wall.row_ts) == ("no_data", {"put_wall": 1.0}, morning)
 
 
-def test_kontrakt_retezu_a_kontrakt_minuty_podle_prepnuti() -> None:
-    # Denní řetěz stojí na nejbližším kvartálním kontraktu, v den kvartální expirace na něm
-    assert dp.chain_contract(dt.date(2026, 12, 11)) == "202612"
-    assert dp.chain_contract(dt.date(2026, 12, 18)) == "202612"
-    assert dp.chain_contract(dt.date(2026, 12, 21)) == "202703"
-    boundary = utc(2026, 12, 10, 21, 1)
-    seeded = [dp.ContractSwitch("202612", "202703", boundary)]
-    assert dp.contract_at(seeded, boundary - MINUTE) == "202612"
-    assert dp.contract_at(seeded, boundary) == "202703"
-    # Přepnutí bez hranice ještě nenastalo; výchozí stav symbolu platí od začátku
-    assert dp.contract_at([dp.ContractSwitch("202612", "202703", None)], boundary) == "202612"
-    later = [
-        dp.ContractSwitch(None, "202703", None),
-        dp.ContractSwitch("202703", "202706", utc(2027, 3, 11, 21, 1)),
-    ]
-    assert dp.contract_at(later, utc(2027, 1, 4)) == "202703"
-    assert dp.contract_at(later, utc(2027, 3, 12)) == "202706"
-    assert dp.contract_at([], boundary) is None
+def test_archiv_oi_a_zaver_z_ruznych_kontraktu_podle_hranice_v_dni_klice() -> None:
+    day = dt.date(2026, 12, 10)
+    close_ts = utc(2026, 12, 10, 20, 59)
+
+    def crossed(boundary: dt.datetime) -> bool:
+        return dp.archive_crosses_roll(day, close_ts, [ds.RollBoundary(boundary, 60.0)])
+
+    # Běžný roll v settle: řetěz i závěr jsou ze starého kontraktu
+    assert not crossed(utc(2026, 12, 10, 21, 1))
+    # Restart v den rollu před settle: archiv z rána nese starý kontrakt, závěr je z nového
+    assert crossed(utc(2026, 12, 10, 15, 0))
+    assert crossed(close_ts)
+    assert crossed(utc(2026, 12, 10, 0, 1))
+    # Hranice na začátku UTC dne klíče nebo dřív: klíč zapsala jen pipeline nového kontraktu
+    assert not crossed(utc(2026, 12, 10, 0, 0))
+    assert not crossed(utc(2026, 12, 9, 23, 30))
+    # Den před kvartální expirací (17. 12. 2026): roll proběhl 10. 12., řetěz 18. 12. zapsala
+    # pipeline nového kontraktu a závěr je z něj také
+    thursday = dt.date(2026, 12, 17)
+    old_roll = [ds.RollBoundary(utc(2026, 12, 10, 21, 1), 63.5)]
+    assert not dp.archive_crosses_roll(thursday, utc(2026, 12, 17, 20, 59), old_roll)
+    assert not dp.archive_crosses_roll(thursday, utc(2026, 12, 17, 20, 59), [])
 
 
 # ── kalendář čtení ───────────────────────────────────────────────────────────
@@ -297,7 +301,7 @@ def test_kontext_projde_jsonem_beze_zmeny_a_nese_tri_podminky() -> None:
     assert positioning_from_json(stored) == context
     rules = stored["rules"]
     assert isinstance(rules, dict)
-    assert {rule["definition"] for rule in rules.values()} == {dp.DEFINITION_VERSION}
+    assert {name: rule["definition"] for name, rule in rules.items()} == dp.DEFINITIONS
     with pytest.raises(ValueError, match="čekám"):
         dp.Positioning(1.0, {dp.GAMMA: dp.Condition("holds")})
     rules[dp.GAMMA]["definition"] = 2
@@ -496,13 +500,49 @@ def test_den_s_casem_uzavreni_cte_archiv_oi_a_log_necte(tmp_path: Path) -> None:
     assert context.conditions[dp.PUT_WALL] == dp.Condition(
         "holds", values={"put_wall": 4950.0}, row_ts=US_OPEN - MINUTE
     )
-    # Archiv se čte nejpozději v čase uzavření dne a čas přečtení se ukládá
     assert context.conditions[dp.MAX_PAIN] == dp.Condition(
         "holds", values={"max_pain": max_pain}, read_at=row.decided_at
     )
     assert inputs.read("oi") == [(MON_30, FRI_27)]
     assert inputs.read("log") == []
     assert inputs.read("levels") == [(MON_30, FRI_27), (FRI_27, FRI_27)]
+
+
+class TickingClock(Clock):
+    """Hodiny, které se každým přečtením posunou o sekundu."""
+
+    def __call__(self) -> dt.datetime:
+        self.now += dt.timedelta(seconds=1)
+        return self.now
+
+
+def test_archiv_oi_se_cte_pred_casem_uzavreni_dne(tmp_path: Path) -> None:
+    clock = TickingClock(after_decision(HISTORY[-1]))
+    oi = make_oi(tmp_path)
+    db, job = prepared(tmp_path, clock, StoredPositioning(tmp_path, oi))
+    write_minutes(tmp_path, "ES", day_minutes(FRI_27, *WEAK))
+    write_inputs(tmp_path, oi)
+    clock.now = after_decision(FRI_27)
+    job.run(views(ES=True))
+    (row,) = trades_of(db)
+    read_at = context_of(db).conditions[dp.MAX_PAIN].read_at
+    assert read_at is not None and row.decided_at is not None
+    # Čas přečtení je změřený hned po čtení archivu; hodiny uzavření dne se čtou až po něm
+    assert row.decided_at - read_at == dt.timedelta(seconds=1)
+
+
+def test_prazdny_archiv_u_dne_s_casem_uzavreni_log_nenahradi(tmp_path: Path) -> None:
+    clock = Clock(after_decision(HISTORY[-1]))
+    inputs = Recording(StoredPositioning(tmp_path, make_oi(tmp_path)))
+    db, job = prepared(tmp_path, clock, inputs)
+    write_minutes(tmp_path, "ES", day_minutes(FRI_27, *WEAK))
+    # Log řetěz dalšího dne nese, archiv ne: stav je „bez dat“ a log se nečte
+    write_log(tmp_path, [(END - MINUTE, MON_30, 5000.0)])
+    clock.now = after_decision(FRI_27)
+    job.run(views(ES=True))
+    pain = context_of(db).conditions[dp.MAX_PAIN]
+    assert (pain.state, pain.reason, pain.values) == ("no_data", "no_archive", None)
+    assert inputs.read("log") == [] and inputs.read("oi") == [(MON_30, FRI_27)]
 
 
 def test_kontext_se_po_uzavreni_dne_nemeni_a_opakovany_beh_nic_neprepise(tmp_path: Path) -> None:
@@ -597,7 +637,7 @@ def test_restart_v_den_rollu_pred_settle_da_bez_dat_pro_radek_i_archiv(tmp_path:
     assert context.conditions[dp.GAMMA].state == "fails"
     wall = context.conditions[dp.PUT_WALL]
     assert (wall.state, wall.reason, wall.values) == ("no_data", "roll", {"put_wall": 4950.0})
-    # Řetěz 30. 11. stojí na prosincovém kontraktu, závěr je z březnového
+    # Archiv pod klíčem 27. 11. mohla ráno zapsat pipeline starého kontraktu, závěr je z nového
     pain = context.conditions[dp.MAX_PAIN]
     assert (pain.state, pain.reason, pain.values) == ("no_data", "roll", {"max_pain": max_pain})
 

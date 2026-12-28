@@ -26,8 +26,8 @@ ve vlákně, minutový cyklus na ni nečeká a IBKR nevolá. Čte partice barů 
 - **Pravidla v2 (#2126):** den, kterým vznikl signál v1, dostane při uzavření stav tří podmínek
   positioningu (`compute/daily_setup_positioning`) a zapíše ho se signálem jednou transakcí.
   Řádky `levels` čte podle štítku minuty, takže na čase uzavření nezáleží. Max pain čte u dne
-  s časem uzavření z archivu OI v PG ještě před časem uzavření (čtení je součást rozhodnutí),
-  u dne bez času uzavření (zpětný dopočet) z logu `features`.
+  s časem uzavření z archivu OI v PG ještě před časem uzavření (čtení je součást rozhodnutí)
+  a čas přečtení ukládá, u dne bez času uzavření (zpětný dopočet) z logu `features`.
 - Úloha není hlídač dat: nic neposílá, jen loguje a píše stav symbolu pro blok.
 """
 
@@ -548,8 +548,10 @@ class DailySetupJob:
             # Archiv OI pro pravidlo max pain se čte před časem uzavření: čtení je součást
             # rozhodnutí (definice v2). Den bez času uzavření čte log `features`
             archive: Mapping[tuple[float, str], float] | None = None
+            read_at: dt.datetime | None = None
             if timed and day >= ds.MEASUREMENT_START:
                 archive = self._positioning.oi(symbol, next_trading_session(day), day)
+                read_at = self._clock()
             # Čas uzavření až po načtení minut a archivu, těsně před výpočtem
             now = self._clock()
             if now < ds.decision_time(day):
@@ -595,7 +597,7 @@ class DailySetupJob:
                 )
             context: dp.Positioning | None = None
             if dp.signal_of_day(result, day) is not None:
-                context = self._conditions(symbol, day, result.bar, rows, rolls, archive, now)
+                context = self._conditions(symbol, day, result.bar, rolls, archive, read_at)
             self._repository.close_day(
                 symbol,
                 day,
@@ -619,16 +621,15 @@ class DailySetupJob:
         symbol: str,
         day: dt.date,
         bar: ds.DailyBar | None,
-        rows: Sequence[RollRow],
         rolls: RollInputs,
         archive: Mapping[tuple[float, str], float] | None,
-        read_at: dt.datetime,
+        read_at: dt.datetime | None,
     ) -> dp.Positioning:
         """Stav tří podmínek u signálu dne `day` (definice v2).
 
-        `archive` je archiv OI řetězu dalšího dne přečtený před časem uzavření `read_at`;
-        None = den čas uzavření nemá a max pain se čte z logu `features`. Řádky `levels`
-        a logu se čtou podle štítku minuty z partice UTC dne času čtení.
+        `archive` je archiv OI řetězu dalšího dne přečtený v čase `read_at`, před časem
+        uzavření dne; None = den čas uzavření nemá a max pain se čte z logu `features`. Řádky
+        `levels` a logu se čtou podle štítku minuty z partice UTC dne času čtení.
         """
         if bar is None:
             raise ValueError(f"Signál {symbol} {day} bez baru dne")
@@ -651,7 +652,7 @@ class DailySetupJob:
             us_open,
             boundaries,
         )
-        if archive is None:
+        if archive is None or read_at is None:
             max_pain = dp.max_pain_log_condition(
                 close,
                 close_ts,
@@ -660,15 +661,11 @@ class DailySetupJob:
                 boundaries,
             )
         else:
-            switches = [
-                dp.ContractSwitch(row.old_contract, row.new_contract, row.boundary_ts)
-                for row in rows
-            ]
             max_pain = dp.max_pain_archive_condition(
                 close,
                 archive,
                 read_at,
-                same_contract=dp.chain_contract(next_day) == dp.contract_at(switches, close_ts),
+                same_contract=not dp.archive_crosses_roll(day, close_ts, boundaries),
             )
         return dp.Positioning(
             close, {dp.GAMMA: gamma, dp.PUT_WALL: put_wall, dp.MAX_PAIN: max_pain}

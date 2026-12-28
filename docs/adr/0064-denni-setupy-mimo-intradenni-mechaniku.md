@@ -38,7 +38,9 @@
     issuecomment-8083902206, zápis odpovědi issuecomment-8090322963).
   - 28. 12. 2026, podoba záznamu kontextu positioningu (bod 7; zapsáno s fází 4d, #2126):
     vlastník nerozhodoval, zadání #2126 nechává schéma na session. Session zvolila jeden sloupec
-    JSON u řádku signálu v1 a určení kontraktu řetězu archivu OI přes kvartální kontrakt.
+    JSON u řádku signálu v1. Jak se pozná, že řetěz archivu OI a závěr dne jsou z různých
+    kontraktů (hranice rollu v dni klíče archivu), je čtení session k potvrzenému čtení 3
+    z 28. 12.; vlastníkovi ho session předložila před sloučením PR.
 - **Datum:** 2026-12-18, přijato 2026-12-19
 - **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
   (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
@@ -641,15 +643,24 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
   - Pravidla v2 vlastní řádky obchodů nemají. Karty pravidel a srovnání vzalo × vynechalo × bez
     dat počítá při čtení čistá funkce z řádků v1 a z jejich kontextu (fáze 4e #2127, bod 1).
   - **Archiv OI se čte před časem uzavření dne.** Úloha ho u dne s časem uzavření přečte hned po
-    minutách a teprve potom přečte hodiny; čas přečtení se tak rovná času uzavření dne nebo je
-    dřívější. Čte ho u každého takového dne, i když signál nevznikne (jeden dotaz na den
-    a symbol): jestli signál vznikne, je známo až po výpočtu, který čas uzavření potřebuje.
-  - **Kontrakt řetězu archivu OI.** Archiv štítek minuty nemá, proto se pravidlo „závěr dne
-    a řetěz archivu z různých kontraktů dají bez dat“ vyhodnocuje přes kontrakty: řetěz dalšího
-    dne stojí na nejbližším kvartálním kontraktu s expirací v den řetězu nebo později
-    (`compute/expiry_calendar.next_quarterly_expiry`) a kontrakt závěrečné minuty říká tabulka
-    přepnutí (přepnutí platí od své hranice). U řádků `levels` a logu `features` platí znění
-    definice v2: hranice rollu mezi štítkem řádku a závěrečnou minutou.
+    minutách, zapíše si čas přečtení a teprve potom přečte hodiny pro čas uzavření dne; čas
+    přečtení je tak vždy dřívější. Čte ho u každého takového dne, i když signál nevznikne
+    (jeden dotaz na den a symbol, při čekání na ověření rollu v každém průchodu znovu): jestli
+    signál vznikne, je známo až po výpočtu, který čas uzavření potřebuje.
+  - **Řetěz archivu OI a závěr z různých kontraktů.** Archiv štítek minuty nemá: pod klíčem dne
+    drží, co pipeline zapsala od začátku UTC dne, a pipeline sleduje jen řetězy svého kontraktu
+    (ADR-0039 bod 1). Stav je proto „bez dat“, když hranice rollu leží po začátku UTC dne klíče
+    a nejpozději na závěrečné minutě (restart v den rollu před settle: ranní zápis je ze
+    starého kontraktu, závěr z nového). Roll po závěrečné minutě a roll z dřívějšího dne nechávají
+    řetěz i závěr na témže kontraktu. Kalendář expirací se k tomu nečte: řetěz 3. pátku kvartálu
+    sleduje pipeline po rollu jako sérii nového kontraktu (17. 12. 2026 archiv nese řetěz
+    `20261218` v sériích EW3 a QN3, zapsaných ten den). U řádků `levels` a logu `features`
+    platí znění definice v2: hranice rollu mezi štítkem řádku a závěrečnou minutou.
+  - **Pořadí důvodů stavu „bez dat“** je pořadí tabulky definice v2: zdroj chybí, žádný řádek,
+    starý řádek, prázdný profil, řádek bez úrovně, hranice rollu; u archivu nejdřív archiv bez
+    řetězu, potom roll. Stav je stejný, liší se jen uložený důvod. NaN a nekonečno v partici se
+    berou jako chybějící hodnota. U logu `features` důvod „řetěz se nesleduje“ nevzniká: log
+    složku řetězu nemá a chybějící řetěz dá „žádný řádek“.
   - Chyba čtení vstupů (PG, partice) je chyba symbolu: den se neuzavře a další běh to zkusí
     znovu (bod 9).
 - **Klíče:** bar = symbol × obchodní den; obchod = varianta × verze definice × symbol × den signálu;

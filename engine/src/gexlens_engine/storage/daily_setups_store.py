@@ -45,10 +45,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection, Engine
 
 from gexlens_engine.compute.daily_setup_positioning import (
-    DEFINITION_VERSION as POSITIONING_DEFINITION,
-)
-from gexlens_engine.compute.daily_setup_positioning import (
-    RULES,
+    DEFINITIONS,
     Condition,
     Positioning,
 )
@@ -347,7 +344,7 @@ def positioning_to_json(positioning: Positioning) -> dict[str, object]:
         "close": positioning.close,
         "rules": {
             rule: {
-                "definition": POSITIONING_DEFINITION,
+                "definition": DEFINITIONS[rule],
                 "state": condition.state,
                 "reason": condition.reason,
                 "values": None if condition.values is None else dict(condition.values),
@@ -362,12 +359,12 @@ def positioning_to_json(positioning: Positioning) -> dict[str, object]:
 def positioning_from_json(data: dict[str, Any]) -> Positioning:
     """Opak `positioning_to_json`; jiná verze definice pravidla je vada záznamu."""
     conditions: dict[str, Condition] = {}
-    for rule in RULES:
+    for rule, definition in DEFINITIONS.items():
         stored = data["rules"][rule]
-        if stored["definition"] != POSITIONING_DEFINITION:
+        if stored["definition"] != definition:
             raise ValueError(
                 f"Pravidlo {rule} je v záznamu ve verzi {stored['definition']},"
-                f" kód čte verzi {POSITIONING_DEFINITION}"
+                f" kód čte verzi {definition}"
             )
         conditions[rule] = Condition(
             state=stored["state"],

@@ -11,8 +11,8 @@ uloží k signálu. Stav je „platí“, „neplatí“, nebo „bez dat“ s d
 - **Závěr dne** (`real_close`) je ve skutečné ceně minuty závěru, ne v upravené ceně v1: úrovně
   řetězu jsou v cenách kontraktu, na kterém řetěz stojí.
 - **Závěr a vstup z různých kontraktů** dají „bez dat“; cena se přes mezeru nepřepočítává.
-  U řádku rozhoduje hranice rollu mezi jeho štítkem a závěrečnou minutou, u archivu OI kontrakt
-  řetězu (`chain_contract`) proti kontraktu závěrečné minuty (`contract_at`).
+  U řádku rozhoduje hranice rollu mezi jeho štítkem a závěrečnou minutou, u archivu OI hranice
+  mezi začátkem UTC dne jeho klíče a závěrečnou minutou (`archive_crosses_roll`).
 - Režim gammy dává `compute/setups.gex_regime` a max pain `compute/setups.max_pain_strike`;
   vzorec se tu neopakuje.
 """
@@ -23,7 +23,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from gexlens_engine.compute.daily_setup_rolls import contract_month
 from gexlens_engine.compute.daily_setups import (
     DailyBar,
     DayResult,
@@ -32,16 +31,16 @@ from gexlens_engine.compute.daily_setups import (
     UnfilledSignal,
     bar_end,
 )
-from gexlens_engine.compute.expiry_calendar import next_quarterly_expiry
 from gexlens_engine.compute.settle import next_trading_session, us_open_ts
 from gexlens_engine.compute.setups import gex_regime, max_pain_strike
 
-#: Varianty pravidel v2 a verze jejich definice; změna definice je nové číslo (ADR-0064 bod 7)
+#: Varianty pravidel v2 a verze definice každé z nich; změna definice varianty je nové číslo
+#: a nová řada od svého začátku (ADR-0064 bod 7)
 GAMMA = "v2_gamma"
 PUT_WALL = "v2_put_wall"
 MAX_PAIN = "v2_max_pain"
-RULES: tuple[str, ...] = (GAMMA, PUT_WALL, MAX_PAIN)
-DEFINITION_VERSION = 1
+DEFINITIONS: dict[str, int] = {GAMMA: 1, PUT_WALL: 1, MAX_PAIN: 1}
+RULES: tuple[str, ...] = tuple(DEFINITIONS)
 
 #: Řádek platí nejvýš 15 minut po konci své minuty
 MAX_ROW_AGE = dt.timedelta(minutes=15)
@@ -88,19 +87,6 @@ class MaxPainReading:
 
     ts: dt.datetime
     max_pain: float | None
-
-
-@dataclass(frozen=True)
-class ContractSwitch:
-    """Řádek tabulky přepnutí kontraktu, jak ho podmínka potřebuje.
-
-    `old` None je výchozí stav symbolu; `boundary` None znamená, že hranice ještě není známá
-    (všechny dosud ověřené minuty patří starému kontraktu).
-    """
-
-    old: str | None
-    new: str
-    boundary: dt.datetime | None
 
 
 @dataclass(frozen=True)
@@ -199,29 +185,19 @@ def crosses_roll(
     return any(earlier < boundary.ts <= later for boundary in boundaries)
 
 
-def chain_contract(expiry: dt.date) -> str:
-    """Kontraktní měsíc futures, na kterém stojí opční řetěz s expirací `expiry`.
+def archive_crosses_roll(
+    day: dt.date, close_ts: dt.datetime, boundaries: Sequence[RollBoundary]
+) -> bool:
+    """Mohl archiv OI pod klíčem dne `day` zapsat jiný kontrakt, než ze kterého je závěr?
 
-    Je to nejbližší kvartální kontrakt s expirací v den `expiry` nebo později: denní a týdenní
-    opce ES a NQ mají za podklad nejbližší kvartální futures.
+    Archiv štítek minuty nemá: pod klíčem dne drží, co pipeline zapsala od začátku UTC dne.
+    Pipeline sleduje jen řetězy svého kontraktu, takže řetěz a závěrečná minuta jsou z různých
+    kontraktů, právě když hranice rollu leží po začátku UTC dne `day` a nejpozději na
+    závěrečné minutě. Roll po závěrečné minutě (běžný roll v settle) i roll z dřívějšího dne
+    nechávají řetěz i závěr na témže kontraktu.
     """
-    return contract_month(next_quarterly_expiry(expiry))
-
-
-def contract_at(switches: Sequence[ContractSwitch], ts: dt.datetime) -> str | None:
-    """Kontraktní měsíc, ze kterého je uložená minuta `ts`, podle řádků přepnutí vzestupně.
-
-    Přepnutí platí od své hranice; přepnutí bez hranice ještě nenastalo. None = tabulka řádek
-    nemá.
-    """
-    if not switches:
-        return None
-    first = switches[0]
-    contract = first.new if first.old is None else first.old
-    for switch in switches:
-        if switch.old is not None and switch.boundary is not None and switch.boundary <= ts:
-            contract = switch.new
-    return contract
+    key_start = dt.datetime.combine(day, dt.time(0, 0), tzinfo=dt.UTC)
+    return crosses_roll(key_start, close_ts, boundaries)
 
 
 def _no_data(
@@ -237,6 +213,9 @@ def _state(holds: bool) -> ConditionState:
     return "holds" if holds else "fails"
 
 
+# Pořadí důvodů stavu „bez dat“ u řádku je pořadí tabulky definice v2: zdroj chybí → žádný
+# řádek → starý řádek → prázdný profil → řádek bez úrovně → hranice rollu. Stav je stejný,
+# liší se jen uložený důvod.
 def _levels_row(
     rows: Sequence[LevelsReading] | MissingSource, read_at: dt.datetime
 ) -> LevelsReading | Condition:
@@ -335,7 +314,8 @@ def max_pain_archive_condition(
 
     `oi` je archiv řetězu dalšího dne pod klíčem dne signálu, (strike, strana) → OI sečtené
     přes série, a `read_at` čas jeho přečtení. Jinou podmínku platnosti (stáří, úplnost) čtení
-    nemá. `same_contract` říká, jestli řetěz stojí na kontraktu závěrečné minuty.
+    nemá. `same_contract` říká, jestli řetěz stojí na kontraktu závěrečné minuty
+    (`archive_crosses_roll`). Pořadí důvodů: nejdřív archiv bez řetězu, potom roll.
     """
     max_pain = max_pain_strike(oi)
     values = {"max_pain": max_pain}
