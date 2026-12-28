@@ -16,6 +16,12 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 1. Provoz (Docker, deploy, git)
 
+- **2026-12-28 — ošetřená přechodná chyba s tracebackem vrátila nasazení serveru (#2128).**
+  Kontrola nasazení bere každý `Traceback` v logu za pád enginu. IV rank logoval `logger.exception`
+  i pro IBKR bez spojení a HTTP 500 tastytrade, engine přitom běžel dál, a server se vrátil na
+  předchozí revizi. Navíc job dělal jeden pokus za seanci, takže přechodná chyba nechala řadu dne prázdnou.
+  → Přechodnou chybu zdroje (spojení, timeout, HTTP 5xx) logovat jako varování bez tracebacku
+  a zkusit znovu; traceback jen pro chybu kódu nebo dat.
 - **2026-12-27 — trvalé odmítnutí vypadalo jako přechodná chyba, tasty stálo 40 h (#2103).**
   Po vynuceném resetu hesla tastytrade vracela obnova tokenu `400 invalid_grant`. Log nesl jen
   `400 Bad Request` s tracebackem, každou minutu stejně jako výpadek sítě, a tělo odpovědi s kódem

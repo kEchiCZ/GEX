@@ -25,6 +25,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
@@ -57,6 +58,32 @@ OWN_ATM_TENOR_DAYS = 7
 #: Kolik posledních dnů dotahuje denní IBKR request (díry po restartech).
 IBKR_TOPUP_DURATION = "10 D"
 IBKR_BACKFILL_DURATION = "1 Y"
+
+#: Řady v pořadí běhu jobu.
+STEPS = ("ibkr", "tasty", "own_atm")
+
+#: Další pokus řady, kterou zastavila přechodná chyba zdroje (#2128). Opakuje
+#: se, dokud trvá seance; s novou seancí job začne znovu všemi řadami.
+RETRY_AFTER = dt.timedelta(minutes=15)
+
+
+def transient_error(exc: BaseException) -> bool:
+    """Přechodná chyba zdroje, která se spraví sama: varování bez tracebacku a další pokus.
+
+    IBKR nepřipojené (`ConnectionError` z ib_async) nebo bez odpovědi
+    (`TimeoutError`), tasty HTTP 5xx nebo chyba spojení (#2128). Jiná výjimka
+    je chyba kódu nebo dat: log s tracebackem a další pokus až v další seanci.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(exc, ConnectionError | TimeoutError | httpx.TransportError)
+
+
+def describe_error(exc: BaseException) -> str:
+    """Jednořádkový popis přechodné chyby do logu (HTTP chyba httpx má víc řádků)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code} {exc.request.url.path}"
+    return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
 
 
 class TastyMetricsLike(Protocol):
@@ -92,7 +119,11 @@ def window_context(
 
 @dataclass
 class IvRankCollector:
-    """Jednou po settle doplní všechny tři řady; první běh backfilluje IBKR."""
+    """Po settle doplní všechny tři řady; první běh backfilluje IBKR.
+
+    Řadu zastavenou přechodnou chybou zdroje zkusí znovu po `RETRY_AFTER`,
+    dokud trvá seance (#2128); jiná chyba = jeden pokus za seanci.
+    """
 
     symbol: str
     repository: IvRankRepository
@@ -103,26 +134,48 @@ class IvRankCollector:
     front_roll_days: int = 8
 
     _evaluated_for: dt.date | None = field(default=None, init=False)
+    # Řady seance, které ještě čekají na úspěšný běh (#2128), a čas dalšího pokusu
+    _pending: set[str] = field(default_factory=set, init=False)
+    _retry_at: dt.datetime | None = field(default=None, init=False)
     _ibkr_backfilled: bool = field(default=False, init=False)
 
     async def on_minute(self, now: dt.datetime) -> None:
         session = trading_session_date(now)
         boundary = settle_ts(session) + dt.timedelta(minutes=SETTLE_GRACE_MINUTES)
-        if now < boundary or self._evaluated_for == session:
+        if now < boundary:
             return
-        self._evaluated_for = session  # jeden pokus per seance i při chybě
+        if self._evaluated_for != session:
+            self._evaluated_for = session
+            self._pending = set(STEPS)
+            self._retry_at = None
+        if not self._pending or (self._retry_at is not None and now < self._retry_at):
+            return
         await self._run(now, session)
 
     async def _run(self, now: dt.datetime, session: dt.date) -> None:
-        for label, step in (
-            ("ibkr", self._collect_ibkr),
-            ("tasty", self._collect_tasty),
-            ("own_atm", self._collect_own_atm),
-        ):
+        steps = {
+            "ibkr": self._collect_ibkr,
+            "tasty": self._collect_tasty,
+            "own_atm": self._collect_own_atm,
+        }
+        for label in STEPS:
+            if label not in self._pending:
+                continue
             try:
-                await step(now, session)
-            except Exception:
+                await steps[label](now, session)
+            except Exception as exc:
+                if transient_error(exc):
+                    logger.warning(
+                        "IV rank %s: řada %s selhala přechodně (%s) — další pokus za %d min",
+                        self.symbol,
+                        label,
+                        describe_error(exc),
+                        int(RETRY_AFTER.total_seconds() // 60),
+                    )
+                    continue
                 logger.exception("IV rank %s: řada %s selhala — pokračuji", self.symbol, label)
+            self._pending.discard(label)
+        self._retry_at = now + RETRY_AFTER if self._pending else None
         self._log_crosscheck()
 
     def _log_crosscheck(self) -> None:
