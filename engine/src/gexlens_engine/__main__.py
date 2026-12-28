@@ -45,6 +45,7 @@ from gexlens_engine.daily_setups import (
     DECEMBER_2026_ROLLS,
     DailySetupJob,
     DailySetupPass,
+    StoredPositioning,
     daily_setup_pass,
     micro_fee_at,
     partition_reader,
@@ -2448,6 +2449,7 @@ async def main() -> None:
         daily_setups = DailySetupJob(
             daily_setup_repository,
             read_minutes=partition_reader(settings.derived_dir),
+            positioning=StoredPositioning(settings.derived_dir, oi_repository),
             fee_at=micro_fee_at(setup_params_repository, setup_params_from_settings(settings)),
         )
     # Dohled nad volným místem (#773): měří datový disk (bind mount = čísla

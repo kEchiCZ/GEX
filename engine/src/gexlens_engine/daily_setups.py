@@ -23,6 +23,11 @@ ve vlákně, minutový cyklus na ni nečeká a IBKR nevolá. Čte partice barů 
   čeká na historii z IBKR nebo záznam stojí; po startu enginu běží startovní doplnění barů.
   Na doplnění čeká s uzavřením dne, dokud neskončí; i bez něj uzavře skončené dny v posledním
   průchodu smyčky před vstupní minutou.
+- **Pravidla v2 (#2126):** den, kterým vznikl signál v1, dostane při uzavření stav tří podmínek
+  positioningu (`compute/daily_setup_positioning`) a zapíše ho se signálem jednou transakcí.
+  Řádky `levels` čte podle štítku minuty, takže na čase uzavření nezáleží. Max pain čte u dne
+  s časem uzavření z archivu OI v PG ještě před časem uzavření (čtení je součást rozhodnutí),
+  u dne bez času uzavření (zpětný dopočet) z logu `features`.
 - Úloha není hlídač dat: nic neposílá, jen loguje a píše stav symbolu pro blok.
 """
 
@@ -34,6 +39,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from gexlens_engine.compute import daily_setup_positioning as dp
 from gexlens_engine.compute import daily_setup_rolls as dr
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.settle import next_trading_session
@@ -52,7 +58,12 @@ from gexlens_engine.storage.daily_setups_store import (
     TradeRow,
     rows_after,
 )
-from gexlens_engine.storage.parquet_store import read_bars
+from gexlens_engine.storage.oi_archive import OIEodRepository
+from gexlens_engine.storage.parquet_store import (
+    read_bars,
+    read_features_max_pain,
+    read_levels_partition,
+)
 from gexlens_engine.storage.setup_params_store import SetupParamsRepository
 
 logger = logging.getLogger(__name__)
@@ -93,6 +104,60 @@ def partition_reader(derived_dir: Path) -> MinuteReader:
         return read_bars(derived_dir, symbol, start - _MINUTE, end - _MINUTE)
 
     return read
+
+
+def _chain(expiry: dt.date) -> str:
+    """Složka a klíč opčního řetězu s expirací `expiry` (`RRRRMMDD`)."""
+    return expiry.strftime("%Y%m%d")
+
+
+class PositioningInputs(Protocol):
+    """Vstupy tří podmínek pravidel v2, jak je úloha čte (definice v2, #2126)."""
+
+    def levels(
+        self, symbol: str, expiry: dt.date, utc_day: dt.date
+    ) -> Sequence[dp.LevelsReading] | dp.MissingSource:
+        """Řádky `levels` řetězu `expiry` z partice dne `utc_day` v pořadí zápisu."""
+
+    def max_pain_log(
+        self, symbol: str, expiry: dt.date, utc_day: dt.date
+    ) -> Sequence[dp.MaxPainReading] | dp.MissingSource:
+        """Řádky logu `features` řetězu `expiry` z partice dne `utc_day` v pořadí zápisu."""
+
+    def oi(self, symbol: str, expiry: dt.date, day: dt.date) -> Mapping[tuple[float, str], float]:
+        """Archiv OI řetězu `expiry` pod klíčem dne `day`: (strike, strana) → OI přes série."""
+
+
+@dataclass(frozen=True)
+class StoredPositioning:
+    """Vstupy pravidel v2 z partic `derived/` a z archivu OI v PG. Blokující čtení."""
+
+    derived_dir: Path
+    oi_repository: OIEodRepository
+
+    def levels(
+        self, symbol: str, expiry: dt.date, utc_day: dt.date
+    ) -> Sequence[dp.LevelsReading] | dp.MissingSource:
+        if not (self.derived_dir / symbol / _chain(expiry)).is_dir():
+            return "no_chain"
+        rows = read_levels_partition(self.derived_dir, symbol, _chain(expiry), utc_day)
+        if rows is None:
+            return "no_partition"
+        return [dp.LevelsReading(row.ts_min, row.flip, row.put_wall, row.total_gex) for row in rows]
+
+    def max_pain_log(
+        self, symbol: str, expiry: dt.date, utc_day: dt.date
+    ) -> Sequence[dp.MaxPainReading] | dp.MissingSource:
+        rows = read_features_max_pain(self.derived_dir, symbol, _chain(expiry), utc_day)
+        if rows is None:
+            return "no_partition"
+        return [dp.MaxPainReading(ts, max_pain) for ts, max_pain in rows]
+
+    def oi(self, symbol: str, expiry: dt.date, day: dt.date) -> Mapping[tuple[float, str], float]:
+        # Stejné čtení jako intradenní max pain (`setups._refresh_max_pain`): klíč dne,
+        # součet přes série, bez podmínky stáří nebo úplnosti
+        records = self.oi_repository.values_for(symbol, _chain(expiry), day)
+        return {(record.strike, record.right): record.oi for record in records}
 
 
 def micro_fee_at(
@@ -319,12 +384,14 @@ class DailySetupJob:
         repository: DailySetupRepository,
         *,
         read_minutes: MinuteReader,
+        positioning: PositioningInputs,
         fee_at: Callable[[dt.datetime], float],
         clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
         symbols: Sequence[str] = SYMBOLS,
     ) -> None:
         self._repository = repository
         self._read = read_minutes
+        self._positioning = positioning
         self._fee_at = fee_at
         self._clock = clock
         self._symbols = tuple(symbols)
@@ -476,7 +543,14 @@ class DailySetupJob:
         cost_at = self._cost_at(symbol)
         while day < current:
             minutes = self._read(symbol, *ds.day_segment(day))
-            # Čas uzavření až po načtení minut, těsně před výpočtem
+            # Den, který skončil před prvním během úlohy, čas uzavření nemá (zpětný dopočet)
+            timed = ds.bar_end(day) >= first_run
+            # Archiv OI pro pravidlo max pain se čte před časem uzavření: čtení je součást
+            # rozhodnutí (definice v2). Den bez času uzavření čte log `features`
+            archive: Mapping[tuple[float, str], float] | None = None
+            if timed and day >= ds.MEASUREMENT_START:
+                archive = self._positioning.oi(symbol, next_trading_session(day), day)
+            # Čas uzavření až po načtení minut a archivu, těsně před výpočtem
             now = self._clock()
             if now < ds.decision_time(day):
                 return None, rolls
@@ -517,8 +591,11 @@ class DailySetupJob:
                     cost_at=cost_at,
                     boundaries=rolls.boundaries,
                     excluded=rolls.excluded,
-                    closed_at=None if ds.bar_end(day) < first_run else now,
+                    closed_at=now if timed else None,
                 )
+            context: dp.Positioning | None = None
+            if dp.signal_of_day(result, day) is not None:
+                context = self._conditions(symbol, day, result.bar, rows, rolls, archive, now)
             self._repository.close_day(
                 symbol,
                 day,
@@ -527,6 +604,7 @@ class DailySetupJob:
                 computed_at=now,
                 started_at=first_run,
                 verification=verification,
+                positioning=context,
             )
             self._remember(series, result)
             if verification is not None:
@@ -534,6 +612,67 @@ class DailySetupJob:
             self._log_day(symbol, day, result)
             day = next_trading_session(day)
         return None, rolls
+
+    # ── podmínky positioningu pravidel v2 ────────────────────────────────────
+    def _conditions(
+        self,
+        symbol: str,
+        day: dt.date,
+        bar: ds.DailyBar | None,
+        rows: Sequence[RollRow],
+        rolls: RollInputs,
+        archive: Mapping[tuple[float, str], float] | None,
+        read_at: dt.datetime,
+    ) -> dp.Positioning:
+        """Stav tří podmínek u signálu dne `day` (definice v2).
+
+        `archive` je archiv OI řetězu dalšího dne přečtený před časem uzavření `read_at`;
+        None = den čas uzavření nemá a max pain se čte z logu `features`. Řádky `levels`
+        a logu se čtou podle štítku minuty z partice UTC dne času čtení.
+        """
+        if bar is None:
+            raise ValueError(f"Signál {symbol} {day} bez baru dne")
+        close, close_ts = dp.real_close(bar), bar.close_ts
+        plan = dp.read_plan(day)
+        next_day, end, us_open = plan.next_day, plan.end, plan.us_open
+        boundaries = rolls.boundaries
+        inputs = self._positioning
+        gamma = dp.gamma_condition(
+            close,
+            close_ts,
+            inputs.levels(symbol, next_day, dp.partition_day(end)),
+            end,
+            boundaries,
+        )
+        put_wall = dp.put_wall_condition(
+            close,
+            close_ts,
+            inputs.levels(symbol, day, dp.partition_day(us_open)),
+            us_open,
+            boundaries,
+        )
+        if archive is None:
+            max_pain = dp.max_pain_log_condition(
+                close,
+                close_ts,
+                inputs.max_pain_log(symbol, next_day, dp.partition_day(end)),
+                end,
+                boundaries,
+            )
+        else:
+            switches = [
+                dp.ContractSwitch(row.old_contract, row.new_contract, row.boundary_ts)
+                for row in rows
+            ]
+            max_pain = dp.max_pain_archive_condition(
+                close,
+                archive,
+                read_at,
+                same_contract=dp.chain_contract(next_day) == dp.contract_at(switches, close_ts),
+            )
+        return dp.Positioning(
+            close, {dp.GAMMA: gamma, dp.PUT_WALL: put_wall, dp.MAX_PAIN: max_pain}
+        )
 
     # ── ověření přepnutí kontraktu ───────────────────────────────────────────
     def _verify(

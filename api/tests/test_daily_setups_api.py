@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, inspect, update
 from sqlalchemy.engine import Engine
 
 from gexlens_api.main import create_app
+from gexlens_engine.compute import daily_setup_positioning as dp
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.settle import next_trading_session
 from gexlens_engine.compute.setups import SetupParams
@@ -86,6 +87,10 @@ def bar(day: dt.date, o: float, h: float, lo: float, c: float, **changes: Any) -
     return replace(whole, **changes)
 
 
+#: Kontext positioningu signálu bez dat: řetěz se nesleduje
+NO_DATA = dp.Positioning(0.0, {rule: dp.Condition("no_data", "no_chain") for rule in dp.RULES})
+
+
 class Record:
     """Zapisuje dny po řadě stejně jako úloha: stav po dni je vstupem dalšího dne."""
 
@@ -102,13 +107,16 @@ class Record:
         outcomes: Sequence[ds.Trade | ds.UnfilledSignal] = (),
     ) -> None:
         after = replace(state, closed=day, evaluated_to=ds.bar_end(day) - dt.timedelta(minutes=1))
+        result = ds.DayResult(after, daily_bar, list(outcomes))
         self.repository.close_day(
             self.symbol,
             day,
             before=self.state,
-            result=ds.DayResult(after, daily_bar, list(outcomes)),
+            result=result,
             computed_at=STARTED,
             started_at=STARTED,
+            # Signál dne se zapisuje s kontextem positioningu (#2126); blok ho zatím nečte
+            positioning=NO_DATA if dp.signal_of_day(result, day) is not None else None,
         )
         self.state = after
 
