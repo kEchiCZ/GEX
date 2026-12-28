@@ -106,7 +106,8 @@ Co z toho plyne:
   `docs/research/2039-v2-audit-positioningu.md`): kladný gamma režim řetězu dalšího dne, závěr nad
   put wall dne, max pain dalšího dne nad závěrem. Každé je vlastní varianta s vlastní kartou, takže
   blok má na instrument čtyři karty: v1 a tři pravidla v2. U každého signálu v1 se ukládají stavy
-  všech tří podmínek. Pravidla zapíše do `main` fáze 4b před prvním výpočtem.
+  všech tří podmínek. Pravidla zapisuje před prvním výpočtem fáze 4b (#2058):
+  `docs/research/2039-denni-setup-slaby-zaver-v2.md`.
 
 ### 2. Životní cyklus
 
@@ -142,6 +143,12 @@ Vztah v2 k v1 (tři pravidla volby D zapíše fáze 4b; platí pro každé z nic
 Vlastník zvolil A s podmínkou „pokud se tím blížíme konzistentnějším ziskovým výsledkům“. Session
 k tomu odpověděla, že A výsledek sama nezlepší ani nezhorší: dává srovnání vzatých a vynechaných
 obchodů na týchž obchodech v1, takže se nejdřív pozná, které pravidlo má lepší čisté R.
+
+Fáze 4b (#2058) k tomu doplnila třetí skupinu (vlastník 27. 12. 2026, detail 1: A): signál,
+u kterého podmínku nejde vyhodnotit, protože data chybějí, pravidlo nevezme a ve srovnání se vede
+zvlášť jako „bez dat“, ne mezi vynechanými. Definice tří pravidel a čtení jejich vstupů je
+v `docs/research/2039-denni-setup-slaby-zaver-v2.md`. Pro pravidlo max pain čte úloha při
+uzavření dne navíc archiv OI v PG (detail 2: E), jednou za den, bez IBKR a mimo minutový cyklus.
 
 ### 3. Bar seance z minutových barů
 
