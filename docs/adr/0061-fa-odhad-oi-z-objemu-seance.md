@@ -124,7 +124,8 @@ Příklad NQ, bod 14. 10. 2026, expirace 15. 10.:
 - Hladiny FA se pod v6 posunou. Testy odhadu a kalibrace se mění v #1665.
 - Kalibrace z řetězu D+1 zůstává proxy pro 0DTE aktivní řetěz, vědomý limit ADR-0011 trvá.
 - Per-kontrakt net, řada `netflow` a značka `netgap` pod v6 ztrácejí jediného spotřebitele v enginu.
-  Zda je dál psát, rozhodne triáž (#1667).
+  Zda je dál psát, rozhodne triáž (#1667). *Rozhodnuto 30. 12.: pod v6 se nepíší, viz doplněk
+  (30. 12. 2026, #1667).*
 - Do bumpu ukazuje FA pod v5 model s vadou: na stranách s převahou prodeje odhad podhodnocuje
   (vědomě, 3a).
 - Texty UI (badge „FA α“, Legenda FA, uživatelský manuál) řeší #1666, ADMIN-MANUAL kap. FA #1665.
@@ -160,3 +161,26 @@ issuecomment-6384662358) po retro dry-runu nad produkcí:
   větve FA nezastaví, odhad tisky nečte. Při fallbacku řetězu na tasty (`volume` NULL) je minuta
   mezera místo V zmrzlého bez stáří. Pod v5 beze změny. Varianty A (brána trade větve) a C (bez
   brány) ne.
+
+## Doplněk (30. 12. 2026, #1667)
+
+Vlastník v chatu 30. 12. zvolil variantu A′ (Rozhodnuto 30. 12. v #1385):
+
+- **Pod v6 se řada `netflow` nepíše.** Runtime ji zapisuje jen pod midpointem (v5), kde je
+  vstupem FA odhadu a kalibrace α. Navázání netu z partice netflow (`_seed_net_volume`) pod tisky
+  skončí hned, po restartu i po předání trackeru v rollu.
+- **Značka `netgap` je zrušená** (`NetGapRow`, `NETGAP_SCHEMA`, `write_netgap`). Mezeru trade
+  větve aktivního řetězu dál ukazuje NULL v řádku `flow` (ADR-0057 bod 3), sekundár ji nikam nepíše.
+- **Net v `CumDeltaTracker` zůstává beze změny.** Model trackeru je společný s v5 a net v paměti
+  stojí jen sčítání.
+- **Důvod:** pod v6 net do žádného čísla nevstupuje (FA bere objem seance, kalibrace ρ snímky),
+  řadu četl jen sám engine po restartu, aby ji mohl psát dál. Každý zápis přitom přepíše celou
+  denní partici a cyklus na něj čeká: ES má na konci dne 156 126 řádků, zápis trvá v mediánu 56 ms
+  (měřeno lokálně 28. 12.). Čistý tok kterékoli strany jde kdykoli spočítat z tisků se stranou
+  agresora v `trades/{sym}/{den}.parquet` (od 23. 8. 2026, nemažou se).
+- **Historie zůstává:** partice `netflow` se zdrojem `aggressor` a `netgap` z doby od nasazení v6
+  (31. 10.) do nasazení #1667 se nemažou (ADR-0057 „Historie se nemaže“),
+  `scripts/measure_fa_ratio_1612.py` nad nimi běží dál.
+- **Zamítnuté varianty:** A (navíc zrušit net v trackeru pod tisky) ne, kód trackeru zůstává kvůli
+  v5 a přibyly by jen podmínky v modelu mezery. B (psát dál) ne. C (zrušit v5 celou) není předmětem
+  #1667.

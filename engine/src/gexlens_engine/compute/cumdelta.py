@@ -220,8 +220,9 @@ class CumDeltaTracker:
         # posledního řezu (`seal` ve vzorku) leží v otevřeném úseku
         # (`_minute_flow`, `_minute_net`), řez je přesune do uzavřeného, který
         # čeká na verdikt v `close_minute`; tisky po řezu patří dalšímu řádku.
-        # Čistý objem jde do `_net_volume` až řezem — FA a netflow čtou uprostřed
-        # cyklu net do posledního řezu, tedy jen tisky, které verdikt pokrývá.
+        # Čistý objem jde do `_net_volume` až řezem — net uprostřed cyklu nese
+        # jen tisky, které verdikt pokrývá. Pod tisky ho FA ani netflow nečtou
+        # (ADR-0061, #1667); drží ho jediný model trackeru sdílený s v5.
         # `_sealed_net` drží přírůstek uzavřeného úseku pro návrat při mezeře;
         # seed z partic (`restore_*`) do úseku nepatří, takže se s ním nevrací.
         self._minute_net: dict[OptionContractSpec, float] = {}
@@ -311,11 +312,11 @@ class CumDeltaTracker:
     def begin_cycle(self) -> None:
         """Zafixuje verdikt minuty pro celý cyklus a otevře další okno vzorků.
 
-        Rozklad barů, netflow i `close_minute` čtou týž verdikt, i když tisky
-        chodí mezi awaity cyklu (FA pod v6 ne — bere objem IBKR, doplněk
-        ADR-0061). Bez vzorku a řezu od minulého cyklu není nic doloženo →
-        mezera. Minutu, kterou spadlý cyklus neuzavřel, nese i tento — měřená
-        je jen tehdy, byl-li měřený i ten.
+        Rozklad barů i `close_minute` čtou týž verdikt, i když tisky chodí
+        mezi awaity cyklu (FA pod v6 ne — bere objem IBKR, doplněk ADR-0061;
+        netflow pod v6 nevzniká, #1667). Bez vzorku a řezu od minulého cyklu
+        není nic doloženo → mezera. Minutu, kterou spadlý cyklus neuzavřel,
+        nese i tento — měřená je jen tehdy, byl-li měřený i ten.
 
         Pod tisky má kontrakt, který v minulém cyklu nedostal bar, mezeru
         (#1460, #1602 B): přírůstek jeho dalšího baru pokrývá celou mezeru, ne
@@ -394,7 +395,8 @@ class CumDeltaTracker:
         """Denní čistý klasifikovaný objem kontraktu (buy − sell; ADR-0011).
 
         Pod tisky do posledního řezu (`seal`): tisky otevřeného úseku patří
-        dalšímu řádku a FA ani netflow minuty je nesmí nést.
+        dalšímu řádku. Čte ho jen FA a netflow pod midpointem (v5); pod tisky
+        FA bere `session_volume` a netflow se nepíše (#1667).
         """
         return self._net_volume.get(spec, 0.0)
 
@@ -410,7 +412,7 @@ class CumDeltaTracker:
         return self._volumes.maximum(spec) or 0.0
 
     def net_volumes(self) -> dict[OptionContractSpec, float]:
-        """Kopie celé mapy čistého objemu (pod tisky do posledního řezu) — řada netflow (#232)."""
+        """Kopie celé mapy čistého objemu (pod tisky do posledního řezu) — netflow v5 (#232)."""
         return dict(self._net_volume)
 
     def restore_net_volume(self, values: dict[OptionContractSpec, float]) -> None:
