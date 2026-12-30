@@ -1526,7 +1526,7 @@ plánu dne vyplněné; v logu API žádné WARNING „snímek … se nepodařilo
 ani logu) a `test_push_photos.py` (heatmapa do 3 min, záložní graf po 3 min, ES bez fotky,
 plán při vzniku a sestavený v 9:31, popisek bez parametrů účtu).
 
-### Denní setup „Slabý závěr“: úloha na pozadí a záznam (#2055, #2056, ADR-0064 body 5, 7 a 9)
+### Denní setup „Slabý závěr“: úloha na pozadí a záznam (#2055, #2056, #2126, ADR-0064 body 5, 7 a 9)
 
 Měřený denní setup (#2039) mimo intradenní šablony: pravidlo a metriky jsou v
 `docs/research/2039-denni-setup-slaby-zaver.md`, čisté funkce v `compute/daily_setups.py`.
@@ -1538,7 +1538,8 @@ a píše záznam.
   (`pwsh scripts/backup-postgres.ps1`).
 - **Kde běží:** hlavní smyčka enginu spouští `DailySetupJob.run` (`daily_setups.py`) při každém
   průchodu přes `BackgroundJob("Denní setupy (#2039)")`, i bez spojení s IBKR a při zavřeném
-  trhu. Běh je ve vlákně a čte jen partice `derived/{symbol}/bars` a PG. Minutový cyklus na něj
+  trhu. Běh je ve vlákně a čte jen partice `derived/` (minuty `bars`; pro pravidla v2 řádky
+  `levels` a log `features`) a PG. Minutový cyklus na něj
   nečeká; dokud běh neskončil, další se nespustí. Smyčka mu předává dva snímky z paměti: běžící
   pipeline (stav startovního doplnění a kontraktní měsíc, `pipeline_views`) a minutovou historii
   kontraktů staženou do té chvíle.
@@ -1547,6 +1548,36 @@ a píše záznam.
   víkend čtyři, se svátkem u víkendu pět), přečte hodiny a den uzavře ze stavu po uzavření
   předchozího dne. Bar, řádky signálů a stav řady zapíše jednou transakcí; uzavřený den se už
   nemění, ani když se minuty doplní později.
+- **Pravidla v2 (#2126):** definice je v `docs/research/2039-denni-setup-slaby-zaver-v2.md`,
+  čisté funkce v `compute/daily_setup_positioning.py`. Uzavře-li úloha den se signálem v1
+  (čekající i hned neprovedený), vyhodnotí tři podmínky a zapíše je se signálem jednou
+  transakcí do `daily_setup_trades.positioning`; později se nemění. Pravidla vlastní řádky
+  obchodů nemají: obchod pravidla je obchod v1, jehož podmínka má stav `holds`.
+  - `v2_gamma`: řádek `levels` řetězu dalšího obchodního dne ke konci obchodování (17:00 ET,
+    zkrácená seance 13:15 ET); `v2_put_wall`: řádek `levels` řetězu dne před US openem (9:30 ET).
+    Čte se poslední řádek se štítkem nejpozději minutu před časem čtení, platný nejvýš 15 minut,
+    z partice UTC dne času čtení. Na čase uzavření dne nezáleží.
+  - `v2_max_pain`: den s časem uzavření čte archiv OI (`oi_eod`, řetěz dalšího dne pod klíčem
+    dne signálu, `OIEodRepository.values_for`, součet přes série). Úloha ho čte u každého
+    uzavíraného dne s časem ještě před přečtením hodin pro čas uzavření a čas přečtení ukládá
+    (`read_at`), takže je vždy dřívější než čas uzavření dne (jeden dotaz na den a symbol, mimo
+    minutový cyklus). Den bez času uzavření
+    (zpětný dopočet) čte řádek logu `features` řetězu dalšího dne stejným pravidlem jako
+    `levels`; archiv se u něj nečte a u dne s časem uzavření se nečte log.
+  - Stav `no_data` nese důvod: `no_chain` (složka řetězu není, typicky týden rollu),
+    `no_partition`, `no_row`, `stale` (řádek starší než 15 minut), `empty_profile` (nulový nebo
+    chybějící `total_gex`), `no_level` (řádek bez put wall nebo bez max pain), `no_archive`
+    (archiv řetěz nenese nebo z něj max pain nejde spočítat), `roll` (řádek nebo řetěz archivu
+    a závěr dne jsou z různých kontraktů). U řádku rozhoduje hranice rollu mezi jeho štítkem
+    a závěrečnou minutou; u archivu hranice rollu po začátku UTC dne jeho klíče a nejpozději na
+    závěrečné minutě (restart v den rollu před settle). U logu `features` důvod `no_chain`
+    nevzniká, chybějící řetěz dá `no_row`.
+  - Sloupec `positioning` zakládá `create_all` jen spolu s tabulkou. Na stroji, kde tabulka
+    `daily_setup_trades` vznikla před #2126 (jen vývojová DB se zapnutým příznakem; na PC ani na
+    serveru tabulka 28. 12. 2026 není), zápis signálu spadne s chybou chybějícího sloupce
+    a tabulky je potřeba založit znovu.
+  - Chyba čtení archivu nebo partice je chyba symbolu (`halted` / `error`): den se neuzavře
+    a další běh to zkusí znovu.
 - **Zpětný dopočet:** po řadě všechny skončené dny bez řádku. Řada začíná 29. 10. 2026 (dvacet
   dnů historie ATR, jen bary), první den s rozhodnutím je 27. 11. 2026. Dny, které skončily před
   prvním během úlohy (`daily_setup_state.started_at`), čas uzavření nemají a jejich signál se
@@ -1631,9 +1662,11 @@ a píše záznam.
   new_contract, detected_at, boundary_ts, gap, verified_through, verified_at, halt_reason from
   daily_setup_rolls`; délka minutového cyklu se zapnutím nemění. Kontrola prvního běhu (fáze 5):
   hranice ES 2026-12-10T21:01 UTC a NQ 2026-12-10T21:02 UTC, mezera blízko +63,50 b a +276,75 b.
+  Stav podmínek signálu: `select symbol, signal_day, positioning from daily_setup_trades`.
   Testy `engine/tests/test_daily_setup_job.py` a `test_daily_setup_roll_job.py` (syntetické
   partice, sqlite a historie z mock vrstvy), `test_daily_setups.py` a `test_daily_setup_rolls.py`
-  (čisté funkce).
+  (čisté funkce), `test_daily_setup_positioning.py` (pravidla v2: čisté funkce, čtení partic
+  a archivu OI, úloha).
 - **Čtení záznamu:** `GET /daily-setups` (kap. 7) vrací stav symbolu, výhrady k datům, přepnutí
   kontraktu, karty řad a knihovnu obchodů; součty počítá při čtení čistými funkcemi
   `compute/daily_setups.py`. Dokud úloha neběžela a tabulky nejsou, vrací `recorded: false`.
@@ -1751,7 +1784,7 @@ Zálohu smaž až po ověření a se souhlasem vlastníka. Při chybě se soubor
 | `adhoc_view` | Most UI → engine pro ad-hoc pohled (#521 C), viz kap. 12 |
 | `option_plans` | Plán opce QQQ ke scénáři dne NQ (ADR-0062 K2 A, #1742, kap. 5 „Plán opce QQQ ze scénáře dne“). Řádek vznikne jednou v 9:15 ET a JSON z 9:15 se zpětně nepřepisuje: `scenario_id` (unikátní, bez cizího klíče, protože scénář smí uživatel smazat), `day`, `created_at` (štítek minuty scénáře, u restartu čas startu), `rules_version`. `status` je `sestaven` (z ranního snímku, nebo celý z 9:31 — pak nese `plan.repricing.plan`), nebo `bez opce`. `verdict` je hlavní slovo verdiktu hlavního plánu (`čeká` / `neobchodovat`, K12 A), u plánu bez opce NULL. Sloupce popisují aktuální stav plánu (vlastník 11. 11., #1738), stav z 9:15 zůstává v JSON. Platný plán řádku je `plan.repricing.plan`, když existuje (pak je `plan.main` null), jinak `plan.main` a `plan.shadows` (ADR-0062 K4 bod 10). Vybírá ho jediná čistá funkce `storage/option_plans_store.effective_plan` (API #1743, vyhodnocení F3, obrázek F4b). JSON `plan` nese `slot`, `reasons`, `levels_nq` (úrovně scénáře), `chain` (zdroj, čas, spot, poměr a pokrytí obou expirací; `zero_dte.quoted_share` patří k P1 stínu B, Rozhodnuto 10. 11.), `main` (celý plán, `compute/option_plan.plan_to_json`) a `shadows` (`entry_b`, `wick_test`). Přecenění v 9:31 ET (#1769) přidá jednou klíč `repricing`: `slot`, `reasons` (proč se ceny nezapsaly, nebo proč plán zůstal bez opce), `chain` (snímek 9:31), `prices` (sady cen úplného plánu podle klíčů `main`, `entry_b`, `wick_test`: bid, ask, IV, delta, `quote_ts`, `at_targets`) a `plan` (celý plán z 9:31 u plánu bez opce z 9:15: `levels_nq`, `main`, `shadows`). `evaluated_at` a `result` zapíše jednou vyhodnocení po close (F3 #1748, kap. 5): `result` = `rules_version`, `main` a `shadows` (`entry_b`, `wick_test`), každá část se `status`, `reasons`, `entry`, `trigger_b`, `outcome`, `events` (druh, čas, cena QQQ), `bars` / `bars_expected` a `variants` (`kind`, `entry_quote`, `pricing` = P3 a P4 při spoušti se zaplacenou cenou z ask a modelem s IV kotace: `paid`, `at_stop`, `at_tp1`, `at_tp2`, `rr`, `rr_strict`, `loss_at_stop_usd`, `drawdown_usd`, `model_label`; `budget`, `exit_tp1` a `exit_hold` s naměřeným bid a `pnl_usd`, `gaps`); schéma se tím nemění. `image_path` a `image_bytes` zapisuje API s PNG plánu (F4b #1744, kap. 5): cesta `scenarios/QQQ/{den}/plan-{id}-{stav}.png` a velikost pro hlídání místa. Sloupec `image_bytes` přidá dopředná migrace v `ensure_schema` (`ALTER TABLE … ADD COLUMN`, výchozí 0), proto před nasazením F4b záloha PG. `live_alerts` (JSON, NULL = žádný) nese odeslané přechody živého stavu `[{event, ts, sent_at, final}]` (F3b #1757, `claim_live_alert`, kap. 5). Přidá ho táž dopředná migrace, proto před nasazením F3b záloha PG. API ho přepošle beze změny v `GET /option-plans` (F4d #1841). Tabulku zakládá engine při startu (`ensure_schema`), před prvním nasazením záloha PG. API ji čte (`GET /option-plans`, kap. 7) a zapisuje jen sloupce PNG; `ensure_schema` volá i API při prvním dotazu, kdyby startovalo před enginem |
 | `daily_setup_bars` | Denní bary denního setupu „Slabý závěr“ (#2055, ADR-0064 bod 7), PK (`symbol`, `day`): řádek za každý uzavřený obchodní den. Ceny `open`/`high`/`low`/`close` jsou upravené o mezery rollů (`gap_sum` = součet mezer v minutě závěru, skutečný závěr = `close + gap_sum`); `minutes`, `excluded` (minuty vyřazené při ověření rollu), `first_ts`, `close_ts`, `incomplete`, `computed_at`. Den bez baru (mezera dat) má pole baru NULL. Bez delete API; uzavřený den se nepřepisuje |
-| `daily_setup_trades` | Signály a obchody denního setupu, PK (`variant`, `definition`, `symbol`, `signal_day`): `decided_at` = čas uzavření dne signálu (NULL = zpětný dopočet před prvním během úlohy), `ibs`, `atr`, `stop`, `status` (`pending` čeká na vstupní minutu, `open`, `closed`, `unfilled`), `entry_ts`/`entry`/`cost`, `exit_ts`/`exit`, `reason` (obchod `stop`/`rule`/`time`; neprovedený signál `late`/`missing`/`stop`, u něj je `entry_ts` vstupní minuta a `entry` její open jen u důvodu `stop`), `rolls` JSON (hranice rollů uvnitř obchodu), `computed_at`. Ceny jsou upravené; USD a R se neukládají, počítají se při čtení z `compute/daily_setups`. Řádek se mění jen dopředu (`pending` → `open` → `closed`), skončený a neprovedený nikdy |
+| `daily_setup_trades` | Signály a obchody denního setupu, PK (`variant`, `definition`, `symbol`, `signal_day`): `decided_at` = čas uzavření dne signálu (NULL = zpětný dopočet před prvním během úlohy), `ibs`, `atr`, `stop`, `status` (`pending` čeká na vstupní minutu, `open`, `closed`, `unfilled`), `entry_ts`/`entry`/`cost`, `exit_ts`/`exit`, `reason` (obchod `stop`/`rule`/`time`; neprovedený signál `late`/`missing`/`stop`, u něj je `entry_ts` vstupní minuta a `entry` její open jen u důvodu `stop`), `rolls` JSON (hranice rollů uvnitř obchodu), `positioning` JSON (kontext positioningu signálu pro pravidla v2, #2126: `close` = závěr dne signálu ve skutečné ceně, `rules` s klíči `v2_gamma`, `v2_put_wall`, `v2_max_pain` a u každého `definition`, `state` `holds`/`fails`/`no_data`, `reason` u `no_data`, `values` = přečtené hodnoty, `row_ts` = štítek přečteného řádku, `read_at` = čas přečtení archivu OI; zapisuje se s novým řádkem a nemění se), `computed_at`. Ceny jsou upravené; USD a R se neukládají, počítají se při čtení z `compute/daily_setups`. Řádek se mění jen dopředu (`pending` → `open` → `closed`), skončený a neprovedený nikdy |
 | `daily_setup_rolls` | Přepnutí kontraktu pro denní setup, PK (`symbol`, `new_contract` = kontraktní měsíc `YYYYMM`): `old_contract` (NULL = výchozí stav, ne přepnutí), `detected_at`, `boundary_ts` a `gap` (první minuta nového kontraktu a mezera; zapisují se spolu), `excluded` JSON (vyřazené minuty), `assigned` JSON (úseky přiřazených minut ověřených dnů: kontrakt, počet, první minuta; ověření dalšího dne z nich pokračuje), `verified_through` (poslední ověřený den), `verified_at` (konec ověřování; hranice a mezera se potom nemění), `halt_reason` (proč záznam stojí; úloha ho sama nemaže). Řádek zapisuje úloha denního setupu: zjištění přepnutí a výsledek ověření každého dne spolu s jeho uzavřením, jednou transakcí (#2056); prosincové přepnutí 2026 doplní engine při zavedení schématu. Bez delete API |
 | `daily_setup_state` | Stav řady denního setupu, PK `symbol`; není to záznam, přepisuje se: `started_at` (první běh úlohy, zapisuje se jednou), `closed_day` a `checkpoint` JSON (stav po posledním uzavřeném dni, ze kterého úloha po restartu pokračuje), `status` (`running`/`waiting`/`halted`), `reason` a `detail` (důvod čekání nebo stání), `evaluated_to` (poslední vyhodnocená minuta), `preview` JSON (prozatímní řádek neuzavřeného dne), `updated_at` |
 | `watchlist`, `alerts`, `annotations`, `settings` | CRUD přes API |

@@ -5,7 +5,8 @@
 - `daily_setup_bars`: řádek za každý uzavřený obchodní den a symbol. Ceny jsou upravené
   (`compute/daily_setups`); den bez baru (mezera dat) má ceny NULL.
 - `daily_setup_trades`: řádek za signál (varianta × verze definice × symbol × den signálu),
-  obchod i neprovedený signál.
+  obchod i neprovedený signál. Nese i kontext positioningu signálu (#2126): závěr dne a stav
+  tří podmínek pravidel v2. Zapisuje se s řádkem při uzavření dne signálu a potom se nemění.
 - `daily_setup_rolls`: přepnutí kontraktu s hranicí, mezerou a vyřazenými minutami. Řádek
   zapisuje zjištění přepnutí (`record_contract`); výsledek ověření dne se zapisuje s uzavřením
   téhož dne jednou transakcí (`close_day`). Po konci ověřování se hranice a mezera nemění.
@@ -43,6 +44,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection, Engine
 
+from gexlens_engine.compute.daily_setup_positioning import (
+    DEFINITIONS,
+    Condition,
+    Positioning,
+)
 from gexlens_engine.compute.daily_setup_rolls import Run
 from gexlens_engine.compute.daily_setups import (
     DEFINITION_VERSION,
@@ -111,6 +117,10 @@ daily_setup_trades = Table(
     Column("reason", String(16), nullable=True),
     # Hranice rollů uvnitř obchodu: [[čas ISO, mezera], …]
     Column("rolls", JSON, nullable=False),
+    # Kontext positioningu signálu (pravidla v2, #2126): závěr dne ve skutečné ceně a pro každé
+    # pravidlo verze definice, stav, důvod, přečtené hodnoty a štítek řádku nebo čas přečtení
+    # archivu OI. Zapisuje se jen s novým řádkem
+    Column("positioning", JSON, nullable=False),
     Column("computed_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -326,6 +336,44 @@ def _signal_from_json(data: dict[str, Any]) -> Signal:
         stop=float(data["stop"]),
         decided_at=_parse(data["decided_at"]),
     )
+
+
+def positioning_to_json(positioning: Positioning) -> dict[str, object]:
+    """Kontext positioningu signálu jako JSON; každé pravidlo nese verzi své definice."""
+    return {
+        "close": positioning.close,
+        "rules": {
+            rule: {
+                "definition": DEFINITIONS[rule],
+                "state": condition.state,
+                "reason": condition.reason,
+                "values": None if condition.values is None else dict(condition.values),
+                "row_ts": _iso(condition.row_ts),
+                "read_at": _iso(condition.read_at),
+            }
+            for rule, condition in positioning.conditions.items()
+        },
+    }
+
+
+def positioning_from_json(data: dict[str, Any]) -> Positioning:
+    """Opak `positioning_to_json`; jiná verze definice pravidla je vada záznamu."""
+    conditions: dict[str, Condition] = {}
+    for rule, definition in DEFINITIONS.items():
+        stored = data["rules"][rule]
+        if stored["definition"] != definition:
+            raise ValueError(
+                f"Pravidlo {rule} je v záznamu ve verzi {stored['definition']},"
+                f" kód čte verzi {definition}"
+            )
+        conditions[rule] = Condition(
+            state=stored["state"],
+            reason=stored["reason"],
+            values=stored["values"],
+            row_ts=_parse(stored["row_ts"]),
+            read_at=_parse(stored["read_at"]),
+        )
+    return Positioning(close=float(data["close"]), conditions=conditions)
 
 
 def state_to_json(state: State) -> dict[str, object]:
@@ -617,6 +665,21 @@ class DailySetupRepository:
         with self._engine.connect() as conn:
             return [_trade_from_db(row) for row in conn.execute(stmt)]
 
+    def positioning(self, symbol: str) -> dict[dt.date, Positioning]:
+        """Kontext positioningu signálů v1 symbolu: den signálu → závěr a stav tří podmínek."""
+        table = daily_setup_trades
+        stmt = (
+            select(table.c.signal_day, table.c.positioning)
+            .where(table.c.symbol == symbol)
+            .where(table.c.variant == VARIANT)
+            .where(table.c.definition == DEFINITION_VERSION)
+        )
+        with self._engine.connect() as conn:
+            return {
+                row.signal_day: positioning_from_json(dict(row.positioning))
+                for row in conn.execute(stmt)
+            }
+
     def rolls(self, symbol: str) -> list[RollRow]:
         """Přepnutí kontraktu symbolu vzestupně podle času zjištění."""
         stmt = (
@@ -771,6 +834,7 @@ class DailySetupRepository:
         computed_at: dt.datetime,
         started_at: dt.datetime,
         verification: RollVerification | None = None,
+        positioning: Positioning | None = None,
     ) -> None:
         """Zapíše uzavření dne jednou transakcí: bar, řádky signálů a stav řady po něm.
 
@@ -782,10 +846,22 @@ class DailySetupRepository:
         `verification` je výsledek ověření přepnutí kontraktu pro tento den. Zapisuje se v téže
         transakci: den, který ověření prošel, je vždy i uzavřený, takže po chybě nebo pádu se
         ověří znovu z minut uložených v tu chvíli a nikdy se neuzavře bez ověření.
+
+        `positioning` je kontext positioningu signálu, který tímto dnem vznikl (obchod
+        i neprovedený signál). Zapíše se s jeho novým řádkem a posun řádku dopředu (vstup,
+        výstup) ho nemění. Signál dne bez kontextu a kontext bez signálu dne jsou chyba.
         """
         if result.state.closed != day:
             raise ValueError(f"Výsledek je po dni {result.state.closed}, zapisuje se den {day}")
         rows, known = day_rows(symbol, before, result)
+        signalled = any(row.signal_day == day for row in rows)
+        if signalled != (positioning is not None):
+            raise ValueError(
+                f"{symbol} {day}: signál dne {'je' if signalled else 'není'},"
+                f" kontext positioningu {'chybí' if positioning is None else 'přišel'}"
+            )
+        if any(row.signal_day not in known and row.signal_day != day for row in rows):
+            raise ValueError(f"{symbol} {day}: nový řádek signálu z jiného dne, než se uzavírá")
         with self._engine.begin() as conn:
             if verification is not None:
                 self._save_roll_verification(conn, verification, day)
@@ -811,6 +887,7 @@ class DailySetupRepository:
                             definition=row.definition,
                             symbol=row.symbol,
                             signal_day=row.signal_day,
+                            positioning=positioning_to_json(cast(Positioning, positioning)),
                             **_trade_values(row, computed_at),
                         )
                     )

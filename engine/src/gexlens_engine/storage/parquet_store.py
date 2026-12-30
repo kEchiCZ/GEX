@@ -1932,6 +1932,34 @@ def read_last_pipeline_strikes(
     return tuple(sorted({float(k) for k in strikes.to_pylist() if k is not None}))
 
 
+def read_levels_partition(
+    derived_dir: Path, symbol: str, expiry: str, day: dt.date
+) -> list[LevelsRow] | None:
+    """Řádky `levels` řetězu z partice UTC dne `day` v pořadí zápisu; None = partice není.
+
+    Hodnota, kterou řádek nenese, je None (i `total_gex`). Blokující čtení.
+    """
+    path = derived_dir / symbol / expiry / "levels" / f"{day.isoformat()}.parquet"
+    if not path.exists():
+        return None
+    table = pq.read_table(path, columns=LEVELS_SCHEMA.names)
+    return [LevelsRow(**row) for row in table.to_pylist()]
+
+
+def read_features_max_pain(
+    derived_dir: Path, symbol: str, expiry: str, day: dt.date
+) -> list[tuple[dt.datetime, float | None]] | None:
+    """Štítek minuty a max pain řádků logu `features` expirace z partice UTC dne `day`,
+    v pořadí zápisu; None = partice není. Blokující čtení.
+    """
+    path = derived_dir / symbol / "features" / f"{day.isoformat()}.parquet"
+    if not path.exists():
+        return None
+    table = pq.read_table(path, columns=["ts", "expiry", "max_pain"])
+    mine = table.filter(pc.equal(table.column("expiry"), expiry))
+    return [(row["ts"], row["max_pain"]) for row in mine.to_pylist()]
+
+
 def read_session_features(
     derived_dir: Path, symbol: str, expiry: str, *, start: dt.datetime, end: dt.datetime
 ) -> list[FeatureRow]:

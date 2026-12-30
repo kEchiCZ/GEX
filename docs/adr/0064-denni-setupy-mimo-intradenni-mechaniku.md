@@ -36,6 +36,14 @@
   - 26. 12. 2026, cesta ven ze stojícího záznamu (bod 5; zapsáno po fázi 2c): „A“ na otázku
     „Mám u stojícího záznamu nechat variantu A?“ (#2039 Rozhodnuto 26. 12., znění otázky
     issuecomment-8083902206, zápis odpovědi issuecomment-8090322963).
+  - 28. 12. 2026, podoba záznamu kontextu positioningu (bod 7; zapsáno s fází 4d, #2126):
+    vlastník nerozhodoval, zadání #2126 nechává schéma na session. Session zvolila jeden sloupec
+    JSON u řádku signálu v1.
+  - 30. 12. 2026, jak se pozná, že řetěz archivu OI a závěr dne jsou z různých kontraktů
+    (bod 7; čtení session k potvrzenému čtení 3 z 28. 12., zapsáno s fází 4d, #2126): „Ano“ na
+    otázku „Mám u archivu OI nechat variantu A a PR #2131 po zeleném CI sloučit?“. Varianta A:
+    hranice rollu po začátku UTC dne klíče archivu a nejpozději na závěrečné minutě (#2039
+    Rozhodnuto 30. 12., znění variant issuecomment-8165533949).
 - **Datum:** 2026-12-18, přijato 2026-12-19
 - **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
   (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
@@ -607,7 +615,8 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
     uzavření, stav (čeká, otevřený, skončený, neprovedený), stop, čas a cena vstupu, čas a cena
     výstupu, důvod (u neprovedeného signálu důvod, proč nevstoupil), mezery rollů uvnitř obchodu,
     náklad, kontext (IBS, ATR, stav positioningu u signálu pro v2) a čas výpočtu. USD a R řádek
-    nenese: počítají je při čtení tytéž čisté funkce z uložených polí (bod 1).
+    nenese: počítají je při čtení tytéž čisté funkce z uložených polí (bod 1). Stav positioningu
+    popisuje odstavec „Kontext positioningu signálu“ níže.
   - přepnutí kontraktu (`daily_setup_rolls`): symbol, starý a nový kontrakt, čas zjištění
     a výsledek ověření: hranice (první minuta nového kontraktu), mezera, vyřazené minuty, úseky
     přiřazených minut ověřených dnů, poslední ověřený den a čas konce ověření, nebo důvod, proč
@@ -618,6 +627,45 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
     posledním uzavřeném dni, ze kterého úloha po restartu pokračuje, čas prvního běhu úlohy,
     stav symbolu pro blok (běží, čeká, stojí s důvodem), čas poslední vyhodnocené minuty a náhled
     neuzavřeného dne.
+- **Kontext positioningu signálu** (pravidla v2, fáze 4d #2126). Zadání #2126 nechalo podobu
+  záznamu na session; volba vlastníka to není:
+
+  | Varianta | + | − |
+  |---|---|---|
+  | **A jeden sloupec JSON `positioning` u řádku signálu v1 (zvoleno session 28. 12.)** | kontext vzniká s řádkem signálu jednou transakcí a nikdy se nemění, takže má stejný klíč i životní cyklus jako řádek; posun řádku (vstup, výstup) na sloupec nesahá | hodnoty nejsou sloupce, dotaz na ně jde přes JSON |
+  | B vlastní tabulka kontextu | hodnoty jako sloupce | druhá tabulka se stejným klíčem a druhý zápis v transakci bez přínosu: čte se vždy spolu s řádkem signálu |
+  | C vlastní řádky obchodů pro každé pravidlo | karty pravidel čtou řádky přímo | obchod pravidla je tentýž obchod v1 (bod 2), takže by týž vstup, stop a výstup byl uložený čtyřikrát a posouval se čtyřmi zápisy; signál „bez dat“ a neprovedený signál by řádek pravidla neměl |
+
+  Zvoleno A, přesně:
+
+  - Sloupec nese závěr dne signálu ve skutečné ceně a pro každé ze tří pravidel verzi definice,
+    stav (platí, neplatí, bez dat), důvod stavu „bez dat“, přečtené hodnoty a štítek přečteného
+    řádku, u max pain z archivu OI čas přečtení. Má ho každý signál v1, obchod i neprovedený.
+  - Zapisuje se jen s novým řádkem signálu při uzavření dne signálu. Signál dne bez kontextu
+    a kontext bez signálu dne úložiště odmítne a nezapíše nic.
+  - Pravidla v2 vlastní řádky obchodů nemají. Karty pravidel a srovnání vzalo × vynechalo × bez
+    dat počítá při čtení čistá funkce z řádků v1 a z jejich kontextu (fáze 4e #2127, bod 1).
+  - **Archiv OI se čte před časem uzavření dne.** Úloha ho u dne s časem uzavření přečte hned po
+    minutách, zapíše si čas přečtení a teprve potom přečte hodiny pro čas uzavření dne; čas
+    přečtení je tak vždy dřívější. Čte ho u každého takového dne, i když signál nevznikne
+    (jeden dotaz na den a symbol, při čekání na ověření rollu v každém průchodu znovu): jestli
+    signál vznikne, je známo až po výpočtu, který čas uzavření potřebuje.
+  - **Řetěz archivu OI a závěr z různých kontraktů.** Archiv štítek minuty nemá: pod klíčem dne
+    drží, co pipeline zapsala od začátku UTC dne, a pipeline sleduje jen řetězy svého kontraktu
+    (ADR-0039 bod 1). Stav je proto „bez dat“, když hranice rollu leží po začátku UTC dne klíče
+    a nejpozději na závěrečné minutě (restart v den rollu před settle: ranní zápis je ze
+    starého kontraktu, závěr z nového). Roll po závěrečné minutě a roll z dřívějšího dne nechávají
+    řetěz i závěr na témže kontraktu. Kalendář expirací se k tomu nečte: řetěz 3. pátku kvartálu
+    sleduje pipeline po rollu jako sérii nového kontraktu (17. 12. 2026 archiv nese řetěz
+    `20261218` v sériích EW3 a QN3, zapsaných ten den). U řádků `levels` a logu `features`
+    platí znění definice v2: hranice rollu mezi štítkem řádku a závěrečnou minutou.
+  - **Pořadí důvodů stavu „bez dat“** je pořadí tabulky definice v2: zdroj chybí, žádný řádek,
+    starý řádek, prázdný profil, řádek bez úrovně, hranice rollu; u archivu nejdřív archiv bez
+    řetězu, potom roll. Stav je stejný, liší se jen uložený důvod. NaN a nekonečno v partici se
+    berou jako chybějící hodnota. U logu `features` důvod „řetěz se nesleduje“ nevzniká: log
+    složku řetězu nemá a chybějící řetěz dá „žádný řádek“.
+  - Chyba čtení vstupů (PG, partice) je chyba symbolu: den se neuzavře a další běh to zkusí
+    znovu (bod 9).
 - **Klíče:** bar = symbol × obchodní den; obchod = varianta × verze definice × symbol × den signálu;
   přepnutí = symbol × nový kontrakt. Zápis jen když řádek chybí. Co uzavření dne zapsalo, se
   nemění: uzavřený obchod vůbec, otevřený jen dopředu (výstup). Den se zapisuje jednou transakcí
@@ -799,7 +847,8 @@ celého úseku dne (níže).
   z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055)
-  a zjištění s ověřením rollu od fáze 2c (#2056) a čtecí endpoint od fáze 3a (#2057);
+  a zjištění s ověřením rollu od fáze 2c (#2056), čtecí endpoint od fáze 3a (#2057) a stav
+  podmínek pravidel v2 od fáze 4d (#2126);
   uživatelský manuál (#628) popisuje záložku od fáze 3b (#2113).
 
 ## Zamítnuto a mimo rozsah (YAGNI)

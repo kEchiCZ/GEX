@@ -24,6 +24,7 @@ from sqlalchemy.engine import Engine
 from test_daily_setups import M, et, flat
 
 from gexlens_engine.background import BackgroundJob
+from gexlens_engine.compute import daily_setup_positioning as dp
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.marketclock import is_market_closed
 from gexlens_engine.compute.settle import (
@@ -44,6 +45,7 @@ from gexlens_engine.daily_setups import (
     DailySetupJob,
     MinuteReader,
     PipelineView,
+    PositioningInputs,
     another_pass_before,
     micro_fee_at,
     partition_reader,
@@ -191,6 +193,19 @@ def add_roll(db: Engine, symbol: str = "ES", **values: object) -> None:
         conn.execute(insert(daily_setup_rolls).values(**row))
 
 
+class NoPositioning:
+    """Vstupy pravidel v2, které nic nenesou: žádný řetěz, žádný log, prázdný archiv OI."""
+
+    def levels(self, symbol: str, expiry: dt.date, utc_day: dt.date) -> dp.MissingSource:
+        return "no_chain"
+
+    def max_pain_log(self, symbol: str, expiry: dt.date, utc_day: dt.date) -> dp.MissingSource:
+        return "no_partition"
+
+    def oi(self, symbol: str, expiry: dt.date, day: dt.date) -> dict[tuple[float, str], float]:
+        return {}
+
+
 def make_job(
     tmp_path: Path,
     clock: Clock,
@@ -198,10 +213,12 @@ def make_job(
     *,
     reader: MinuteReader | None = None,
     symbols: Sequence[str] = ("ES",),
+    positioning: PositioningInputs | None = None,
 ) -> DailySetupJob:
     return DailySetupJob(
         make_repository(db),
         read_minutes=reader or partition_reader(tmp_path),
+        positioning=positioning or NoPositioning(),
         fee_at=lambda _ts: FEE,
         clock=clock,
         symbols=symbols,
@@ -742,13 +759,15 @@ def test_snimek_pipeline_nese_stav_doplneni_a_kontraktni_mesic() -> None:
 
 
 # ── čas uzavření dne ─────────────────────────────────────────────────────────
-def prepared(tmp_path: Path, clock: Clock) -> tuple[Engine, DailySetupJob]:
+def prepared(
+    tmp_path: Path, clock: Clock, positioning: PositioningInputs | None = None
+) -> tuple[Engine, DailySetupJob]:
     """Historie uzavřená prvním během úlohy v čase `clock`; další dny se uzavírají s časem."""
     write_history(tmp_path)
     db = make_db(tmp_path)
     make_repository(db)
     add_roll(db)
-    job = make_job(tmp_path, clock, db)
+    job = make_job(tmp_path, clock, db, positioning=positioning)
     job.run(views(ES=True))
     assert [row["day"] for row in bars_of(db)] == HISTORY
     return db, job
