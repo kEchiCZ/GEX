@@ -18,6 +18,10 @@ from test_daily_setup_job import (
     BASE,
     FEE,
     FRI_27,
+    LAST,
+    ROLL_GAP,
+    ROLL_TS,
+    SCRIPT,
     WEAK,
     Clock,
     add_roll,
@@ -26,6 +30,8 @@ from test_daily_setup_job import (
     make_db,
     make_job,
     make_repository,
+    script_minutes,
+    trades_of,
     utc,
     views,
     write_history,
@@ -45,6 +51,7 @@ from gexlens_engine.compute import daily_setup_positioning as dp
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.compute.settle import previous_trading_session
 from gexlens_engine.daily_setups import StoredPositioning, partition_reader
+from gexlens_engine.storage.daily_setups_store import rows_after
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 MINUTE = dt.timedelta(minutes=1)
@@ -90,12 +97,13 @@ def at(day: dt.date, clock: tuple[int, int]) -> dt.datetime:
     return dt.datetime(day.year, day.month, day.day, *clock, tzinfo=dt.UTC)
 
 
-def write_atr_history(derived: Path, first: dt.date) -> None:
-    """Dvacet obchodních dnů před `first` s barem `BASE`: jen historie ATR."""
+def write_atr_history(derived: Path, first: dt.date, *, skip: dt.date | None = None) -> None:
+    """Dvacet obchodních dnů před `first` s barem `BASE`: jen historie ATR; `skip` bez minut."""
     day = first
     for _ in range(ds.ATR_BARS):
         day = previous_trading_session(day)
-        write_minutes(derived, "ES", day_minutes(day, *BASE))
+        if day != skip:
+            write_minutes(derived, "ES", day_minutes(day, *BASE))
 
 
 def write_scenario(
@@ -243,7 +251,12 @@ def test_vypis_nese_obchody_skupiny_duvody_a_hranici_dat(mod: Any, tmp_path: Pat
     assert "v2_max_pain: bez dat: řádek starší než 15 minut" in text
     assert "v2_put_wall: bez dat: řetěz se nesleduje" in text
     assert "Na hranici dat (bez výsledku, do skupin se nepočítá):" in text
-    assert "2026-11-24: otevřený obchod, vstup 2026-11-24 23:00 za 4725.00" in text
+    # Bar 25. 11. má IBS 0,86: výstup pravidlem je rozhodnutý, plnil by se až po konci dat
+    assert (
+        "2026-11-24: otevřený obchod, vstup 2026-11-24 23:00 za 4725.00, stop 4586.25;"
+        " výstup (pravidlo) je rozhodnutý a plnil by se po konci dat"
+    ) in text
+    assert "první den s 21 bary (dřív signál vzniknout nemůže): 2026-11-16" in text
     gamma = text[text.index("    v2_gamma (verze definice 1):") :]
     assert "vzalo: počet 1, ziskových 1, ΣR +0.41, průměr R +0.41, +221.28 $ (2026-11-16)" in gamma
     assert "vynechalo: počet 1, ziskových 0," in gamma
@@ -322,13 +335,13 @@ def test_hranice_ktera_nesedi_s_daty_beh_zastavi(mod: Any, tmp_path: Path) -> No
 
 def test_hranice_rollu_mezi_radkem_a_zaverem_da_bez_dat(mod: Any, tmp_path: Path) -> None:
     write_scenario(tmp_path, MON_16)
-    read = partition_reader(tmp_path)
     # Hranice mezi závěrečnou minutou (20:59 UTC) a řádky z konce obchodování (21:59 UTC)
-    boundaries = [ds.RollBoundary(at(MON_16, (21, 30)), 50.0)]
-    bar = ds.build_daily_bar(MON_16, read("ES", *ds.day_segment(MON_16)), boundaries)
-    assert bar is not None and bar.close_ts == at(MON_16, (20, 59))
-    context = mod.positioning_of(tmp_path, "ES", MON_16, bar, boundaries)
-    assert context.close == 4955.0
+    roll = at(MON_16, (21, 30))
+    write_minutes(tmp_path, "ES", [flat(roll, 4955.0 + 50.0)])
+    run = mod.run_symbol(tmp_path, "ES", MON_16, MON_16, [roll], FEE)
+    assert run.boundaries == (ds.RollBoundary(roll, 50.0),)
+    context = run.signals[MON_16]
+    assert context.close == 4955.0  # závěrečná minuta je ze starého kontraktu
     gamma, wall, pain = (context.conditions[rule] for rule in dp.RULES)
     assert (gamma.state, gamma.reason) == ("no_data", "roll")
     assert (pain.state, pain.reason) == ("no_data", "roll")
@@ -336,6 +349,104 @@ def test_hranice_rollu_mezi_radkem_a_zaverem_da_bez_dat(mod: Any, tmp_path: Path
     assert mod.describe_condition(dp.GAMMA, gamma).startswith(
         "bez dat: hranice rollu mezi řádkem a závěrem (flip 4900.00"
     )
+
+
+def test_mezera_rollu_je_open_hranicni_minuty_minus_close_posledni_minuty(mod: Any) -> None:
+    boundary = utc(2026, 11, 19, 23)
+    stored = [
+        M(boundary - 61 * MINUTE, 99.0, 101.0, 98.0, 100.0),
+        M(boundary, 101.1, 103.0, 100.9, 102.5),
+    ]
+
+    def read(_symbol: str, start: dt.datetime, end: dt.datetime) -> list[M]:
+        return [minute for minute in stored if start <= minute.ts < end]
+
+    roll = mod.measure_roll(read, "ES", boundary)
+    assert roll.boundary.ts == boundary and roll.boundary.gap == pytest.approx(1.1)
+    assert (roll.last_ts, roll.last_close, roll.first_open) == (
+        boundary - 61 * MINUTE,
+        100.0,
+        101.1,
+    )
+    assert ds.bar_start(dt.date(2026, 9, 17)) == mod.SEPTEMBER_2026_ROLL
+    assert ds.first_scheduled_minute(dt.date(2026, 9, 17)) == mod.SEPTEMBER_2026_ROLL
+
+
+def test_neprovedene_signaly_den_bez_baru_a_neuplny_bar(mod: Any, tmp_path: Path) -> None:
+    write_atr_history(tmp_path, MON_16)
+    write_minutes(tmp_path, "ES", day_minutes(MON_16, *WEAK))  # signál 1, stop 4852,5
+    # Vstupní minuta otevře pod stopem: neprovedený signál
+    write_minutes(tmp_path, "ES", day_minutes(TUE_17, 4500.0, 4760.0, 4490.0, 4750.0))
+    write_minutes(tmp_path, "ES", day_minutes(WED_18, 4750.0, 4760.0, 4690.0, 4695.0))  # signál 2
+    # Vstupní minuta chybí: bar čtvrtka začíná o minutu později, je neúplný a dá signál 3
+    thursday = day_minutes(THU_19, 4700.0, 4730.0, 4680.0, 4685.0)
+    late = flat(ds.first_scheduled_minute(THU_19) + MINUTE, 4700.0)
+    write_minutes(tmp_path, "ES", [late, *thursday[1:]])
+    # Pátek 20. 11. nemá žádnou minutu: den bez baru, signál 3 nemá kde vstoupit
+    run = mod.run_symbol(tmp_path, "ES", MON_16, FRI_20, [], FEE)
+    assert run.trades == []
+    assert [(u.signal.day, u.reason) for u in run.unfilled] == [
+        (MON_16, "stop"),
+        (WED_18, "missing"),
+        (THU_19, "missing"),
+    ]
+    assert run.no_bar == (FRI_20,)
+    assert [bar.day for bar in run.bars if bar.incomplete] == [THU_19]
+    assert run.final.trade is None and run.final.signal is None
+    for rule in dp.RULES:
+        assert grouped(mod, run, rule) == {"holds": [], "fails": [], "no_data": []}
+    text = "\n".join(mod.report(run))
+    assert "dny bez baru: 2026-11-20" in text
+    assert "neúplné bary: 2026-11-19" in text
+    assert "signály v1: 3, uzavřené obchody: 0, neprovedené signály: 3" in text
+    assert "v1 celkem: počet 0" in text
+    assert "Obchody v1 (den signálu; časy UTC, ceny skutečné):\n    žádný" in text
+    assert (
+        "2026-11-16: open na stopu nebo pod ním, vstupní minuta 2026-11-16 23:00,"
+        " open 4500.00, stop 4852.50"
+    ) in text
+    assert "2026-11-18: vstupní minuta chybí, vstupní minuta 2026-11-18 23:00, stop" in text
+    assert "IBS 0.100, ATR 64.25, bar dne neúplný" in text
+    assert "Na hranici dat" not in text
+    assert "vzalo: počet 0\n" in text
+
+
+def test_den_bez_baru_v_historii_odsune_prvni_signal(mod: Any, tmp_path: Path) -> None:
+    missing = dt.date(2026, 11, 4)
+    write_atr_history(tmp_path, MON_16, skip=missing)
+    write_minutes(tmp_path, "ES", day_minutes(MON_16, *WEAK))  # slabý závěr, ale jen 20 barů
+    write_minutes(tmp_path, "ES", day_minutes(TUE_17, *WEAK))  # 21. bar: signál
+    run = mod.run_symbol(tmp_path, "ES", MON_16, TUE_17, [], FEE)
+    assert run.no_bar == (missing,)
+    assert mod.first_day_with_atr(run) == TUE_17
+    assert sorted(run.signals) == [TUE_17]
+    text = "\n".join(mod.report(run))
+    assert "dny bez baru: 2026-11-04" in text
+    assert "první den s 21 bary (dřív signál vzniknout nemůže): 2026-11-17" in text
+
+
+def test_main_nejdriv_pocita_vsechny_instrumenty_a_potom_tiskne(
+    mod: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_scenario(tmp_path)
+    argv = ["describe", "--derived-dir", str(tmp_path), "--from", "2026-11-16", "--symbols", "ES"]
+    monkeypatch.setattr(sys, "argv", argv)
+    mod.main()
+    out = capsys.readouterr().out
+    # Výchozí poslední den je hranice dat, poplatek mikra je z výchozích parametrů
+    assert "obchodní dny 2026-11-16 až 2026-11-25; definice v1 verze 1" in out
+    assert "v2_gamma verze 1, v2_put_wall verze 1, v2_max_pain verze 1" in out
+    assert "== ES: obchodní dny 2026-11-16 až 2026-11-25 (8 dnů)" in out
+    assert "náklad obchodu 3.72 $" in out
+    assert "roll: v čteném období žádná hranice" in out  # zářijová hranice leží před obdobím
+    # NQ bary nemá: běh skončí chybou dřív, než se cokoli vytiskne
+    monkeypatch.setattr(sys, "argv", [*argv, "NQ"])
+    with pytest.raises(SystemExit, match="složka barů"):
+        mod.main()
+    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(sys, "argv", [*argv[:-2], "--to", "2026-11-27"])
+    with pytest.raises(SystemExit, match="2026-11-25"):
+        mod.main()
 
 
 def test_patek_cte_retez_dalsiho_obchodniho_dne_pres_vikend_a_svatek(
@@ -403,3 +514,30 @@ def test_stav_podminek_s_hranici_rollu_je_stejny_jako_v_uloze(mod: Any, tmp_path
     bar = ds.build_daily_bar(FRI_27, read("ES", *ds.day_segment(FRI_27)), boundaries)
     assert bar is not None
     assert mod.positioning_of(tmp_path, "ES", FRI_27, bar, boundaries) == stored
+
+
+def test_obchody_jsou_stejne_jako_ve_zpetnem_dopoctu_ulohy(
+    mod: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Scénář testu úlohy: výstup pravidlem, časem i stopem, open pod stopem, chybějící vstupní
+    # minuta, obchod přes hranici rollu a čekající signál. Hraniční minuta musí být uložená
+    write_history(tmp_path)
+    for day in SCRIPT:
+        write_minutes(tmp_path, "ES", script_minutes(day))
+    write_minutes(tmp_path, "ES", [flat(ROLL_TS, SCRIPT[dt.date(2026, 12, 10)][3] + ROLL_GAP)])
+    db = make_db(tmp_path)
+    make_repository(db)
+    add_roll(db, gap=ROLL_GAP)
+    make_job(tmp_path, Clock(after_decision(LAST)), db).run(views(ES=True))
+    stored = trades_of(db)
+    assert {row.status for row in stored} == {"closed", "unfilled", "pending"}
+
+    # Dny jsou vymyšlené, proto test hranici dat posouvá; skutečná data po 25. 11. skript nečte
+    monkeypatch.setattr(mod, "MEASURED_END", LAST)
+    run = mod.run_symbol(tmp_path, "ES", FRI_27, LAST, [ROLL_TS], FEE)
+    assert run.boundaries == (ds.RollBoundary(ROLL_TS, ROLL_GAP),)
+    rows = rows_after("ES", run.final, run.outcomes)
+    assert sorted(rows, key=lambda row: row.signal_day) == sorted(
+        stored, key=lambda row: row.signal_day
+    )
+    assert any(row.rolls for row in rows)

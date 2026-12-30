@@ -7,12 +7,18 @@ které vzalo, vynechalo a u kterých data chyběla, s počtem, ΣR, průměrem R
 **Běh je popis, ne kritérium.** Pravidla se podle něj nemění; úprava je nová verze definice
 s vlastní řadou (`docs/research/2039-denni-setup-slaby-zaver-v2.md`, oddíl Co se nesmí).
 
-    uv run python scripts/describe_v2_rules_2059.py
+    uv run python scripts/describe_v2_rules_2059.py --derived-dir data/derived
+
+Ve worktree bez vlastních dat se pouští interpretem hlavního checkoutu s `PYTHONPATH` na
+zdrojáky worktree a s `--derived-dir` na `data/derived` hlavního checkoutu; příkaz běhu je
+v dokumentu.
 
 - **Stejné funkce jako engine.** Obchody v1 počítá `compute/daily_setups` (`build_daily_bar`,
   `evaluate_day`) z minut čtených čtečkou úlohy (`daily_setups.partition_reader`). Stav podmínek
   počítá `compute/daily_setup_positioning` z řádků `read_levels_partition`
-  a `read_features_max_pain`. Vzorec ani pravidlo čtení se tu neopakuje.
+  a `read_features_max_pain`. Vzorce se tu neopakují. Které řádky se čtou (`levels_rows`,
+  `max_pain_rows`, `positioning_of`), je tu zapsané podruhé podle `StoredPositioning` a větve
+  logu v `DailySetupJob._conditions`; shodu s úlohou hlídá test.
 - **Dny se uzavírají bez času uzavření**, jako zpětný dopočet: signál se bere jako včasný
   a max pain se čte z logu `features` (definice v2, oddíl `v2_max_pain`). Archiv OI skript
   nečte.
@@ -24,6 +30,9 @@ s vlastní řadou (`docs/research/2039-denni-setup-slaby-zaver-v2.md`, oddíl Co
   (16. 9. ve 22:00 UTC) a mezera se měří ze sousedních uložených minut přes denní pauzu
   (`open` hraniční minuty − `close` poslední minuty před ní), ne z historie obou kontraktů
   jako v úloze enginu. Skok mimo pásmo 0,6 až 1,6 % ceny běh zastaví.
+- **Vyřazené minuty skript nezjišťuje.** Ověření uložených minut proti historii obou kontraktů
+  (definice v1, oddíl Ceny přes roll) dělá jen úloha enginu. Tady se každá uložená minuta
+  bere jako minuta kontraktu své strany hranice.
 - **Náklad obchodu** je z výchozích parametrů (`SetupParams`), verze parametrů v PG se nečtou.
 - Ceny ve výpisu jsou skutečné ceny minuty (upravená cena + součet mezer rollů v tu minutu);
   R a USD se počítají v upravených cenách.
@@ -168,7 +177,19 @@ def positioning_of(
     return dp.Positioning(close, {dp.GAMMA: gamma, dp.PUT_WALL: put_wall, dp.MAX_PAIN: max_pain})
 
 
-def measure_roll(read: MinuteReader, symbol: str, boundary: dt.datetime) -> ds.RollBoundary:
+@dataclass(frozen=True)
+class MeasuredRoll:
+    """Hranice rollu a minuty, ze kterých je její mezera změřená."""
+
+    boundary: ds.RollBoundary
+    #: Poslední uložená minuta před hranicí a její close
+    last_ts: dt.datetime
+    last_close: float
+    #: Open hraniční minuty
+    first_open: float
+
+
+def measure_roll(read: MinuteReader, symbol: str, boundary: dt.datetime) -> MeasuredRoll:
     """Hranice rollu s mezerou ze sousedních uložených minut.
 
     Mezera je `open` hraniční minuty − `close` poslední uložené minuty před ní. Obsahuje tedy
@@ -190,7 +211,7 @@ def measure_roll(read: MinuteReader, symbol: str, boundary: dt.datetime) -> ds.R
             f"{symbol}: na hranici rollu {boundary:%Y-%m-%d %H:%M} UTC je skok {ratio:+.2%},"
             f" čekáno +{ROLL_MIN:.1%} až +{ROLL_MAX:.1%}; hranice nesedí s daty"
         )
-    return ds.RollBoundary(boundary, gap)
+    return MeasuredRoll(ds.RollBoundary(boundary, gap), last_old.ts, last_old.close, first[0].open)
 
 
 @dataclass(frozen=True)
@@ -201,7 +222,8 @@ class SymbolRun:
     #: Obchodní dny s rozhodnutím a první den historie ATR
     days: tuple[dt.date, ...]
     history_from: dt.date
-    boundaries: tuple[ds.RollBoundary, ...]
+    #: Hranice rollů v čteném období s podklady měření mezery
+    rolls: tuple[MeasuredRoll, ...]
     #: Náklad obchodu 1 mikra v USD
     cost: float
     #: Bary všech dnů včetně historie ATR; den bez baru je v `no_bar`
@@ -213,6 +235,10 @@ class SymbolRun:
     outcomes: tuple[ds.Trade | ds.UnfilledSignal, ...]
     #: Stav po posledním dni: obchod otevřený na hranici dat nebo signál čekající na vstup
     final: ds.State
+
+    @property
+    def boundaries(self) -> tuple[ds.RollBoundary, ...]:
+        return tuple(roll.boundary for roll in self.rolls)
 
     @property
     def trades(self) -> list[ds.Trade]:
@@ -245,14 +271,17 @@ def run_symbol(
     days = ds.trading_days(first, last)
     if not days:
         raise SystemExit(f"Mezi {first} a {last} není žádný obchodní den")
+    if not (derived / symbol / "bars").is_dir():
+        raise SystemExit(f"{symbol}: složka barů {derived / symbol / 'bars'} neexistuje")
     history_from = days[0]
     for _ in range(ds.ATR_BARS):
         history_from = previous_trading_session(history_from)
     read = partition_reader(derived)
     start, end = ds.day_segment(history_from)[0], ds.bar_end(days[-1])
-    boundaries = tuple(
+    measured = tuple(
         measure_roll(read, symbol, boundary) for boundary in sorted(rolls) if start < boundary < end
     )
+    boundaries = tuple(roll.boundary for roll in measured)
     cost = ds.trade_cost_usd(symbol, micro_fee_usd)
 
     def cost_at(_ts: dt.datetime) -> float:
@@ -293,7 +322,7 @@ def run_symbol(
         symbol=symbol,
         days=tuple(days),
         history_from=history_from,
-        boundaries=boundaries,
+        rolls=measured,
         cost=cost,
         bars=tuple(bars),
         no_bar=tuple(no_bar),
@@ -352,10 +381,28 @@ def describe_condition(rule: str, condition: dp.Condition) -> str:
     return f"{STATES[condition.state]}{detail}"
 
 
+def first_day_with_atr(run: SymbolRun) -> dt.date | None:
+    """První den s rozhodnutím, kdy má řada 21 barů; dřív signál vzniknout nemůže.
+
+    Den bez baru se do ATR nepočítá, takže mezera v historii první možný signál odsune.
+    """
+    with_bar = {bar.day for bar in run.bars}
+    count = sum(1 for bar in run.bars if bar.day < run.days[0])
+    for day in run.days:
+        count += day in with_bar
+        if day in with_bar and count > ds.ATR_BARS:
+            return day
+    return None
+
+
 def _signal_lines(run: SymbolRun, signal: ds.Signal) -> list[str]:
     """Řádky se závěrem dne signálu a stavem tří podmínek."""
     context = run.signals[signal.day]
-    lines = [f"      závěr dne {context.close:.2f}, IBS {signal.ibs:.3f}, ATR {signal.atr:.2f}"]
+    incomplete = any(bar.day == signal.day and bar.incomplete for bar in run.bars)
+    lines = [
+        f"      závěr dne {context.close:.2f}, IBS {signal.ibs:.3f}, ATR {signal.atr:.2f}"
+        + (", bar dne neúplný" if incomplete else "")
+    ]
     lines += [
         f"      {rule}: {describe_condition(rule, context.conditions[rule])}" for rule in dp.RULES
     ]
@@ -364,9 +411,11 @@ def _signal_lines(run: SymbolRun, signal: ds.Signal) -> list[str]:
 
 def _entry_text(run: SymbolRun, trade: ds.Trade) -> str:
     gap = _gap_at(trade.entry_ts, run.boundaries)
+    on_boundary = any(boundary.ts == trade.entry_ts for boundary in run.boundaries)
     return (
-        f"vstup {_stamp(trade.entry_ts)} za {trade.entry + gap:.2f},"
-        f" stop {trade.signal.stop + gap:.2f}"
+        f"vstup {_stamp(trade.entry_ts)} za {trade.entry + gap:.2f}"
+        + (" (hraniční minuta rollu)" if on_boundary else "")
+        + f", stop {trade.signal.stop + gap:.2f}"
     )
 
 
@@ -390,16 +439,23 @@ def report(run: SymbolRun) -> list[str]:
         f" historie ATR od {run.history_from}, 1 {ds.micro_symbol(run.symbol)},"
         f" náklad obchodu {run.cost:.2f} $"
     ]
-    for boundary in run.boundaries:
+    for roll in run.rolls:
+        gap = roll.boundary.gap
         lines.append(
-            f"  roll: hranice {_stamp(boundary.ts)} UTC, mezera {boundary.gap:+.2f} b"
-            " (ze sousedních uložených minut)"
+            f"  roll: hranice {_stamp(roll.boundary.ts)} UTC, mezera {gap:+.2f} b"
+            f" ({gap / roll.last_close:+.2%} ceny) = open hraniční minuty {roll.first_open:.2f}"
+            f" − close poslední minuty před ní {roll.last_close:.2f} ({_stamp(roll.last_ts)} UTC);"
+            " obsahuje i pohyb trhu mezi oběma minutami"
         )
-    if not run.boundaries:
+    if not run.rolls:
         lines.append("  roll: v čteném období žádná hranice")
     incomplete = [bar.day for bar in run.bars if bar.incomplete]
     lines.append(f"  dny bez baru: {', '.join(map(str, run.no_bar)) or 'žádný'}")
     lines.append(f"  neúplné bary: {', '.join(map(str, incomplete)) or 'žádný'}")
+    lines.append(
+        f"  první den s {ds.ATR_BARS + 1} bary (dřív signál vzniknout nemůže):"
+        f" {first_day_with_atr(run) or 'žádný'}"
+    )
     lines.append(
         f"  signály v1: {len(run.signals)}, uzavřené obchody: {len(run.trades)},"
         f" neprovedené signály: {len(run.unfilled)}"
@@ -434,8 +490,14 @@ def report(run: SymbolRun) -> list[str]:
     if open_trade is not None or waiting is not None:
         lines.append("  Na hranici dat (bez výsledku, do skupin se nepočítá):")
     if open_trade is not None:
+        decided = run.final.exit_reason
         lines.append(
             f"    {open_trade.signal.day}: otevřený obchod, {_entry_text(run, open_trade)}"
+            + (
+                f"; výstup ({EXITS[decided]}) je rozhodnutý a plnil by se po konci dat"
+                if decided
+                else ""
+            )
         )
         lines += _signal_lines(run, open_trade.signal)
     if waiting is not None:
@@ -472,14 +534,18 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")  # přesměrovaný výstup na Windows neumí „Σ“
     require_definition(DEFINITION_V2)
     fee = SetupParams().fee_per_micro_contract_usd
+    # Nejdřív výpočet všech instrumentů, potom tisk: chyba u druhého nenechá poloviční výstup
+    runs = [
+        run_symbol(a.derived_dir, symbol, a.start, a.to, [SEPTEMBER_2026_ROLL], fee)
+        for symbol in a.symbols
+    ]
     print(
         f"Popisný běh pravidel v2 denního setupu „Slabý závěr“, obchodní dny {a.start} až {a.to};"
         f" definice v1 verze {ds.DEFINITION_VERSION}, pravidla v2: "
         + ", ".join(f"{rule} verze {version}" for rule, version in dp.DEFINITIONS.items())
     )
     print("Popis, ne kritérium: pravidla se podle tohoto běhu nemění.")
-    for symbol in a.symbols:
-        run = run_symbol(a.derived_dir, symbol, a.start, a.to, [SEPTEMBER_2026_ROLL], fee)
+    for run in runs:
         print()
         print("\n".join(report(run)))
 
