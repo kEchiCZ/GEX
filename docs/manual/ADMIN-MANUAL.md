@@ -1578,6 +1578,10 @@ a píše záznam.
     a tabulky je potřeba založit znovu.
   - Chyba čtení archivu nebo partice je chyba symbolu (`halted` / `error`): den se neuzavře
     a další běh to zkusí znovu.
+  - Popisný běh tří pravidel na historii 20. 7. až 25. 11. 2026 (#2059) proběhl jednou mimo
+    engine: `scripts/describe_v2_rules_2059.py` jen čte `data/derived`, výstup a výhrady jsou
+    v `docs/research/2059-slaby-zaver-v2-popisny-beh.md`. Je to popis, ne kritérium; pravidla
+    se podle něj nemění.
 - **Zpětný dopočet:** po řadě všechny skončené dny bez řádku. Řada začíná 29. 10. 2026 (dvacet
   dnů historie ATR, jen bary), první den s rozhodnutím je 27. 11. 2026. Dny, které skončily před
   prvním během úlohy (`daily_setup_state.started_at`), čas uzavření nemají a jejich signál se
