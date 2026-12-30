@@ -1924,6 +1924,31 @@ tr.setup-after-settle td {
   font-style: italic;
 }
 
+/* Pravidla v2 (#2127): menší dlaždice než karta v1, karta pravidla je popis bez verdiktu */
+.daily-rules > h4 {
+  margin: 16px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.daily-rule .stat {
+  padding: 6px 12px;
+  min-width: 84px;
+}
+
+.daily-rule .stat-value {
+  font-size: 15px;
+}
+
+/* Stav tří podmínek u signálu: řádek na podmínku, text se smí zalomit */
+.daily-conditions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 260px;
+  white-space: normal;
+}
+
 /* Mobil (#1323): buňky Knihovny jako karty místo sloupců — popisek z data-label */
 @media (max-width: 700px) {
   .library-table thead {
@@ -1979,6 +2004,10 @@ tr.setup-after-settle td {
     content: attr(data-label);
     color: var(--text-muted);
     text-align: left;
+  }
+
+  .daily-conditions {
+    min-width: 0;
   }
 
   .stage-option {

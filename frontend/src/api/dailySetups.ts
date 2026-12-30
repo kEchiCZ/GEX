@@ -1,8 +1,8 @@
-/** Denní setupy „Slabý závěr“ (#2113, ADR-0064 bod 1): klient `GET /daily-setups` a texty záložky.
+/** Denní setupy „Slabý závěr“ (#2113, #2127, ADR-0064 bod 1): klient `GET /daily-setups` a texty záložky.
 
-Odpověď nese ES i NQ naráz a není vázaná na zobrazený instrument. Součty karty počítá
-server čistými funkcemi enginu; tady se nic nesčítá, jen se čísla a stavy převádějí na text.
-Tvar zrcadlí `api/src/gexlens_api/daily_setup_routes.py`. */
+Odpověď nese ES i NQ naráz a není vázaná na zobrazený instrument. Součty karty v1, karet
+tří pravidel v2 i srovnání skupin počítá server čistými funkcemi enginu; tady se nic nesčítá,
+jen se čísla a stavy převádějí na text. Tvar zrcadlí `api/src/gexlens_api/daily_setup_routes.py`. */
 import { API_BASE } from '../config'
 
 export interface DailySetupStatus {
@@ -80,6 +80,54 @@ export interface DailySetupSeries {
   checkpoints: DailySetupCheckpoint[]
 }
 
+/** Stav podmínky pravidla v2 u signálu: platí = pravidlo obchod vzalo, neplatí = vynechalo. */
+export type ConditionState = 'holds' | 'fails' | 'no_data'
+
+/** Pořadí skupin srovnání: vzalo, vynechalo, bez dat. */
+export const CONDITION_STATES: ConditionState[] = ['holds', 'fails', 'no_data']
+
+/** Skupina srovnání: uzavřené obchody v1 s daným stavem podmínky u signálu. */
+export interface DailySetupGroup {
+  trades: number
+  sum_r: number
+  mean_r: number | null
+}
+
+/** Karta pravidla v2: metriky karty v1 jen přes obchody, které pravidlo vzalo. Popis bez
+verdiktu: nenese neprovedené signály, Sharpe z měření ani kontrolní body. */
+export interface DailySetupRule {
+  /** `v2_gamma` / `v2_put_wall` / `v2_max_pain`. */
+  variant: string
+  definition: number
+  card: Omit<DailySetupCard, 'unfilled'>
+  open_trades: number
+  /** Hodnota řady pravidla na konci posledního uzavřeného dne; ostatní dny v ní mají 0 $. */
+  value_usd: number | null
+  comparison: Record<ConditionState, DailySetupGroup>
+}
+
+/** Stav jedné podmínky u signálu, jak ho úloha zapsala při uzavření dne signálu. */
+export interface DailySetupCondition {
+  variant: string
+  definition: number
+  /** `holds` / `fails` / `no_data`. */
+  state: string
+  /** Kód důvodu, jen u stavu `no_data`. */
+  reason: string | null
+  /** Přečtené hodnoty ve skutečných cenách kontraktu; null = žádný řádek se nepřečetl. */
+  values: Record<string, number | null> | null
+  /** Štítek přečteného řádku úrovní nebo logu. */
+  row_ts: string | null
+  /** Čas přečtení archivu OI (max pain dne uzavřeného naživo). */
+  read_at: string | null
+}
+
+export interface DailySetupPositioning {
+  /** Závěr dne signálu ve skutečné ceně kontraktu, ne v upravené ceně knihovny. */
+  close: number
+  rules: DailySetupCondition[]
+}
+
 export interface DailySetupTradeRoll {
   ts: string | null
   gap: number
@@ -110,6 +158,8 @@ export interface DailySetupTrade {
   r: number | null
   /** true = náhled neuzavřeného dne: může se změnit a do karty nevstupuje. */
   provisional: boolean
+  /** Stav podmínek pravidel v2 u signálu; chybí, když je API starší než záložka (#2127). */
+  positioning?: DailySetupPositioning
 }
 
 export interface DailySetupSymbol {
@@ -126,6 +176,8 @@ export interface DailySetupSymbol {
   missing_days: string[]
   rolls: DailySetupRoll[]
   series: DailySetupSeries[]
+  /** Karty tří pravidel v2; chybí, když je API starší než záložka (#2127). */
+  rules?: DailySetupRule[]
   trades: DailySetupTrade[]
 }
 
@@ -189,6 +241,15 @@ export function formatUsd(value: number | null): string {
 export function formatSharpe(sharpe: DailySetupSharpe | null): string {
   if (sharpe === null) return '—'
   return `${sharpe.sharpe.toFixed(2)} ± ${sharpe.error.toFixed(2)}`
+}
+
+/** Total GEX se znaménkem a řádem („+1.50 mld“); podmínka čte jen jeho znaménko. */
+export function formatGex(value: number | null): string {
+  if (value === null) return '—'
+  const abs = Math.abs(value)
+  if (abs >= 1e9) return `${formatSigned(value / 1e9)} mld`
+  if (abs >= 1e6) return `${formatSigned(value / 1e6)} mil.`
+  return formatSigned(value, 0)
 }
 
 // ── stav symbolu ─────────────────────────────────────────────────────────────
@@ -330,6 +391,88 @@ export function tradeRollsText(trade: DailySetupTrade): string {
   return trade.rolls.map((roll) => `roll ${formatSigned(roll.gap)} b`).join(', ')
 }
 
+// ── pravidla v2: stav podmínek u signálu a srovnání skupin (#2127) ───────────
+
+const RULE_LABELS: Record<string, string> = {
+  v2_gamma: 'kladný gamma režim řetězu dalšího dne',
+  v2_put_wall: 'závěr nad put wall dne',
+  v2_max_pain: 'max pain dalšího dne nad závěrem',
+}
+
+const RULE_SHORT_LABELS: Record<string, string> = {
+  v2_gamma: 'gamma',
+  v2_put_wall: 'put wall',
+  v2_max_pain: 'max pain',
+}
+
+/** Podmínka pravidla slovy; pravidlo, které UI nezná, se ukáže kódem. */
+export function ruleLabel(variant: string): string {
+  return RULE_LABELS[variant] ?? variant
+}
+
+export function ruleShortLabel(variant: string): string {
+  return RULE_SHORT_LABELS[variant] ?? variant
+}
+
+const CONDITION_STATE_LABELS: Record<string, string> = {
+  holds: 'platí',
+  fails: 'neplatí',
+  no_data: 'bez dat',
+}
+
+/** Skupina srovnání podle stavu podmínky u signálu. */
+export const GROUP_LABELS: Record<ConditionState, string> = {
+  holds: 'vzalo',
+  fails: 'vynechalo',
+  no_data: 'bez dat',
+}
+
+/** Důvody stavu „bez dat“ slovy definice v2 (`docs/research/2039-denni-setup-slaby-zaver-v2.md`). */
+const NO_DATA_REASON_LABELS: Record<string, string> = {
+  no_chain: 'řetěz se nesleduje',
+  no_partition: 'bez partice dne',
+  no_row: 'žádný řádek před časem čtení',
+  stale: 'řádek starší než 15 minut',
+  empty_profile: 'prázdný profil',
+  no_level: 'řádek bez úrovně',
+  no_archive: 'archiv OI řetěz nenese',
+  roll: 'hranice rollu mezi řádkem a závěrem',
+}
+
+/** Stav podmínky slovy, u „bez dat“ s důvodem; neznámý kód se ukáže doslova. */
+export function conditionStateText(condition: DailySetupCondition): string {
+  if (condition.state !== 'no_data') {
+    return CONDITION_STATE_LABELS[condition.state] ?? condition.state
+  }
+  const reason = condition.reason
+  const text = reason === null ? 'důvod neuveden' : (NO_DATA_REASON_LABELS[reason] ?? reason)
+  return `bez dat: ${text}`
+}
+
+/** Přečtené hodnoty podmínky (skutečné ceny kontraktu); prázdné, když se nic nepřečetlo. */
+export function conditionValuesText(condition: DailySetupCondition): string {
+  const values = condition.values
+  if (values === null) return ''
+  if (condition.variant === 'v2_gamma') {
+    // Chybějící flip nejsou chybějící data: režim pak určí znaménko total GEX
+    const flip = values.flip ?? null
+    const flipText = flip === null ? 'flip není' : `flip ${formatPrice(flip)}`
+    return `${flipText}, total GEX ${formatGex(values.total_gex ?? null)}`
+  }
+  if (condition.variant === 'v2_put_wall') return `put wall ${formatPrice(values.put_wall ?? null)}`
+  if (condition.variant === 'v2_max_pain') return `max pain ${formatPrice(values.max_pain ?? null)}`
+  return Object.entries(values)
+    .map(([name, value]) => `${name} ${value === null ? '—' : value}`)
+    .join(', ')
+}
+
+/** Z čeho a z kdy stav je: štítek přečteného řádku, nebo čas přečtení archivu OI. */
+export function conditionSourceText(condition: DailySetupCondition): string {
+  if (condition.row_ts !== null) return `řádek ${formatMinute(condition.row_ts)}`
+  if (condition.read_at !== null) return `archiv OI čten ${formatMinute(condition.read_at)}`
+  return ''
+}
+
 // ── kontrolní body ───────────────────────────────────────────────────────────
 
 const CHECKPOINT_STATE_LABELS: Record<CheckpointState, string> = {
@@ -403,8 +546,11 @@ export const DRAWDOWN_TOOLTIP = [
   '• nejhorší den = největší denní ztráta',
 ].join('\n')
 
-export function sharpeTooltip(series: DailySetupSeries): string {
-  const sharpe = series.card.sharpe
+/** `measuredSharpe` null = karta pravidla v2: Sharpe z měření ani verdikt nemá. */
+export function sharpeTooltip(
+  sharpe: DailySetupSharpe | null,
+  measuredSharpe: number | null,
+): string {
   return [
     'Roční Sharpe denní řady:',
     '• průměr / směrodatná odchylka denních změn × √252',
@@ -412,7 +558,9 @@ export function sharpeTooltip(series: DailySetupSeries): string {
     sharpe === null
       ? '• zatím nejde spočítat (řada bez rozptylu nebo kratší než 2 dny)'
       : `• t = ${sharpe.t.toFixed(2)}`,
-    `• Sharpe z měření do 25. 11. 2026: ${series.measured_sharpe.toFixed(2)}`,
+    measuredSharpe === null
+      ? '• pravidlo v2 nemá Sharpe z měření ani verdikt, číslo je popis'
+      : `• Sharpe z měření do 25. 11. 2026: ${measuredSharpe.toFixed(2)}`,
     '• se Sharpe setupů v Přehledu nejde srovnat (jiná denní řada)',
   ].join('\n')
 }
@@ -468,3 +616,83 @@ export const CAVEATS_TOOLTIP = [
   '• den bez baru = obchodní den bez použitelných minut',
   '• patří sem i dny historie pro ATR před začátkem měření',
 ].join('\n')
+
+// ── tooltipy pravidel v2 (#2127) ─────────────────────────────────────────────
+
+export const RULES_TOOLTIP = [
+  'Pravidla v2 (výběry z obchodů v1):',
+  '• pravidlo vezme obchod v1, jen když jeho podmínka u signálu platí',
+  '• obchod pravidla je tentýž obchod jako ve v1: stejný vstup, stop, výstup i náklad',
+  '• stav podmínky se zapisuje při uzavření dne signálu a později se nemění',
+  '• karty jsou popis: pravidla nemají verdikt ani kontrolní body',
+  '• žádné pravidlo není svolení obchodovat',
+].join('\n')
+
+const RULE_TOOLTIPS: Record<string, string[]> = {
+  v2_gamma: [
+    '• čte úrovně řetězu s expirací další obchodní den ke konci obchodování dne signálu',
+    '• platí, když je závěr dne na flipu nebo nad ním; bez flipu, když je total GEX kladný',
+    '• přečtený řádek smí být nejvýš 15 minut starý, jinak je stav bez dat',
+  ],
+  v2_put_wall: [
+    '• čte put wall řetězu dne signálu před US openem (9:30 ET)',
+    '• platí, když je závěr dne nad put wall; závěr přesně na zdi neplatí',
+    '• přečtený řádek smí být nejvýš 15 minut starý, jinak je stav bez dat',
+  ],
+  v2_max_pain: [
+    '• čte max pain řetězu s expirací další obchodní den',
+    '• den uzavřený naživo: z archivu OI ve chvíli uzavření dne',
+    '• den dopočtený zpětně: z minutového logu ke konci obchodování',
+    '• platí, když je max pain nad závěrem dne',
+  ],
+}
+
+export function ruleTooltip(variant: string): string {
+  return [
+    `${variant}: ${ruleLabel(variant)}`,
+    ...(RULE_TOOLTIPS[variant] ?? []),
+    '• karta počítá jen obchody v1, které pravidlo vzalo',
+  ].join('\n')
+}
+
+export const RULE_TRADES_TOOLTIP = [
+  'Obchody pravidla:',
+  '• uzavřené obchody v1, u jejichž signálu podmínka platila',
+  '• otevřený obchod, který pravidlo vzalo, je vypsaný zvlášť',
+  '• neprovedený signál není obchod žádného pravidla',
+].join('\n')
+
+export const RULE_VALUE_TOOLTIP = [
+  'Hodnota řady pravidla na konci posledního uzavřeného dne:',
+  '• jen obchody, které pravidlo vzalo; ostatní dny mají 0 $',
+  '• otevřený obchod je oceněný závěrem dne',
+  '• USD za 1 mikro po nákladech',
+].join('\n')
+
+export const COMPARISON_TOOLTIP = [
+  'Srovnání uzavřených obchodů v1 podle stavu podmínky u signálu:',
+  '• vzalo = podmínka platila',
+  '• vynechalo = podmínka neplatila',
+  '• bez dat = podmínku nešlo vyhodnotit; pravidlo obchod nevzalo, mezi vynechané ale nepatří',
+  '• počty tří skupin dávají dohromady počet obchodů karty v1',
+  '• otevřený obchod výsledek nemá, do skupiny přibude po uzavření',
+  '• neprovedený signál není obchod a není v žádné skupině',
+  '• je to popis, ne kritérium',
+].join('\n')
+
+/** Tooltip buňky se stavem podmínek: plný výpis s hodnotami a tím, z čeho se četlo. */
+export function positioningTooltip(positioning: DailySetupPositioning): string {
+  return [
+    'Stav podmínek pravidel v2 u signálu:',
+    `• závěr dne signálu ${formatPrice(positioning.close)}`,
+    ...positioning.rules.map((condition) => {
+      const parts = [conditionValuesText(condition), conditionSourceText(condition)].filter(
+        (part) => part !== '',
+      )
+      const detail = parts.length > 0 ? ` (${parts.join('; ')})` : ''
+      return `• ${condition.variant}: ${conditionStateText(condition)}${detail}`
+    }),
+    '• závěr a úrovně jsou ve skutečných cenách kontraktu, ostatní sloupce v cenách upravených o mezery přepnutí',
+    '• zapsáno při uzavření dne signálu, později se nemění',
+  ].join('\n')
+}
