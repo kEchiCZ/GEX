@@ -1,15 +1,21 @@
-/** Setupy → Denní setupy (#2113, ADR-0064 bod 1): měřený setup „Slabý závěr“ pro ES a NQ.
+/** Setupy → Denní setupy (#2113, #2127, ADR-0064 bod 1): měřený setup „Slabý závěr“ pro ES a NQ.
 
 Záložka není vázaná na zobrazený instrument: `GET /daily-setups` vrací oba naráz. Na
 instrument ukazuje stav záznamu s časem poslední vyhodnocené minuty, výhrady k datům,
-přepnutí kontraktu, kartu řady s kontrolními body a knihovnu obchodů. Čísla počítá
-server, UI je jen vykresluje. Co je pro čtení nutné, je vidět jako text (na mobilu se
-tooltip neukáže); tooltipy jen doplňují. */
+přepnutí kontraktu, kartu řady v1 s kontrolními body, karty tří pravidel v2 se srovnáním
+skupin a knihovnu obchodů se stavem podmínek u každého signálu. Čísla počítá server, UI je
+jen vykresluje. Co je pro čtení nutné, je vidět jako text (na mobilu se tooltip neukáže);
+tooltipy jen doplňují. */
 import type { ReactNode } from 'react'
 import {
   CAVEATS_TOOLTIP,
   CHECKPOINTS_TOOLTIP,
   checkpointStateLabel,
+  COMPARISON_TOOLTIP,
+  CONDITION_STATES,
+  conditionSourceText,
+  conditionStateText,
+  conditionValuesText,
   DRAWDOWN_TOOLTIP,
   EXIT_TOOLTIP,
   formatDay,
@@ -19,11 +25,19 @@ import {
   formatSharpe,
   formatSigned,
   formatUsd,
+  GROUP_LABELS,
   HOLD_TOOLTIP,
   MEASURED_ONLY_TOOLTIP,
+  positioningTooltip,
   PRICES_TOOLTIP,
   PROVISIONAL_TOOLTIP,
   R_TOOLTIP,
+  RULE_TRADES_TOOLTIP,
+  RULE_VALUE_TOOLTIP,
+  ruleLabel,
+  RULES_TOOLTIP,
+  ruleShortLabel,
+  ruleTooltip,
   sharpeTooltip,
   STATUS_TOOLTIP,
   statusText,
@@ -39,6 +53,7 @@ import {
 } from '../api/dailySetups'
 import type {
   DailySetupRoll,
+  DailySetupRule,
   DailySetupSeries,
   DailySetupSymbol,
   DailySetupTrade,
@@ -247,7 +262,7 @@ function SeriesCard({ block, series }: { block: DailySetupSymbol; series: DailyS
         <Tile
           label="Sharpe ± chyba"
           value={formatSharpe(card.sharpe)}
-          title={sharpeTooltip(series)}
+          title={sharpeTooltip(card.sharpe, series.measured_sharpe)}
           testId="daily-sharpe"
         />
         <Tile label="Sharpe z měření" value={series.measured_sharpe.toFixed(2)} />
@@ -285,6 +300,179 @@ function SeriesCard({ block, series }: { block: DailySetupSymbol; series: DailyS
         datům zapsanou příčinu. Žádný verdikt není svolení obchodovat.
       </p>
     </div>
+  )
+}
+
+/** Karta pravidla v2: metriky karty v1 nad obchody, které pravidlo vzalo, měřítko držení
+a srovnání skupin. Popis bez verdiktu: kontrolní body, Sharpe z měření ani neprovedené signály
+nemá. */
+function RuleCard({ block, rule }: { block: DailySetupSymbol; rule: DailySetupRule }) {
+  const card = rule.card
+  const hasTrades = card.trades > 0
+  return (
+    <div
+      className="daily-series daily-rule"
+      data-testid={`daily-card-${block.symbol}-${rule.variant}`}
+    >
+      <h4 title={ruleTooltip(rule.variant)}>
+        Karta {rule.variant}{' '}
+        <span className="muted">
+          · {ruleLabel(rule.variant)} · definice {rule.definition} · otevřené obchody{' '}
+          {rule.open_trades}
+        </span>
+      </h4>
+      <div className="setups-stats">
+        <Tile
+          label="Obchody"
+          value={card.trades}
+          title={RULE_TRADES_TOOLTIP}
+          testId="daily-trades"
+        />
+        <Tile
+          label="Úspěšnost"
+          value={card.win_rate === null ? '—' : `${Math.round(card.win_rate * 100)} %`}
+        />
+        <Tile
+          label="Σ R"
+          value={hasTrades ? formatSigned(card.sum_r) : '—'}
+          tone={hasTrades ? card.sum_r : null}
+          title={R_TOOLTIP}
+        />
+        <Tile label="Ø R" value={formatSigned(card.mean_r)} tone={card.mean_r} title={R_TOOLTIP} />
+        <Tile
+          label="USD uzavřených"
+          value={hasTrades ? formatUsd(card.sum_usd) : '—'}
+          tone={hasTrades ? card.sum_usd : null}
+          title={RULE_VALUE_TOOLTIP}
+          testId="daily-sum-usd"
+        />
+        <Tile
+          label="Hodnota řady"
+          value={formatUsd(rule.value_usd)}
+          tone={rule.value_usd}
+          title={RULE_VALUE_TOOLTIP}
+          testId="daily-value-usd"
+        />
+        <Tile
+          label={`Držení 1 ${block.micro}`}
+          value={formatUsd(rule.hold_usd)}
+          tone={rule.hold_usd}
+          title={HOLD_TOOLTIP}
+        />
+        <Tile
+          label="Největší propad"
+          value={card.days === 0 ? '—' : formatUsd(card.max_drawdown)}
+          tone={card.days === 0 ? null : card.max_drawdown}
+          title={DRAWDOWN_TOOLTIP}
+        />
+        <Tile
+          label="Nejhorší den"
+          value={formatUsd(card.worst_day)}
+          tone={card.worst_day}
+          title={DRAWDOWN_TOOLTIP}
+        />
+        <Tile
+          label="Sharpe ± chyba"
+          value={formatSharpe(card.sharpe)}
+          title={sharpeTooltip(card.sharpe, null)}
+          testId="daily-sharpe"
+        />
+      </div>
+      <div className="setups-table-wrap">
+        <table
+          className="setups-table setups-split daily-comparison"
+          aria-label={`Srovnání obchodů v1 podle pravidla ${rule.variant} ${block.symbol}`}
+          title={COMPARISON_TOOLTIP}
+        >
+          <thead>
+            <tr>
+              <th scope="col">Obchody v1</th>
+              <th scope="col">Počet</th>
+              <th scope="col">Σ R</th>
+              <th scope="col">Ø R</th>
+            </tr>
+          </thead>
+          <tbody>
+            {CONDITION_STATES.map((state) => {
+              const group = rule.comparison[state]
+              const filled = group.trades > 0
+              return (
+                <tr
+                  key={state}
+                  data-testid={`daily-group-${block.symbol}-${rule.variant}-${state}`}
+                >
+                  <td>{GROUP_LABELS[state]}</td>
+                  <td>{group.trades}</td>
+                  <td className={filled ? toneClass(group.sum_r) : undefined}>
+                    {filled ? formatSigned(group.sum_r) : '—'}
+                  </td>
+                  <td className={toneClass(group.mean_r)}>{formatSigned(group.mean_r)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function Rules({ block }: { block: DailySetupSymbol }) {
+  const rules = block.rules
+  if (rules === undefined) {
+    // API starší než záložka pravidla nedodá: říct to, ne mlčet ani spadnout
+    return (
+      <p
+        className="setups-summary-error r-negative"
+        role="alert"
+        data-testid={`daily-rules-missing-${block.symbol}`}
+      >
+        Karty pravidel v2 server nedodal: API je starší než tato záložka.
+      </p>
+    )
+  }
+  return (
+    <div className="daily-rules" data-testid={`daily-rules-${block.symbol}`}>
+      <h4 title={RULES_TOOLTIP}>
+        Pravidla v2{' '}
+        <span className="muted">· výběry z obchodů v1 podle opčního positioningu u signálu</span>
+      </h4>
+      <p className="muted setups-page-note">
+        Pravidlo vezme obchod v1, jen když jeho podmínka u signálu platí; obchod je jinak stejný
+        jako ve v1. Karty jsou popis bez verdiktu a kontrolních bodů: obchodů pravidla je za rok
+        příliš málo na to, aby rozdíl proti v1 něco doložil, a žádné pravidlo není svolení
+        obchodovat. Srovnání dělí uzavřené obchody v1 na ty, které pravidlo vzalo, které vynechalo a
+        u kterých data chyběla; otevřený obchod do něj přibude po uzavření.
+      </p>
+      {rules.map((rule) => (
+        <RuleCard key={`${rule.variant}-${rule.definition}`} block={block} rule={rule} />
+      ))}
+    </div>
+  )
+}
+
+/** Stav tří podmínek pravidel v2 u signálu: stav (u „bez dat“ důvod), přečtené hodnoty a z čeho
+se četlo, všechno jako text. */
+function Conditions({ trade }: { trade: DailySetupTrade }) {
+  const positioning = trade.positioning
+  if (positioning === undefined) {
+    return <span className="muted">server stav podmínek nedodal</span>
+  }
+  return (
+    <span className="daily-conditions">
+      {positioning.rules.map((condition) => {
+        const detail = [conditionValuesText(condition), conditionSourceText(condition)]
+          .filter((part) => part !== '')
+          .join(' · ')
+        return (
+          <span key={condition.variant} data-testid={`daily-condition-${condition.variant}`}>
+            {ruleShortLabel(condition.variant)}: <strong>{conditionStateText(condition)}</strong>
+            {detail !== '' && <span className="muted"> · {detail}</span>}
+          </span>
+        )
+      })}
+      <span className="muted">závěr dne {formatPrice(positioning.close)}</span>
+    </span>
   )
 }
 
@@ -330,6 +518,12 @@ function TradeRow({ block, trade }: { block: DailySetupSymbol; trade: DailySetup
       <td data-label={`USD / 1 ${block.micro}`} title={usdTooltip(trade, block.micro)}>
         <span className={toneClass(trade.usd)}>{formatUsd(trade.usd)}</span>
       </td>
+      <td
+        data-label="Pravidla v2"
+        title={trade.positioning === undefined ? undefined : positioningTooltip(trade.positioning)}
+      >
+        <Conditions trade={trade} />
+      </td>
     </tr>
   )
 }
@@ -363,6 +557,7 @@ function Trades({ block }: { block: DailySetupSymbol }) {
               <th scope="col">Důvod</th>
               <th scope="col">R</th>
               <th scope="col">USD / 1 {block.micro}</th>
+              <th scope="col">Pravidla v2</th>
             </tr>
           </thead>
           <tbody>
@@ -380,7 +575,10 @@ function Trades({ block }: { block: DailySetupSymbol }) {
         Ceny jsou upravené o mezery přepnutí kontraktu, od prvního přepnutí se od grafu liší o
         součet mezer · náhled = neuzavřený den, řádek se může změnit a do karty nevstupuje · u
         neprovedeného signálu je ve sloupci Vstup vstupní minuta, ne vstup · R a USD jen u
-        uzavřeného obchodu, za 1 {block.micro} po nákladech · časy v čase prohlížeče
+        uzavřeného obchodu, za 1 {block.micro} po nákladech · časy v čase prohlížeče · Pravidla v2 =
+        stav tří podmínek zapsaný při uzavření dne signálu (obchod v1 se stavem „platí“ pravidlo
+        vzalo, se stavem „neplatí“ vynechalo, bez dat = podmínku nešlo vyhodnotit); závěr dne a
+        úrovně u nich jsou ve skutečných cenách kontraktu
       </p>
     </>
   )
@@ -420,6 +618,7 @@ function SymbolBlock({ block }: { block: DailySetupSymbol }) {
               series={series}
             />
           ))}
+          <Rules block={block} />
           <Trades block={block} />
         </>
       )}

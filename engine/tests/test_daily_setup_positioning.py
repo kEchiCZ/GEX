@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -38,7 +39,7 @@ from test_daily_setup_job import (
     write_history,
     write_minutes,
 )
-from test_daily_setups import et
+from test_daily_setups import COST, POINT, daily, et
 
 from gexlens_engine.compute import daily_setup_positioning as dp
 from gexlens_engine.compute import daily_setups as ds
@@ -307,6 +308,122 @@ def test_kontext_projde_jsonem_beze_zmeny_a_nese_tri_podminky() -> None:
     rules[dp.GAMMA]["definition"] = 2
     with pytest.raises(ValueError, match="verzi 2"):
         positioning_from_json(stored)
+
+
+# ── výběr obchodů pravidla, karta a srovnání (#2127) ─────────────────────────
+def context_with(*states: dp.ConditionState) -> dp.Positioning:
+    """Kontext se stavy podmínek v pořadí `dp.RULES`; „bez dat“ nese důvod."""
+    return dp.Positioning(
+        CLOSE,
+        {
+            rule: dp.Condition(state, "no_chain" if state == "no_data" else None)
+            for rule, state in zip(dp.RULES, states, strict=True)
+        },
+    )
+
+
+MON_16 = dt.date(2026, 11, 16)
+WED_18 = dt.date(2026, 11, 18)
+THU_19 = dt.date(2026, 11, 19)
+#: Uzavřený obchod po pondělí 16. 11.: vstup v úterním baru, výstup ve čtvrtečním
+FIRST_TRADE = ds.Trade(
+    signal=ds.Signal(MON_16, 0.1, 40.0, 4900.0),
+    entry_ts=et(2026, 11, 16, 18),
+    entry=5000.0,
+    cost=COST,
+    exit_ts=et(2026, 11, 18, 18),
+    exit=5030.0,
+    reason="time",
+)
+#: Otevřený obchod po čtvrtku 19. 11.: vstup v pátečním baru
+RUNNING_TRADE = ds.Trade(
+    signal=ds.Signal(THU_19, 0.1, 36.0, 4950.0),
+    entry_ts=et(2026, 11, 19, 18),
+    entry=5040.0,
+    cost=COST,
+)
+SERIES_DAYS = ds.trading_days(MON_16, dt.date(2026, 11, 23))
+SERIES_BARS = [
+    daily(MON_16, 4990.0, 5005.0, 4985.0, 5000.0),
+    daily(dt.date(2026, 11, 17), 5000.0, 5015.0, 4995.0, 5010.0),
+    daily(WED_18, 5010.0, 5012.0, 4985.0, 4990.0),
+    daily(THU_19, 4990.0, 5045.0, 4988.0, 5040.0),
+    daily(dt.date(2026, 11, 20), 5040.0, 5050.0, 5030.0, 5045.0),
+    daily(dt.date(2026, 11, 23), 5045.0, 5055.0, 5035.0, 5050.0),
+]
+
+
+def test_tri_skupiny_davaji_pocet_obchodu_a_obchod_je_prave_v_jedne() -> None:
+    second = replace(FIRST_TRADE, signal=ds.Signal(WED_18, 0.15, 40.0, 4890.0))
+    trades = [FIRST_TRADE, second, RUNNING_TRADE]
+    signals = {
+        MON_16: context_with("holds", "fails", "no_data"),
+        WED_18: context_with("fails", "fails", "no_data"),
+        THU_19: context_with("holds", "no_data", "no_data"),
+        # kontext neprovedeného signálu: obchod k němu není, do žádné skupiny nepatří
+        dt.date(2026, 11, 24): context_with("holds", "holds", "holds"),
+    }
+    expected = {
+        dp.GAMMA: ([FIRST_TRADE, RUNNING_TRADE], [second], []),
+        dp.PUT_WALL: ([], [FIRST_TRADE, second], [RUNNING_TRADE]),
+        dp.MAX_PAIN: ([], [], trades),
+    }
+    for rule in dp.RULES:
+        groups = dp.trades_by_state(trades, signals, rule)
+        assert tuple(groups) == dp.STATES == ("holds", "fails", "no_data")
+        assert tuple(groups.values()) == expected[rule]
+        assert sum(len(group) for group in groups.values()) == len(trades)
+    assert dp.trades_by_state([], signals, dp.GAMMA) == {"holds": [], "fails": [], "no_data": []}
+    with pytest.raises(ValueError, match="nemá kontext positioningu"):
+        dp.trades_by_state(trades, {MON_16: signals[MON_16]}, dp.GAMMA)
+    with pytest.raises(ValueError, match="neznám"):
+        dp.trades_by_state(trades, signals, "v2_flip")
+
+
+def test_karta_pravidla_je_karta_v1_nad_vzatymi_obchody_a_jinde_ma_rada_nulu() -> None:
+    trades = [FIRST_TRADE, RUNNING_TRADE]
+    signals = {
+        MON_16: context_with("holds", "fails", "no_data"),
+        THU_19: context_with("fails", "holds", "no_data"),
+    }
+    # v1: oba obchody; otevřený se od pátku oceňuje závěrem dne
+    whole = ds.daily_values(SERIES_DAYS, SERIES_BARS, trades, POINT)
+    assert whole == pytest.approx([0.0, 46.28, -53.72, 146.28, 167.56, 192.56])
+
+    # v2_gamma vzalo jen první obchod: řada je řada v1 nad tímto obchodem a v pátek
+    # a v pondělí, kdy běží jen obchod, který pravidlo vynechalo, se nemění
+    taken = dp.trades_by_state(trades, signals, dp.GAMMA)["holds"]
+    values = ds.daily_values(SERIES_DAYS, SERIES_BARS, taken, POINT)
+    assert values == ds.daily_values(SERIES_DAYS, SERIES_BARS, [FIRST_TRADE], POINT)
+    assert ds.daily_changes(values) == pytest.approx([0.0, 46.28, -100.0, 200.0, 0.0, 0.0])
+    card = ds.card_metrics(taken, 0, values, POINT)
+    assert (card.trades, card.days) == (1, 6)
+    assert card.sum_usd == pytest.approx(146.28)
+    assert card.sum_r == pytest.approx(146.28 / ((5000.0 - 4900.0) * POINT))
+
+    # v2_put_wall vzalo jen otevřený obchod: do čtvrtka 0 $, potom jeho ocenění závěrem;
+    # uzavřený obchod pravidlo nemá
+    taken = dp.trades_by_state(trades, signals, dp.PUT_WALL)["holds"]
+    values = ds.daily_values(SERIES_DAYS, SERIES_BARS, taken, POINT)
+    assert values == pytest.approx([0.0, 0.0, 0.0, 0.0, 21.28, 46.28])
+    assert ds.card_metrics(taken, 0, values, POINT).trades == 0
+
+    # v2_max_pain nevzalo nic: řada je samá nula a karta nemá obchod ani Sharpe
+    taken = dp.trades_by_state(trades, signals, dp.MAX_PAIN)["holds"]
+    values = ds.daily_values(SERIES_DAYS, SERIES_BARS, taken, POINT)
+    assert values == [0.0] * 6
+    empty = ds.card_metrics(taken, 0, values, POINT)
+    assert (empty.trades, empty.sum_r, empty.mean_r, empty.sharpe) == (0, 0.0, None, None)
+
+    # srovnání: součty skupin dávají součty v1 a počty počet uzavřených obchodů v1
+    v1 = ds.card_metrics(trades, 0, whole, POINT)
+    for rule in dp.RULES:
+        sums = [
+            ds.card_metrics(group, 0, [], POINT)
+            for group in dp.trades_by_state(trades, signals, rule).values()
+        ]
+        assert sum(item.trades for item in sums) == v1.trades == 1
+        assert sum(item.sum_r for item in sums) == pytest.approx(v1.sum_r)
 
 
 # ── čtení z partic a z archivu OI ────────────────────────────────────────────

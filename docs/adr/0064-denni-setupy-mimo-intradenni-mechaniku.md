@@ -644,7 +644,12 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
   - Zapisuje se jen s novým řádkem signálu při uzavření dne signálu. Signál dne bez kontextu
     a kontext bez signálu dne úložiště odmítne a nezapíše nic.
   - Pravidla v2 vlastní řádky obchodů nemají. Karty pravidel a srovnání vzalo × vynechalo × bez
-    dat počítá při čtení čistá funkce z řádků v1 a z jejich kontextu (fáze 4e #2127, bod 1).
+    dat počítá při čtení čistá funkce z řádků v1 a z jejich kontextu (fáze 4e #2127, bod 1):
+    `trades_by_state` rozdělí obchody v1 podle stavu podmínky u signálu a kartu pravidla
+    i součty skupin dávají `daily_values` a `card_metrics` karty v1. Srovnání počítá uzavřené
+    obchody, stejně jako karta v1 a popisný běh #2059: otevřený obchod R nemá a do skupiny
+    přibude po uzavření. Karta pravidla nenese počet neprovedených signálů (neprovedený signál
+    není obchod žádného pravidla), Sharpe z měření ani kontrolní body (pravidla verdikt nemají).
   - **Archiv OI se čte před časem uzavření dne.** Úloha ho u dne s časem uzavření přečte hned po
     minutách, zapíše si čas přečtení a teprve potom přečte hodiny pro čas uzavření dne; čas
     přečtení je tak vždy dřívější. Čte ho u každého takového dne, i když signál nevznikne
@@ -847,9 +852,11 @@ celého úseku dne (níže).
   z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055)
-  a zjištění s ověřením rollu od fáze 2c (#2056), čtecí endpoint od fáze 3a (#2057) a stav
-  podmínek pravidel v2 od fáze 4d (#2126);
-  uživatelský manuál (#628) popisuje záložku od fáze 3b (#2113).
+  a zjištění s ověřením rollu od fáze 2c (#2056), čtecí endpoint od fáze 3a (#2057), stav
+  podmínek pravidel v2 od fáze 4d (#2126) a karty pravidel se srovnáním skupin od fáze 4e
+  (#2127);
+  uživatelský manuál (#628) popisuje záložku od fáze 3b (#2113) a karty pravidel v2 od fáze 4e
+  (#2127).
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 

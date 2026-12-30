@@ -15,11 +15,14 @@ uloží k signálu. Stav je „platí“, „neplatí“, nebo „bez dat“ s d
   mezi začátkem UTC dne jeho klíče a závěrečnou minutou (`archive_crosses_roll`).
 - Režim gammy dává `compute/setups.gex_regime` a max pain `compute/setups.max_pain_strike`;
   vzorec se tu neopakuje.
+- **Výběr obchodů** (`trades_by_state`, #2127): pravidlo vezme obchod v1, jen když jeho podmínka
+  u signálu platí. Karta pravidla a srovnání skupin se počítají funkcemi karty v1
+  (`daily_values`, `card_metrics`) nad obchody skupiny; vlastní vzorec součtů tu není.
 """
 
 import datetime as dt
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -28,6 +31,7 @@ from gexlens_engine.compute.daily_setups import (
     DayResult,
     RollBoundary,
     Signal,
+    Trade,
     UnfilledSignal,
     bar_end,
 )
@@ -47,6 +51,9 @@ MAX_ROW_AGE = dt.timedelta(minutes=15)
 _MINUTE = dt.timedelta(minutes=1)
 
 ConditionState = Literal["holds", "fails", "no_data"]
+#: Stavy v pořadí skupin srovnání (definice v2, oddíl Stav podmínky a výběr obchodů): platí =
+#: pravidlo obchod vzalo · neplatí = vynechalo · bez dat = třetí skupina
+STATES: tuple[ConditionState, ...] = ("holds", "fails", "no_data")
 #: Proč partice řádky nedala: složka expirace řetězu neexistuje · partice UTC dne není
 MissingSource = Literal["no_chain", "no_partition"]
 #: Důvod stavu „bez dat“ (definice v2, oddíl Stav podmínky): řetěz se nesleduje · bez partice
@@ -338,3 +345,27 @@ def signal_of_day(result: DayResult, day: dt.date) -> Signal | None:
         if isinstance(outcome, UnfilledSignal) and outcome.signal.day == day:
             return outcome.signal
     return None
+
+
+def trades_by_state(
+    trades: Iterable[Trade], signals: Mapping[dt.date, Positioning], rule: str
+) -> dict[ConditionState, list[Trade]]:
+    """Obchody v1 podle stavu podmínky pravidla `rule` u jejich signálu, v pořadí `STATES`.
+
+    Pravidlo v2 je výběr z obchodů v1: skupina `holds` jsou obchody, které vzalo, `fails`
+    které vynechalo, a `no_data` třetí skupina „bez dat“. Každý obchod je právě v jedné
+    skupině, takže počty skupin dávají dohromady počet obchodů na vstupu.
+
+    `signals` je kontext positioningu podle dne signálu. Obchod bez kontextu je vada záznamu
+    (ValueError): do žádné skupiny se tiše nezařadí. Neprovedený signál obchod není a na vstup
+    nepatří.
+    """
+    if rule not in DEFINITIONS:
+        raise ValueError(f"Pravidlo {rule!r} neznám, čekám jedno z {RULES}")
+    groups: dict[ConditionState, list[Trade]] = {state: [] for state in STATES}
+    for trade in trades:
+        context = signals.get(trade.signal.day)
+        if context is None:
+            raise ValueError(f"Obchod se signálem z {trade.signal.day} nemá kontext positioningu")
+        groups[context.conditions[rule].state].append(trade)
+    return groups
