@@ -86,6 +86,7 @@ function rule(variant: string, changes: Partial<DailySetupRule> = {}): DailySetu
     },
     open_trades: 0,
     value_usd: null,
+    hold_usd: null,
     comparison: { holds: EMPTY_GROUP, fails: EMPTY_GROUP, no_data: EMPTY_GROUP },
     ...changes,
   }
@@ -278,6 +279,7 @@ const FIVE_DAYS: Partial<DailySetupSymbol> = {
       },
       open_trades: 1,
       value_usd: 32.56,
+      hold_usd: -80,
       comparison: {
         holds: { trades: 1, sum_r: 21.28 / 55, mean_r: 21.28 / 55 },
         fails: EMPTY_GROUP,
@@ -718,10 +720,12 @@ test('pod kartou v1 jsou tři karty pravidel v2 se srovnáním tří skupin a be
   expect(within(gamma).getByTestId('daily-value-usd').textContent).toBe('+32.56 $')
   expect(within(gamma).getByTestId('daily-sharpe').textContent).toBe('9.41 ± 7.75')
   // karta pravidla je popis: verdikt, kontrolní body, Sharpe z měření ani neprovedené nemá
-  for (const text of ['Kontrolní bod', 'Sharpe z měření', 'Neprovedené signály', 'Držení']) {
+  for (const text of ['Kontrolní bod', 'Sharpe z měření', 'Neprovedené signály']) {
     expect(gamma.textContent).not.toContain(text)
     expect(screen.getByTestId('daily-card-ES-v1').textContent).toContain(text)
   }
+  // měřítko držení je stejné jako u karty v1 (stejné období a bary)
+  expect(gamma.textContent).toContain('Držení 1 MES-80.00 $')
   expect(within(gamma).getByTestId('daily-sharpe').parentElement?.getAttribute('title')).toContain(
     '• pravidlo v2 nemá Sharpe z měření ani verdikt',
   )

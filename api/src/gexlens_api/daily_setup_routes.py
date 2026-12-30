@@ -222,10 +222,12 @@ def _rules_payload(
     obchody, které vzalo, a jeho denní řada nese jen jejich hodnotu, ostatní dny 0 $.
     Srovnání dělí uzavřené obchody v1 podle stavu podmínky u signálu; otevřený obchod výsledek
     nemá a do skupiny přibude po uzavření. Neprovedený a čekající signál obchod není: není
-    v kartě ani ve skupině. Karta je popis bez verdiktu a kontrolních bodů.
+    v kartě ani ve skupině. Karta je popis bez verdiktu a kontrolních bodů; měřítko držení má
+    stejné jako karta v1 (stejné období a bary).
     """
     point = ds.point_value(symbol)
     trades = [_trade_of(row) for row in rows if _is_trade(row)]
+    hold = ds.hold_values(days, bars, point)
     payload: list[dict[str, Any]] = []
     for rule in dp.RULES:
         groups = dp.trades_by_state(trades, signals, rule)
@@ -242,6 +244,7 @@ def _rules_payload(
                 "open_trades": sum(1 for trade in taken if trade.exit is None),
                 # Hodnota řady pravidla na konci posledního uzavřeného dne
                 "value_usd": values[-1] if values else None,
+                "hold_usd": hold[-1] if hold else None,
                 # Stav podmínky → skupina: holds = vzalo, fails = vynechalo, no_data = bez dat
                 "comparison": {
                     state: _group_payload(group, point) for state, group in groups.items()

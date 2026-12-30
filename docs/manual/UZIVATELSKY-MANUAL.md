@@ -1,6 +1,6 @@
 ﻿# GEXLens — Uživatelský manuál
 
-*Verze 1.33 · prosinec 2026 · pro aplikaci GEXLens v0.1*
+*Verze 1.34 · prosinec 2026 · pro aplikaci GEXLens v0.1*
 
 GEXLens je aplikace pro intradenní tradery futures opcí (ES, NQ a další CME podklady). Vizualizuje **opční positioning** — kde sedí koncentrace open interestu a volume, kde je zero-gamma flip, kde jsou call/put walls a Max Pain — a jak se to všechno vyvíjí v čase. Hlavním zdrojem dat je tvůj účet u **Interactive Brokers** (TWS/IB Gateway API); od verze 1.9 slouží **tastytrade** jako záloha, která převezme data, když IBKR přestane posílat (kap. 17). Žádná data neodcházejí mimo tvůj počítač.
 
@@ -2553,7 +2553,7 @@ zkoušky vždy — začíná řádek štítkem **edge neprokázán:**, jinak **D
 + Fibonacci) si zatím založ jako kartu v Deník → Playbook a obchody jí značkuj
 i s plánovaným stopem.
 
-### Denní setupy — měřený setup „Slabý závěr“ (v1.33, #2113)
+### Denní setupy — měřený setup „Slabý závěr“ (v1.33, #2113; v1.34, #2127)
 
 Setupy → podzáložka **Denní setupy**. Je to jiný druh setupu než šablony v Přehledu
 a v Knihovně: obchod se drží přes noc, nejdéle dva dny, a aplikace ho **jen měří**.
@@ -2594,7 +2594,8 @@ Když je místo instrumentu věta **„Záznam na tomto stroji ještě není“*
 ještě neběžela (do prvního výpočtu je vypnutá). Červená věta „Záznam … nejde
 vyhodnotit“ znamená vadný záznam symbolu: karta a obchody se pak neukazují, aby
 se za ně nevydávala prázdná čísla. Hláška „Server teď neodpovídá“ říká, že údaje
-jsou z posledního úspěšného načtení.
+jsou z posledního úspěšného načtení. Věta „Karty pravidel v2 server nedodal“
+znamená, že API běží ve starší verzi než záložka; karta v1 a obchody jsou vidět dál.
 
 **Výhrady k datům.** „Bar s příznakem“ je den, kterému chyběly nebo byly vyřazeny
 minuty, „den bez baru“ obchodní den bez použitelných minut. Patří sem i dny
@@ -2635,9 +2636,46 @@ doložena“, „výkon z měření zamítnut“, jinak „otevřené“). Stav 
 - **Ceny** jsou upravené o mezery přepnutí kontraktu: od prvního přepnutí se od
   cen v grafu liší o součet mezer (i stop a vstup obchodu, který roll nepřekročil).
   Časy jsou v čase prohlížeče.
+- **Pravidla v2** (poslední sloupec, v1.34) ukazují stav tří podmínek u signálu,
+  jak ho aplikace zapsala při uzavření dne signálu; později se nemění. „Platí“
+  znamená, že pravidlo obchod vzalo, „neplatí“, že ho vynechalo, „bez dat“ nese
+  důvod. Za stavem jsou přečtené hodnoty (flip a total GEX, put wall, max pain)
+  a čas řádku, ze kterého se četlo; u max pain z archivu OI čas přečtení. Závěr
+  dne a úrovně jsou tu ve **skutečných cenách kontraktu**, ostatní sloupce
+  v cenách upravených o mezery přepnutí. Stav má i neprovedený signál.
 
-Karty tří pravidel verze 2 (s daty positioningu) přibudou, až je engine začne
-počítat; do té doby je v záložce jen v1.
+**Pravidla verze 2 (v1.34, #2127).** Pod kartou v1 jsou u každého instrumentu tři
+menší karty. Každé pravidlo je **výběr z obchodů v1**: vezme obchod v1, jen když
+u jeho signálu platila podmínka z opčního positioningu. Obchod je jinak stejný
+jako ve v1 (stejný vstup, stop, výstup i náklad).
+
+| Karta | Pravidlo vezme obchod v1, když | Z čeho se čte |
+|---|---|---|
+| `v2_gamma` | závěr dne je na flipu nebo nad ním; bez flipu, když je total GEX kladný | úrovně řetězu s expirací další obchodní den, ke konci obchodování dne signálu |
+| `v2_put_wall` | závěr dne je nad put wall (závěr přesně na zdi nestačí) | put wall řetězu dne signálu před US openem (9:30 ET) |
+| `v2_max_pain` | max pain je nad závěrem dne | max pain řetězu s expirací další obchodní den: z archivu OI ve chvíli, kdy aplikace den uzavírá; u dnů dopočtených zpětně z minutového logu ke konci obchodování |
+
+- **Dlaždice** znamenají totéž co u karty v1, jen se počítají přes obchody, které
+  pravidlo vzalo. Ve dnech, kdy běží jen obchod, který pravidlo nevzalo, se jeho
+  Hodnota řady nemění. Držení 1 mikra je stejné číslo jako u karty v1. V nadpisu
+  karty je počet otevřených obchodů, které pravidlo vzalo.
+- **Srovnání** pod dlaždicemi dělí uzavřené obchody v1 do tří skupin: **vzalo**
+  (podmínka platila), **vynechalo** (neplatila) a **bez dat** (podmínku nešlo
+  vyhodnotit). U každé je počet, Σ R a Ø R. Počty tří skupin dávají dohromady
+  počet obchodů karty v1. Otevřený obchod do skupiny přibude, až se uzavře.
+  Neprovedený signál není obchod a není v žádné skupině.
+- **Proč pravidla nemají verdikt.** Karty jsou popis. Obchodů v1 je asi 37 ročně
+  na instrument a pravidlo z nich vezme jen část, takže rozdíl mezi skupinami za
+  rok nic nedoloží. Proto pravidla nemají kontrolní body, Sharpe z měření ani
+  stav „doloženo“. Kdyby z popisu později vzešel jeden filtr, je to nové
+  rozhodnutí s vlastním zápisem předem a vlastním měřením. Žádné pravidlo není
+  svolení obchodovat.
+- **Kdy je stav „bez dat“.** Když aplikace v čase čtení nenašla platný řádek.
+  Důvod je vždy napsaný: řetěz se nesleduje (týden rollu, pět obchodních dnů za
+  kvartál), bez partice dne, žádný řádek před časem čtení, řádek starší než
+  15 minut (sběr v tu chvíli stál), prázdný profil, řádek bez úrovně, archiv OI
+  řetěz nenese, nebo hranice rollu mezi řádkem a závěrem. Obchod se signálem
+  „bez dat“ pravidlo nevezme a ve srovnání se vede zvlášť, ne mezi vynechanými.
 
 ### Flip: naměřený vs. dynamický = flip ZÓNA
 

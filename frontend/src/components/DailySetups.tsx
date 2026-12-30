@@ -303,8 +303,9 @@ function SeriesCard({ block, series }: { block: DailySetupSymbol; series: DailyS
   )
 }
 
-/** Karta pravidla v2: metriky karty v1 nad obchody, které pravidlo vzalo, a srovnání skupin.
-Popis bez verdiktu: kontrolní body, Sharpe z měření ani neprovedené signály nemá. */
+/** Karta pravidla v2: metriky karty v1 nad obchody, které pravidlo vzalo, měřítko držení
+a srovnání skupin. Popis bez verdiktu: kontrolní body, Sharpe z měření ani neprovedené signály
+nemá. */
 function RuleCard({ block, rule }: { block: DailySetupSymbol; rule: DailySetupRule }) {
   const card = rule.card
   const hasTrades = card.trades > 0
@@ -351,6 +352,12 @@ function RuleCard({ block, rule }: { block: DailySetupSymbol; rule: DailySetupRu
           tone={rule.value_usd}
           title={RULE_VALUE_TOOLTIP}
           testId="daily-value-usd"
+        />
+        <Tile
+          label={`Držení 1 ${block.micro}`}
+          value={formatUsd(rule.hold_usd)}
+          tone={rule.hold_usd}
+          title={HOLD_TOOLTIP}
         />
         <Tile
           label="Největší propad"

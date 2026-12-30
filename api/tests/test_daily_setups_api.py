@@ -321,6 +321,7 @@ def test_prazdny_zaznam_ma_kartu_v1_bez_obchodu(client: TestClient) -> None:
     for rule in es["rules"]:
         assert rule["card"] == {k: v for k, v in series["card"].items() if k != "unfilled"}
         assert rule["value_usd"] is None and rule["open_trades"] == 0
+        assert rule["hold_usd"] is None
         assert rule["comparison"] == dict.fromkeys(("holds", "fails", "no_data"), empty_group)
 
 
@@ -705,6 +706,8 @@ def test_karty_pravidel_jsou_karta_v1_nad_vzatymi_obchody_a_srovnani_deli_obchod
         # karta pravidla je popis: bez neprovedených signálů, Sharpe z měření a kontrolních bodů
         assert "unfilled" not in rule["card"]
         assert not {"checkpoints", "measured_sharpe", "pending_signals"} & set(rule)
+        # měřítko držení je stejné jako u v1: open baru 27. 11. je 100, závěr 8. 12. je 75
+        assert rule["hold_usd"] == series["hold_usd"] == pytest.approx(-125.0)
 
     # v2_gamma vzalo první a čtvrtý obchod: karta je karta v1 nad těmito dvěma obchody
     gamma = rule_of(es, "v2_gamma")

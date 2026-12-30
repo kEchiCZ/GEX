@@ -644,7 +644,12 @@ pozadí (bod 9, není kam zapisovat) ani s vlastními tabulkami (bod 1). Zvoleno
   - Zapisuje se jen s novým řádkem signálu při uzavření dne signálu. Signál dne bez kontextu
     a kontext bez signálu dne úložiště odmítne a nezapíše nic.
   - Pravidla v2 vlastní řádky obchodů nemají. Karty pravidel a srovnání vzalo × vynechalo × bez
-    dat počítá při čtení čistá funkce z řádků v1 a z jejich kontextu (fáze 4e #2127, bod 1).
+    dat počítá při čtení čistá funkce z řádků v1 a z jejich kontextu (fáze 4e #2127, bod 1):
+    `trades_by_state` rozdělí obchody v1 podle stavu podmínky u signálu a kartu pravidla
+    i součty skupin dávají `daily_values` a `card_metrics` karty v1. Srovnání počítá uzavřené
+    obchody, stejně jako karta v1 a popisný běh #2059: otevřený obchod R nemá a do skupiny
+    přibude po uzavření. Karta pravidla nenese počet neprovedených signálů (neprovedený signál
+    není obchod žádného pravidla), Sharpe z měření ani kontrolní body (pravidla verdikt nemají).
   - **Archiv OI se čte před časem uzavření dne.** Úloha ho u dne s časem uzavření přečte hned po
     minutách, zapíše si čas přečtení a teprve potom přečte hodiny pro čas uzavření dne; čas
     přečtení je tak vždy dřívější. Čte ho u každého takového dne, i když signál nevznikne

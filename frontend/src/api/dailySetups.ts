@@ -103,6 +103,8 @@ export interface DailySetupRule {
   open_trades: number
   /** Hodnota řady pravidla na konci posledního uzavřeného dne; ostatní dny v ní mají 0 $. */
   value_usd: number | null
+  /** Měřítko držení 1 mikra za stejné období, stejné jako u karty v1. */
+  hold_usd: number | null
   comparison: Record<ConditionState, DailySetupGroup>
 }
 
