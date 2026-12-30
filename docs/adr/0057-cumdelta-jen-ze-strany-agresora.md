@@ -230,7 +230,8 @@ nepřinášejí, jen popisují, jak kód mezeru měří.
 - **Netflow v minutě s mezerou se nepíše** — vedle FA vrstvy (bod 4) ani řada `netflow`: net
   v té chvíli nese tisky částečné minuty, které vrátí až uzávěrka minuty. Chybějící řádek znamená
   „nesleduje se", čtenáři berou poslední měřený řádek strany (`runtime.py`, zápis netflow pod
-  `tracker.minute_measured`).
+  `tracker.minute_measured`). *Revidováno doplňkem ADR-0061 (30. 12. 2026, #1667): pod v6 se
+  netflow nepíše vůbec.*
 - **Sekundární řetěz měří vlastní univerzum:** verdikt jeho minuty plyne z eventů jeho části tras
   (expirace musí sedět na běžící řetěz), ne z aktivního řetězu; s cyklem po N minutách drží AND
   přes vzorky celého okna (`tasty/trade_branch.py`, `TradeBranchMonitor.sample`;
@@ -310,8 +311,8 @@ vlastníka v epice #1385: z 19. 10. 2026 E-0.12 varianta C a zobrazení hlasu s 
     po D; náhradní řetěz se nehledá (#1580);
   - bere se jen netflow se zdrojem `aggressor`.
 - **Den s mezerou** se pozná ze značky `derived/{sym}/{exp}/netgap/` (*revidováno
-  ADR-0061 bod 3: platný den ρ se pozná ze snímků; značka se dál píše, spotřebitele řeší
-  #1667*). Runtime aktivního
+  ADR-0061 bod 3: platný den ρ se pozná ze snímků; značka se od #1667 nepíše, doplněk
+  ADR-0061 30. 12. 2026*). Runtime aktivního
   i sekundárního řetězu do ní zapíše minutu, kterou za otevřeného trhu neměřil.
   - Značka je nutná, protože sekundár řádek `flow` nepíše a jeho netflow chodí jen
     každý N-tý cyklus (u ES ~3 min, mezery 1–5 min). Chybějící netflow tak mezeru
@@ -325,7 +326,8 @@ vlastníka v epice #1385: z 19. 10. 2026 E-0.12 varianta C a zobrazení hlasu s 
   - Řetěz D+1 si nechá tracker sekundáru, mění se jen runtime kolem něj. Nová pipeline ho
     převezme, je-li D+1 její aktivní expirací (`EngineRuntime.take_over`,
     `CumDeltaTracker.promote`). Net v paměti, tisky ještě neuzavřené v řádku i vzorky okna
-    zůstávají. Navázání z partice netflow se podruhé nespouští.
+    zůstávají. Navázání z partice netflow se podruhé nespouští (*od #1667 se pod tisky net
+    z partice nenavazuje vůbec*).
   - **Pásmo řetězu přes roll jen roste** — pod v6 výjimka z ADR-0002 bod 3 („reset na
     session start“): nový aktivní runtime začne v pásmu kolem spotu rozšířeném o striky
     sekundáru (`discovery.band_covering`). Strany, které sekundár měřil, tak dostávají tisky

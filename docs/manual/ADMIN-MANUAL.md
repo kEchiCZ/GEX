@@ -531,8 +531,8 @@ první nasazení s #1849 kontejner enginu znovu vytvoří, což `up -d --no-deps
 v #1094, 1 A): checkpoint jsou dnešní partice a PG. Pipeline založená uprostřed seance
 (restart, pád, OOM, přepojení IBKR, změna spojení v Nastavení) navazuje vždy stejně a jen
 z téže seance (okno `session_bounds`, obě UTC partice, #1002, #1390):
-- CumΔ, net objem a CVD podkladu z `flow` a `netflow` (#638, #232, #1460, #1603), stín CumΔ
-  z `cumdelta_dx` (#1070);
+- CumΔ a CVD podkladu z `flow`, pod v5 i net objem z `netflow` (#638, #232, #1460, #1603;
+  pod v6 se netflow nepíše, #1667), stín CumΔ z `cumdelta_dx` (#1070);
 - **denní obálku striků** aktivní i sekundární expirace (#1940): striky poslední minuty,
   kterou pipeline v seanci zapsala (minuta s řadou `levels`; snímky extended větve tasty se
   nepočítají). Log INFO „Pásmo ES 20261203 navázáno z partic seance: 7215–7615 (81 striků)
@@ -802,8 +802,8 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
     (#1605), V = maximum kumulativu strany ze snímků `snapshots/{sym}/{exp}/`
     v seanci D (17:00 CT předchozího dne → řez 16:00 CT, dvě UTC partice). Bod =
     medián ΔOI/V přes strany s V ≥ 25 (aspoň 5 stran), dál EMA λ 0,3 a sevření
-    do [0, 1]; medián ≤ 0 ρ ani počet dnů nemění (bod jde do historie). Řady
-    `netflow` a `netgap` kalibrace pod v6 nečte (#1667).
+    do [0, 1]; medián ≤ 0 ρ ani počet dnů nemění (bod jde do historie). Řada
+    `netflow` pod v6 nevzniká a značka `netgap` je zrušená (#1667).
   - **Platný den ze snímků** (`compute/facalibration.session_volume_coverage`,
     ADR-0061 bod 3). Bod nedá seance, jejíž snímky řetězu:
     - chybí;
@@ -885,7 +885,7 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
       Bez bodu: 29. 9. (strany bez objemu u řezu), 8. 10. (mezera 20:42 UTC),
       9. 10. (useknutý), 13. 10. (výpadek 03:10–08:01 UTC).
   - **Roll v settle mezeru netu nedělá** (varianta C, ADR-0057 doplněk 20. 10.; týká
-    se CumΔ a řady `netflow`, kalibrace pod v6 je čte jen jako audit):
+    se CumΔ a netu v trackeru, řada `netflow` pod v6 nevzniká, #1667):
     - Řetěz D+1 si nechá tracker sekundáru. Nová pipeline ho převezme v další
       iteraci orchestrátoru. Do té doby do něj tečou tisky přes trasy, které pod
       tisky nesou tracker svého řetězu, a plán tasty subskripcí drží TimeAndSale
@@ -893,7 +893,7 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
     - Pásmo nového aktivního D+1 pokryje i striky sekundáru (přes roll jen roste,
       výjimka z ADR-0002 bod 3), takže tisky chodí na všech stranách, které sekundár
       měřil. Širší pásmo drží celou seanci D+1; delší je jen sweep křídel.
-    - Net navazuje bez mezery, včetně tisků od posledního zápisu sekundáru (každý
+    - Net navazuje bez mezery, včetně tisků od posledního cyklu sekundáru (každý
       N-tý cyklus). První minuta aktivního D+1 je měřená, když vzorky pokryjí
       hranici; výpadek v neuzavřeném okně sekundáru udělá mezeru z prvního řádku.
     - CumΔ symbolu navazuje z flow aktivního řetězu a nese tok až od vzorku minuty
@@ -903,7 +903,7 @@ PDC v `api/briefing.previousSessionRange` s hranicí `settleMs` — protějšek 
       (net N stran) — tisky bez mezery (#1460)“.
     - Nevznikne-li pipeline hned po rollu (spojení, chyba setupu, cooldown), tracker
       propadá s varováním „pipeline nevznikla hned po rollu — tracker sekundáru …
-      propadá“. První minuta nového trackeru je mezera (`netgap`), stejně jako po
+      propadá“. První minuta nového trackeru je mezera (NULL ve `flow`), stejně jako po
       restartu procesu; V pak naváže z prvního kumulativu.
 - **Verdikty dne** (#1091, #1595, ADR-0035 dodatek 2026-10-17): zapisuje **jen engine** —
   `DayVerdictWriter` (`verdict_writer.py`) v minutovém cyklu každého symbolu s pipeline,
@@ -1691,8 +1691,8 @@ Od ADR-0029 (v1.2) se **`snapshots/` a `derived/` nemažou nikdy** (`GEXLENS_KEE
 | `derived/{sym}/{expiry}/oiwalls/{date}.parquet` | **OI zdi** (#851): oi_call_wall / oi_put_wall + `share` (podíl na OI strany; frontend pod 0,2 nekreslí) |
 | `derived/{sym}/features/{date}.parquet` | **Minutový feature log** (#796): vstupní vektor setup detektoru + ATR + band metriky — trénovací matice smyčky #794; minuta, jejíž dávka cyklu nemá bar, řádek nemá (#1346; dřív O = H = L = C ze spotu) |
 | `trades/{sym}/{YYYY-MM-DD}.parquet` | **Surové opční TimeAndSale printy z dxFeed** (#795): ts, streamer_symbol, price, size, aggressorSide, spread_leg, eth. Mimo retenci; podklad budoucí klasifikace agresora (#615). Flag `GEXLENS_TASTY_TRADES_RECORD` (default true) |
-| `derived/{sym}/{expiry}/netflow/{date}.parquet` | Kumulativní klasifikovaný net objem per strana; sloupec `source` nese zdroj znaménka jako `flow/` (`midpoint` v5, `aggressor` v6, NULL = partice před #1460 = midpoint), navázání po restartu bere jen řádky zdroje běžícího enginu (#1460) — podklad FA odhadu OI a ranní kalibrace α pod v5 (pod v6 FA bere objem seance, ADR-0061, a netflow zůstává jen pro audit, #1667). Řádek má každá sledovaná strana, i s netem 0 (#1582): explicitní 0 = naměřená nula, chybějící řádek = strana se nesleduje. Od mechaniky v6 minuta s mezerou trade větve CumΔ (ADR-0057 bod 3) netflow řádky nemá vůbec — net v ní ještě nese tisky částečné minuty; čtenáři berou poslední měřený řádek strany. Píše **aktivní i sekundární řetěz** (#1182): aktivní ES/NQ je vždy 0DTE bez ΔOI do D+1, kalibrace proto bere netflow sekundáru (expirace po dni netflow, od mechaniky v6 jen řetěz, který byl sekundárem celou seanci D, #1580); `fa_alpha_history.expiry` říká, ze kterého řetězu bod vznikl. |
-| `derived/{sym}/{expiry}/netgap/{date}.parquet` | **Minuty mezery trade větve** řetězu (#1460, ADR-0057 bod 6; jen mechanika v6): `ts_min` cyklu, ve kterém aktivní nebo sekundární řetěz za otevřeného trhu neměřil tisky — netflow se tehdy nepíše. Den bez mezery partici nemá. Do ADR-0061 podle ní kalibrace α z tisků vynechávala den s mezerou; kalibrace ρ (v6) ji nečte, platný den pozná ze snímků (#1665, spotřebitele řeší #1667). |
+| `derived/{sym}/{expiry}/netflow/{date}.parquet` | Kumulativní klasifikovaný net objem per strana; sloupec `source` nese zdroj znaménka jako `flow/` (`midpoint` v5, `aggressor` v6, NULL = partice před #1460 = midpoint), navázání po restartu bere jen řádky zdroje běžícího enginu (#1460) — podklad FA odhadu OI a ranní kalibrace α pod v5. **Píše se jen pod v5** (#1667, doplněk ADR-0061 30. 12. 2026): pod v6 ji nic nečte (FA bere objem seance, kalibrace ρ snímky), čistý tok strany jde spočítat z tisků v `trades/`. Partice `aggressor` z doby od nasazení v6 do nasazení #1667 zůstávají jako historie a nemají řádky minut s mezerou trade větve (ADR-0057 bod 3). Řádek má každá sledovaná strana, i s netem 0 (#1582): explicitní 0 = naměřená nula, chybějící řádek = strana se nesleduje. Píše **aktivní i sekundární řetěz** (#1182): aktivní ES/NQ je vždy 0DTE bez ΔOI do D+1, kalibrace proto bere netflow sekundáru (expirace po dni netflow, od mechaniky v6 jen řetěz, který byl sekundárem celou seanci D, #1580); `fa_alpha_history.expiry` říká, ze kterého řetězu bod vznikl. |
+| `derived/{sym}/{expiry}/netgap/{date}.parquet` | **Historická řada, od #1667 se nepíše** (doplněk ADR-0061 30. 12. 2026). Minuty mezery trade větve řetězu (#1460, ADR-0057 bod 6; mechanika v6 do nasazení #1667): `ts_min` cyklu, ve kterém aktivní nebo sekundární řetěz za otevřeného trhu neměřil tisky. Den bez mezery partici nemá. Do ADR-0061 podle ní kalibrace α z tisků vynechávala den s mezerou, dnes ji nic nečte. Mezeru aktivního řetězu ukazuje NULL v `flow`. |
 | `derived/{sym}/{expiry}/oiest/{date}.parquet` | FA odhad OI (#232): v5 OI + α·netflow, v6 OI + ρ·objem seance (ADR-0061); pod v6 jen minuty, kdy řetěz nesl objem IBKR |
 | `derived/{sym}/{expiry}/gexprofile(fa)/…` + `gexfield(fa)/…` | Dyn profily/pole; `…fa` varianty nad FA odhadem |
 | `derived/{sym}/{expiry}/charmprofile/…`, `vannaprofile/…` (+ `…field`) | Dyn Charm/Vanna plochy (#204) |

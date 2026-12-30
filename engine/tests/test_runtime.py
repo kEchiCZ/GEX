@@ -681,12 +681,16 @@ def _write_session_history(settings: Settings) -> None:
 
 @pytest.mark.parametrize(
     ("source", "cum", "net"),
-    [(SOURCE_MIDPOINT, 500.0, 120.0), (SOURCE_AGGRESSOR, 30.0, 9.0)],
+    [(SOURCE_MIDPOINT, 500.0, {_spec(7600.0, "C"): 120.0}), (SOURCE_AGGRESSOR, 30.0, {})],
 )
 async def test_seed_navaze_posledni_mereny_radek_zdroje_trackeru(
-    tmp_path: Path, source: str, cum: float, net: float
+    tmp_path: Path, source: str, cum: float, net: dict[OptionContractSpec, float]
 ) -> None:
-    """#1460: restart naváže CumΔ i net z posledního ne-NULL řádku TÉHOŽ zdroje."""
+    """#1460: restart naváže CumΔ z posledního ne-NULL řádku TÉHOŽ zdroje.
+
+    Net z partice netflow jen pod v5: pod tisky se netflow nepíše a net nic
+    nečte, takže starší řádky `aggressor` se nenavazují (#1667).
+    """
     engine_runtime, settings = _seed_runtime(tmp_path, source)
     _write_session_history(settings)
 
@@ -695,7 +699,7 @@ async def test_seed_navaze_posledni_mereny_radek_zdroje_trackeru(
     tracker = engine_runtime.cum_delta
     assert tracker is not None
     assert tracker.cum_delta == cum  # mezera (NULL) se přeskočí, jiný zdroj taky
-    assert tracker.net_volumes() == {_spec(7600.0, "C"): net}
+    assert tracker.net_volumes() == net
 
 
 async def test_nasazeni_v6_v_pauze_nenavaze_midpoint_uroven(tmp_path: Path) -> None:
@@ -898,7 +902,7 @@ def _prints_runtime(
 
 
 async def test_v6_mezera_je_null_bez_netflow_fa_jede_z_objemu(tmp_path: Path) -> None:
-    """ADR-0057 bod 3–4: minuta s mezerou má ve flow NULL a netflow nepíše.
+    """ADR-0057 bod 3–4: minuta s mezerou má ve flow NULL; netflow pod v6 nevzniká (#1667).
 
     FA pod v6 mezera trade větve nezastaví (doplněk ADR-0061, Rozhodnuto 24. 10.):
     odhad bere objem IBKR, ne tisky — píše se v obou minutách.
@@ -923,12 +927,7 @@ async def test_v6_mezera_je_null_bez_netflow_fa_jede_z_objemu(tmp_path: Path) ->
     flows = [data for channel, data in publisher.messages if channel == "flow.ES"]
     assert (flows[0]["flow_delta"], flows[0]["cum_delta"]) == (None, None)
     base = settings.derived_dir / "ES" / "20260716"
-    netflow = pd.read_parquet(base / "netflow" / f"{day}.parquet")
-    assert netflow["ts_min"].tolist() == [measured]
-    assert netflow[["strike", "right", "net_volume"]].values.tolist() == [[7600.0, "C", 2.0]]
-    # Značka mezery pro kalibraci α (ADR-0057 bod 6): jen minuta bez měření
-    netgap = pd.read_parquet(base / "netgap" / f"{day}.parquet")
-    assert netgap["ts_min"].tolist() == [TS]
+    assert not (base / "netflow").exists()
     # oiest má pod v6 řádek každé strany s objemem (ADR-0061), i v minutě s mezerou
     for series in ("levelsfa", "gexprofilefa", "oiest"):
         frame = pd.read_parquet(base / series / f"{day}.parquet")
@@ -973,11 +972,10 @@ async def test_v6_zavreny_trh_zapise_nulu_ne_mezeru(tmp_path: Path) -> None:
 
     flow = pd.read_parquet(settings.derived_dir / "ES" / "flow" / f"{PAUSE.date()}.parquet")
     assert flow[["flow_delta", "cum_delta"]].values.tolist() == [[0.0, 0.0]]
-    assert not (settings.derived_dir / "ES" / "20260716" / "netgap").exists()
 
 
 async def test_v6_sekundar_uzavre_minutu_a_vrati_net_mezery(tmp_path: Path) -> None:
-    """#1460: sekundár (vstup kalibrace α) uzavírá minutu — net mezery se vrátí, flow nepíše."""
+    """#1460: sekundár uzavírá minutu — net mezery se vrátí, flow ani netflow (#1667) nepíše."""
     engine_runtime, _publisher, settings, tracker = _prints_runtime(tmp_path, secondary=True)
     c = _spec(7600.0, "C")
     tracker.add_dx_trade(c, 3.0, "BUY", 0.5)
@@ -992,31 +990,15 @@ async def test_v6_sekundar_uzavre_minutu_a_vrati_net_mezery(tmp_path: Path) -> N
     assert tracker.net_volumes() == {c: -2.0}
     assert tracker.cum_delta == -50.0
     day = TS.date().isoformat()
-    netflow = pd.read_parquet(
-        settings.derived_dir / "ES" / "20260716" / "netflow" / f"{day}.parquet"
-    )
-    assert netflow["ts_min"].tolist() == [TS + dt.timedelta(minutes=3)]
-    assert netflow["net_volume"].tolist() == [-2.0]
     assert not (settings.derived_dir / "ES" / "flow" / f"{day}.parquet").exists()
-    # Sekundár flow nepíše — mezeru pro kalibraci α nese jen značka netgap (#1460)
-    netgap = pd.read_parquet(settings.derived_dir / "ES" / "20260716" / "netgap" / f"{day}.parquet")
-    assert netgap["ts_min"].tolist() == [TS]
-
-
-def _netflow_at(settings: Settings, ts: dt.datetime) -> list[list[object]]:
-    netflow = pd.read_parquet(
-        settings.derived_dir / "ES" / "20260716" / "netflow" / f"{ts.date().isoformat()}.parquet"
-    )
-    rows = netflow[netflow["ts_min"] == ts]
-    values: list[list[object]] = rows[["strike", "right", "net_volume"]].values.tolist()
-    return values
+    assert not (settings.derived_dir / "ES" / "20260716" / "netflow").exists()
 
 
 async def test_v6_roll_predani_sekundaru_net_a_tisky_bez_mezery(tmp_path: Path) -> None:
     """Varianta C (#1460): nový aktivní runtime převezme tracker sekundáru téže expirace.
 
-    Net navazuje i s tisky mezi posledním zápisem sekundáru a novou pipeline
-    (bez druhého seedu z partice), první minuta je měřená a CumΔ symbolu
+    Net v trackeru navazuje i s tisky mezi posledním cyklem sekundáru a novou
+    pipeline, první minuta je měřená a CumΔ symbolu
     navazuje z flow partice aktivního řetězu, ne z kumulativu sekundáru.
     """
     secondary, _pub, settings, tracker = _prints_runtime(tmp_path, secondary=True)
@@ -1042,17 +1024,21 @@ async def test_v6_roll_predani_sekundaru_net_a_tisky_bez_mezery(tmp_path: Path) 
     _sample(tracker, running=True)
     await active.run_cycle(roll + dt.timedelta(minutes=1), SPOT, [])
 
-    assert _netflow_at(settings, TS) == [[7600.0, "C", 3.0]]
-    assert _netflow_at(settings, roll + dt.timedelta(minutes=1)) == [[7600.0, "C", 7.0]]
-    assert not (settings.derived_dir / "ES" / "20260716" / "netgap").exists()
+    assert tracker.net_volumes() == {c: 7.0}  # 3 + 2 + 1 − 4 + 5
+    assert not (settings.derived_dir / "ES" / "20260716" / "netflow").exists()
     flow = pd.read_parquet(settings.derived_dir / "ES" / "flow" / f"{TS.date()}.parquet")
     first = flow[flow["ts_min"] == roll + dt.timedelta(minutes=1)]
     # Tok jen po hranici (−4 + 5 kontraktů × Δ 0,5 × 50), CumΔ od řádku D
     assert first[["flow_delta", "cum_delta"]].values.tolist() == [[25.0, 325.0]]
 
 
-async def test_v6_roll_predani_sekundaru_bez_cyklu_navaze_net_z_partice(tmp_path: Path) -> None:
-    """Sekundár založený těsně před settle neproběhl cyklem: seed z partice přejde s ním."""
+async def test_v6_roll_net_z_partice_netflow_nenavaze(tmp_path: Path) -> None:
+    """#1667: pod tisky se net z partice netflow nenavazuje a nový řádek nepřibude.
+
+    Sekundár založený těsně před settle neproběhl cyklem. Do #1667 by aktivní
+    runtime po předání přičetl základ 100 z partice; partice `aggressor` z doby
+    před #1667 zůstává jen jako historie.
+    """
     SnapshotWriter(Settings(data_dir=tmp_path / "data")).write_netflow(
         "ES",
         "20260716",
@@ -1068,7 +1054,11 @@ async def test_v6_roll_predani_sekundaru_bez_cyklu_navaze_net_z_partice(tmp_path
     _sample(tracker, running=True)
     await active.run_cycle(TS, SPOT, [])
 
-    assert _netflow_at(settings, TS) == [[7600.0, "C", 102.0]]
+    assert tracker.net_volumes() == {c: 2.0}
+    netflow = pd.read_parquet(
+        settings.derived_dir / "ES" / "20260716" / "netflow" / f"{TS.date().isoformat()}.parquet"
+    )
+    assert netflow["ts_min"].tolist() == [TS - dt.timedelta(minutes=30)]
 
 
 async def test_take_over_jen_pod_tisky_a_nad_tymz_retezem(tmp_path: Path) -> None:
@@ -1087,10 +1077,11 @@ async def test_take_over_jen_pod_tisky_a_nad_tymz_retezem(tmp_path: Path) -> Non
 async def test_flow_alpha_zero_disables_levelsfa(tmp_path: Path, mechanics: str) -> None:
     """ADR-0011: α = 0 vypíná odhad (oiest, levelsfa, FA Dyn GEX) — žádná řada, žádný kanál.
 
-    Netflow je měřené a píše se dál (#1172) — dřív visel pod `alpha > 0`
+    Netflow (v5) je měřené a píše se dál (#1172) — dřív visel pod `alpha > 0`
     a kalibrace, která α srazila na 0, si zastavila vlastní vstup. Dva cykly
     s rostoucím objemem, ať je co zapsat: v5 klasifikuje bary midpointem, v6
-    (zdroj tisků explicitně, #1460) nese net jen z tisků měřené minuty.
+    (zdroj tisků explicitně, #1460) nese net jen z tisků měřené minuty
+    a netflow nepíše (#1667).
     """
     engine_runtime, publisher, settings = build_runtime(
         tmp_path, RisingVolumeStreamer(), flow_oi_alpha=0.0
@@ -1109,18 +1100,19 @@ async def test_flow_alpha_zero_disables_levelsfa(tmp_path: Path, mechanics: str)
 
     day = TS.date().isoformat()
     base = settings.derived_dir / "ES" / "20260716"
-    netflow = pd.read_parquet(base / "netflow" / f"{day}.parquet")
-    second = TS + dt.timedelta(minutes=1)
-    assert set(netflow["ts_min"]) == {second}
-    rows = netflow[["strike", "right", "net_volume"]].values.tolist()
-    if mechanics == "v5":
+    netflow_path = base / "netflow" / f"{day}.parquet"
+    if prints is None:
+        netflow = pd.read_parquet(netflow_path)
+        assert set(netflow["ts_min"]) == {TS + dt.timedelta(minutes=1)}
+        rows = netflow[["strike", "right", "net_volume"]].values.tolist()
         # Call strany +100 (last nad midem), put strany naměřená nula (#1582)
         assert sorted(rows) == sorted(
             [[k, "C", 100.0] for k in (7590.0, 7600.0, 7610.0)]
             + [[k, "P", 0.0] for k in (7590.0, 7600.0, 7610.0)]
         )
     else:
-        assert rows == [[7600.0, "C", 3.0]]
+        assert prints.net_volumes() == {_spec(7600.0, "C"): 3.0}
+        assert not netflow_path.exists()
     channels = [channel for channel, _ in publisher.messages]
     for series in ("levelsfa", "oiest", "gexprofilefa", "gexfieldfa"):
         assert not (base / series / f"{day}.parquet").exists(), series
@@ -1143,7 +1135,8 @@ async def test_v6_bez_kalibrace_fa_nejede_ani_s_vychozi_alfou(tmp_path: Path) ->
 
     day = TS.date().isoformat()
     base = settings.derived_dir / "ES" / "20260716"
-    assert (base / "netflow" / f"{day}.parquet").exists()  # měřená data se píší dál
+    flow = settings.derived_dir / "ES" / "flow" / f"{day}.parquet"
+    assert flow.exists()  # měřená data se píší dál
     for series in ("levelsfa", "oiest", "gexprofilefa", "gexfieldfa"):
         assert not (base / series / f"{day}.parquet").exists(), series
     # Pod v5 zůstává výchozí α z konfigurace
@@ -1475,20 +1468,19 @@ async def test_fallback_retezu_prebira_kotace_cumdelta_podle_mechaniky(
     base = settings.derived_dir / "ES" / "20260716"
     # Bez kumulativního objemu rozklad na tisky nevzniká v žádné mechanice
     assert not (base / "printvol" / f"{day}.parquet").exists()
-    netflow_path = base / "netflow" / f"{day}.parquet"
+    # Netflow nevznikne: pod v5 tracker bar nedostal, pod v6 se nepíše (#1667)
+    assert not (base / "netflow" / f"{day}.parquet").exists()
     if mechanics == "v5":
         # A CumΔ zůstal netknutý: tracker žádný bar nedostal
         assert flow_row.cum_delta == 0.0
-        assert not netflow_path.exists()
     elif running:
         # Tisky tastytrade nesou CumΔ i net objem dál (výpadek IBKR tok nezastaví)
         assert (flow_row.flow_delta, flow_row.cum_delta) == (100.0, 100.0)
-        netflow = pd.read_parquet(netflow_path)
-        assert netflow[["strike", "right", "net_volume"]].values.tolist() == [[7600.0, "C", 4.0]]
+        assert engine_runtime.cum_delta is not None
+        assert engine_runtime.cum_delta.net_volumes() == {_spec(7600.0, "C"): 4.0}
     else:
         # Trade větev neběžela: mezera, ne nula ani poslední hodnota
         assert (flow_row.flow_delta, flow_row.cum_delta) == (None, None)
-        assert not netflow_path.exists()
 
 
 @pytest.mark.parametrize("mechanics", ["v5", "v6"])

@@ -5,18 +5,20 @@ tisky přes trasy (`route_trade`) s bránou orchestrátoru (`_tasty_event`: symb
 bez pipeline jen s čekajícím předáním, `pending_handovers`), cykly runtime
 sekundáru a po rollu aktivního runtime, který převezme tracker sekundáru
 (`EngineRuntime.take_over`), přestavba tras plánem až po vzorku téže iterace
-(`on_pipeline_created` jen probudí plán). Tisky mezi posledním zápisem sekundáru
-a novou pipeline jsou v netu řetězu D+1 k řezu; restart v rollu je mezera. Plán
-subskripcí model nemá — řetěz čekajícího předání v něm drží `pending_handovers`
-(test v test_trade_branch.py). Mechaniku v6 volí explicitní zdroj trackeru
-(`SOURCE_AGGRESSOR`). Kalibrace FA pod v6 net nečte (ρ z objemu ze snímků,
-ADR-0061, `test_facalibration.py`); test hlídá předání netu a CumΔ.
+(`on_pipeline_created` jen probudí plán). Tisky mezi posledním cyklem sekundáru
+a novou pipeline jsou v netu trackeru řetězu D+1 k řezu; restart v rollu je
+mezera (NULL v řádku flow). Plán subskripcí model nemá — řetěz čekajícího
+předání v něm drží `pending_handovers` (test v test_trade_branch.py). Mechaniku
+v6 volí explicitní zdroj trackeru (`SOURCE_AGGRESSOR`). Kalibrace FA pod v6 net
+nečte (ρ z objemu ze snímků, ADR-0061, `test_facalibration.py`) a netflow se
+pod v6 nepíše (#1667); test hlídá předání netu v trackeru a CumΔ.
 """
 
 import datetime as dt
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from sqlalchemy import create_engine
 
@@ -29,7 +31,7 @@ from gexlens_engine.ibkr.mock import MockQuoteStreamer
 from gexlens_engine.ibkr.scheduler import SubscriptionScheduler
 from gexlens_engine.runtime import EngineRuntime, PublisherLike
 from gexlens_engine.storage.oi_archive import OIEodRepository
-from gexlens_engine.storage.parquet_store import SnapshotWriter, read_netflow_latest
+from gexlens_engine.storage.parquet_store import SnapshotWriter
 from gexlens_engine.tasty.trade_branch import (
     TradeBranchMonitor,
     build_routes,
@@ -100,8 +102,10 @@ async def _simulate(
     *,
     handover: bool = True,
     secondary_at_roll: bool = False,
-) -> Settings:
+) -> tuple[Settings, EngineRuntime]:
     """Den D od pauzy před seancí do řezu 16:00 CT; tisky 100 kontraktů BUY na call stranu.
+
+    Vrací nastavení a aktivní runtime řetězu D+1 po řezu.
 
     Tisky: 50 hodinu po openu, 20 minutu před settle, 10 mezi zastavením staré
     a založením nové pipeline, 10 před prvním vzorkem nové pipeline a 10 pět
@@ -189,7 +193,14 @@ async def _simulate(
             prints(now, 10.0)
         now += MIN
 
-    return settings
+    assert active is not None
+    return settings, active
+
+
+def _flow(settings: Settings) -> pd.DataFrame:
+    """Řádky flow symbolu (píše jen aktivní runtime, sekundár ne) seřazené podle minuty."""
+    paths = sorted((settings.derived_dir / "ES" / "flow").glob("*.parquet"))
+    return pd.concat([pd.read_parquet(path) for path in paths]).sort_values("ts_min")
 
 
 ROLL_DAYS = [
@@ -219,17 +230,17 @@ ROLL_DAYS = [
 async def test_roll_predani_bez_mezery(
     tmp_path: Path, day: RollDay, secondary_at_roll: bool
 ) -> None:
-    settings = await _simulate(tmp_path, day, secondary_at_roll=secondary_at_roll)
-    exp_dir = settings.derived_dir / "ES" / day.expiry_d1
-    assert not (exp_dir / "netgap").exists()
-    netflow = read_netflow_latest(
-        exp_dir / "netflow" / f"{day.session.isoformat()}.parquet",
-        end=daily_close_utc(day.session) + MIN,
-        sources=frozenset({SOURCE_AGGRESSOR}),
-    )
-    assert {key: net for key, net in netflow.items() if key[1] == "C"} == {
-        (strike, "C"): 100.0 for strike in STRIKES
-    }
+    settings, active = await _simulate(tmp_path, day, secondary_at_roll=secondary_at_roll)
+    tracker = active.cum_delta
+    assert tracker is not None
+    # Net k řezu nese všechny tisky dne, i ty mezi posledním cyklem sekundáru
+    # a novou pipeline; minuta s mezerou by je vrátila
+    calls = {spec.strike: net for spec, net in tracker.net_volumes().items() if spec.right == "C"}
+    assert calls == {strike: 100.0 for strike in STRIKES}
+    flow = _flow(settings)
+    assert flow["ts_min"].iloc[0] == settle_ts(day.session) + MIN
+    assert flow["flow_delta"].notna().all()  # první minuta aktivního D+1 je měřená
+    assert not (settings.derived_dir / "ES" / day.expiry_d1 / "netflow").exists()
 
 
 async def test_restart_v_rollu_je_mezera(tmp_path: Path) -> None:
@@ -239,6 +250,7 @@ async def test_restart_v_rollu_je_mezera(tmp_path: Path) -> None:
     i bez čekajícího předání), nový tracker je nezná.
     """
     day = ROLL_DAYS[0]
-    settings = await _simulate(tmp_path, day, handover=False)
-    netgap = settings.derived_dir / "ES" / day.expiry_d1 / "netgap"
-    assert netgap.exists()
+    settings, _active = await _simulate(tmp_path, day, handover=False)
+    flow = _flow(settings)
+    assert flow["ts_min"].iloc[0] == settle_ts(day.session) + MIN
+    assert flow["flow_delta"].isna().tolist()[0]
