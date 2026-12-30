@@ -62,7 +62,6 @@ from gexlens_engine.storage.parquet_store import (
     LevelsBandRow,
     LevelsRow,
     NetFlowRow,
-    NetGapRow,
     OiEstRow,
     OiMissingRow,
     OiWallsRow,
@@ -234,11 +233,9 @@ class EngineRuntime:
         Sekundár D+1 se stává aktivním řetězem. Jeho tracker drží net v paměti,
         tisky, které ještě nejsou uzavřené v řádku, i vzorky okna, takže net
         navazuje bez mezery a první minuta je měřená, když vzorky pokryjí
-        hranici (`CumDeltaTracker.promote`). Navázání netu z partice netflow
-        přechází se sekundárem: proběhlo-li v jeho cyklu, podruhé by uložený
-        základ přičetlo dvakrát; sekundár bez cyklu (pipeline založená těsně
-        před settle) ho nechává na prvním cyklu aktivního runtime. CumΔ symbolu
-        naváže tento runtime z flow partice jako po každém založení pipeline.
+        hranici (`CumDeltaTracker.promote`). Net se pod tisky z partice
+        netflow nenavazuje (#1667). CumΔ symbolu naváže tento runtime z flow
+        partice jako po každém založení pipeline.
         Jen pod tisky: net sekundáru pod midpointem dává bar větev a navazuje
         se z partice jako dřív.
         """
@@ -252,7 +249,6 @@ class EngineRuntime:
             )
         tracker.promote()
         self.cum_delta = tracker
-        self._netflow_seed_pending = secondary._netflow_seed_pending
 
     def fa_alpha(self) -> float:
         """Faktor FA odhadu: kalibrovaný (`flow_alpha`), jinak pod v5 konfigurace.
@@ -390,13 +386,16 @@ class EngineRuntime:
         v téže UTC partici se přenést nesmí; od #1460 jen řádky zdroje
         běžícího trackeru (`stored_sources`).
 
+        Jen pod midpointem (v5). Pod tisky (v6) se netflow nepíše a net do
+        žádného čísla nevstupuje (FA bere objem seance, ADR-0061), takže není
+        co navazovat (#1667).
+
         Obnovují se všechny uložené strany, i mimo dnešní pásmo (#1460): pásmo
         je grow-only, takže nový runtime začne užší než ten, kdo stranu přes den
-        měřil — po rollu expirace v settle (sekundár; pod tisky net nese
-        převzatý tracker, `take_over`) i po restartu uprostřed seance (reconnect
-        IBKR, pád, restart kontejneru). Zahozený základ by po
+        měřil — po rollu expirace v settle (sekundár) i po restartu uprostřed
+        seance (reconnect IBKR, pád, restart kontejneru). Zahozený základ by po
         rozšíření pásma začal znovu od nuly a další řádek netflow by uložený
-        kumulativ strany přepsal. Platí i pod v5: strany mimo pásmo dostávají
+        kumulativ strany přepsal. Strany mimo pásmo dostávají
         konstantní řádky netflow a po rozšíření pásma pokračují net, FA vrstvy
         i `netflow_at_cutoff` od uloženého základu. Spec mimo pásmo vzniká
         z šablony řetězu (`OptionContractSpec` je čistě hodnotový, conId
@@ -407,6 +406,8 @@ class EngineRuntime:
         self._netflow_seed_pending = False
         tracker = self.cum_delta
         assert tracker is not None  # nastaven v __post_init__
+        if tracker.prints:
+            return
         sources = stored_sources(tracker.source)
         start, end = session_bounds(session_day)
         stored: dict[tuple[float, str], float] = {}
@@ -496,8 +497,8 @@ class EngineRuntime:
             # Restart uprostřed seance: navázat CumΔ z flow partice (flow
             # zapisuje jen aktivní řetěz, sekundární kumulativ nepoužívá)
             await self._seed_cum_delta(session_day)
-        # Verdikt minuty (ADR-0057 bod 3, #1460) jednou za cyklus: rozklad barů,
-        # netflow i uzávěrka minuty čtou týž, i když tisky chodí mezi awaity
+        # Verdikt minuty (ADR-0057 bod 3, #1460) jednou za cyklus: rozklad barů
+        # i uzávěrka minuty čtou týž, i když tisky chodí mezi awaity
         # (FA pod v6 ne, odhad tisky nečte — doplněk ADR-0061). Tisky řeže už
         # vzorek orchestrátoru (`seal`) — co přijde během cyklu, patří dalšímu
         # řádku. Zdroj midpoint mezeru nezná
@@ -899,53 +900,42 @@ class EngineRuntime:
         # FA levels, FA Dyn GEX profil/pole i řadu oiest — TENTÝŽ model.
         alpha = self.fa_alpha()
         fa_oi: dict[OptionContractSpec, float] = {}
-        # Po restartu uprostřed dne naváže kumulativ z partice netflow —
+        # Po restartu uprostřed dne naváže kumulativ z partice netflow (v5) —
         # jinak by odhad začínal od nuly a zahodil celý dopolední tok
         await self._seed_net_volume(session_day)
         # Netflow a printvol jsou MĚŘENÁ data — píší se bez ohledu na α
         # (#1172): dřív visely pod `alpha > 0`, takže jakmile kalibrace
         # srazila α na 0, přestal se sbírat i její vlastní vstup a α už
         # nikdy nevyrostla. Na α závisí jen odhad (oiest, FA profily).
-        # Persistence netflow (#232): kumulativ dne per strana — vstup ranní
-        # kalibrace α a zpětné validace směru (znaménko net vs. ΔOI). Píše
+        # Persistence netflow (#232) jen pod midpointem (v5): kumulativ dne per
+        # strana — vstup ranní kalibrace α a navázání netu po restartu. Píše
         # i sekundární řetěz (#1182) — teprve jeho netflow má ΔOI do D+1.
         # Píše se každá sledovaná strana, i s netem 0 (#1582): explicitní 0 je
         # naměřená nula, chybějící řádek strana, která se nesleduje (restart,
         # jiný řetěz, posun pásma). Dřív strana s návratem na 0 z partice
         # zmizela a kalibrace α i navázání v rollu a po restartu vzaly její
         # poslední nenulovou hodnotu.
-        # V minutě s mezerou trade větve (zdroj tisků, ADR-0057 bod 3) se
-        # netflow nepíše: net ještě nese tisky částečné minuty (do řezu), které
-        # vrátí až `close_minute`. Čtenáři vezmou poslední měřený řádek strany
-        # a NULL číst nemusí.
-        netflow_rows = [
-            NetFlowRow(
-                ts_min=ts_min,
-                strike=spec.strike,
-                right=spec.right,
-                net_volume=net,
-                source=tracker.source,
-            )
-            for spec, net in sorted(
-                tracker.net_volumes().items(),
-                key=lambda item: (item[0].strike, item[0].right),
-            )
-        ]
-        if netflow_rows and tracker.minute_measured:
-            await asyncio.to_thread(
-                self.writer.write_netflow, self.symbol, self.expiry, day, netflow_rows
-            )
-        elif not tracker.minute_measured:
-            # Mezera trade větve (jen zdroj tisků): netflow se nepíše, značka
-            # minuty ano (ADR-0057 bod 6, #1460). Kalibrace ρ (v6, ADR-0061) ji
-            # nečte, platný den pozná ze snímků; spotřebitele řeší #1667
-            await asyncio.to_thread(
-                self.writer.write_netgap,
-                self.symbol,
-                self.expiry,
-                day,
-                [NetGapRow(ts_min=ts_min)],
-            )
+        # Pod tisky (v6) se netflow nepíše (#1667): FA bere objem seance,
+        # kalibrace ρ snímky (ADR-0061) a celý zápis partice by cyklus jen
+        # zdržel. Čistý tok strany jde kdykoli spočítat z tisků v `trades/`.
+        if not tracker.prints:
+            netflow_rows = [
+                NetFlowRow(
+                    ts_min=ts_min,
+                    strike=spec.strike,
+                    right=spec.right,
+                    net_volume=net,
+                    source=tracker.source,
+                )
+                for spec, net in sorted(
+                    tracker.net_volumes().items(),
+                    key=lambda item: (item[0].strike, item[0].right),
+                )
+            ]
+            if netflow_rows:
+                await asyncio.to_thread(
+                    self.writer.write_netflow, self.symbol, self.expiry, day, netflow_rows
+                )
         if not self.secondary:
             # Řada printvol (#1007): přírůstek objemu per kontrakt rozložený na
             # tisky a zbytek bez tisku; NULL = trade větev neběžela. Živý push
