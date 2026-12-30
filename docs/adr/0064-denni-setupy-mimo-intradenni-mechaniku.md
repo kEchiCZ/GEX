@@ -38,9 +38,12 @@
     issuecomment-8083902206, zápis odpovědi issuecomment-8090322963).
   - 28. 12. 2026, podoba záznamu kontextu positioningu (bod 7; zapsáno s fází 4d, #2126):
     vlastník nerozhodoval, zadání #2126 nechává schéma na session. Session zvolila jeden sloupec
-    JSON u řádku signálu v1. Jak se pozná, že řetěz archivu OI a závěr dne jsou z různých
-    kontraktů (hranice rollu v dni klíče archivu), je čtení session k potvrzenému čtení 3
-    z 28. 12.; vlastníkovi ho session předložila před sloučením PR.
+    JSON u řádku signálu v1.
+  - 30. 12. 2026, jak se pozná, že řetěz archivu OI a závěr dne jsou z různých kontraktů
+    (bod 7; čtení session k potvrzenému čtení 3 z 28. 12., zapsáno s fází 4d, #2126): „Ano“ na
+    otázku „Mám u archivu OI nechat variantu A a PR #2131 po zeleném CI sloučit?“. Varianta A:
+    hranice rollu po začátku UTC dne klíče archivu a nejpozději na závěrečné minutě (#2039
+    Rozhodnuto 30. 12., znění variant issuecomment-8165533949).
 - **Datum:** 2026-12-18, přijato 2026-12-19
 - **Souvisí:** #2039 (zadání), #2045, #2046, #2029 a #2040 (měření pravidla), #1901 a #1913
   (deklarace rollu výzkumných měření), #1991, #1997 a #1349 (kontrakt v barech), ADR-0004,
