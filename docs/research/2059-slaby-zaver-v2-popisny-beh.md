@@ -136,24 +136,32 @@ nemají.
     UTC): +68,75 b (ES) a +298,00 b (NQ). Mezi oběma minutami je hodinová pauza, takže mezera
     obsahuje i pohyb trhu v ní. Úloha enginu měří mezeru z minutové historie obou kontraktů
     v IBKR; tu skript nečte.
-  - Kontrola velikosti: záloha barů před opravou #1232 (`data/backup/bars-1232`) nese 16. 9.
-    mezi 13:34 a 14:34 UTC 61 minut prosincového kontraktu. Proti dnešním barům téže minuty je
-    rozdíl +67,00 b u ES (66,25 až 67,50) a +294,25 b u NQ (291,50 až 297,00). Mezera skriptu
-    je tedy o 1,75 b (ES) a 3,75 b (NQ) větší.
+  - Řádová kontrola velikosti: záloha barů před opravou #1232 (`data/backup/bars-1232`) nese
+    16. 9. mezi 13:34 a 14:34 UTC 61 minut prosincového kontraktu. Proti dnešním barům téže
+    minuty je rozdíl +67,00 b u ES (66,25 až 67,50) a +294,25 b u NQ (291,50 až 297,00). Mezera
+    skriptu je proti tomu o 1,75 b (ES) a 3,75 b (NQ) větší. Kontrolní minuty leží 7,5 hodiny
+    před hranicí a rozdíl kontraktů se do 22:00 UTC mohl posunout; skutečnou mezeru na hranici
+    z těchto dat nevím.
   - Koho se to týká: jediný obchod drží přes hranici, NQ ze signálu 15. 9. (+890,56 $,
     R +0,43). S mezerou 294,25 b by vyšel +898,06 $, R stále +0,43. U ES žádný obchod přes
     hranici nedrží.
   - ATR dvaceti barů po hranici nese TR ze 17. 9. posunutý nejvýš o tento rozdíl: stop se tím
     mění nejvýš o 0,22 b (ES) a 0,47 b (NQ).
-  - Úrovně řetězů a bary jsou v týdnu rollu v cenách téhož kontraktu: `close` v logu `features`
-    sedí ve dnech 15. až 21. 9. s bary (medián rozdílu 0,00 b u ES i NQ).
+  - Pipeline v týdnu rollu četla cenu téhož kontraktu, jaký nesou bary: `close` v logu
+    `features` (cena, se kterou pipeline v té minutě počítala) sedí ve dnech 15. až 21. 9.
+    s bary (medián rozdílu 0,00 b u ES i NQ). Řádky `levels` samy cenu podkladu nenesou, takže
+    přímo se neměřily.
   - Červnový roll leží na první minutě baru 18. 6. 2026, kterým historie ATR začíná, a do
     čteného období nezasahuje.
 - **Vyřazené minuty se nezjišťují.** Ověření minut proti historii obou kontraktů (definice v1,
   oddíl Ceny přes roll) dělá jen úloha enginu. Kontrola nad čtenými minutami (17. 6. až 25. 11.):
   - Skoků ≥ 60 bp mezi sousedními uloženými minutami je 5 (ES) a 7 (NQ): víkendy, hranice rollu
-    a u NQ denní pauza 17. 11. (+0,94 %; ES ve stejné minutě +0,54 %, cena po skoku zůstala).
-    Blok jiného kontraktu by měl skok tam i zpět; takový v období není.
+    a u NQ denní pauza 17. 11. (21:59 → 23:00 UTC, 27 126,00 → 27 382,00, +0,94 %; ES ve stejné
+    minutě +0,54 %, cena po skoku zůstala). Blok jiného kontraktu by měl skok tam i zpět; takový
+    v období není.
+  - Na první minutě po té pauze (17. 11. ve 23:00 UTC) se plnil výstup obchodu NQ ze signálu
+    16. 11. (+132,28 $). Je to open dalšího baru, jak pravidlo určuje. Za poslední cenu před
+    pauzou by obchod vyšel −379,72 $: výsledek jednoho obchodu tu stojí na pohybu přes pauzu.
   - Původ minut (ES · NQ): `ibkr` 57,6 % · 57,5 %, bez údaje o původu (starší partice) 35,0 % ·
     34,9 %, doplněné z historie IBKR (`ibkr_hist`) 7,1 % · 7,2 %, ze svíček tastytrade 0,3 %.
     Seance 14. až 16. 7. 2026 (díra #1300, uvnitř historie ATR) jsou z 89 % (ES) a 91 % (NQ)
@@ -175,7 +183,9 @@ nemají.
 
 ## Co session četla ze skutečných dat mimo běh
 
-Stav pravidla ani výsledek obchodu se mimo běh nepočítal.
+Stav pravidla ani výsledek obchodu se mimo běh nepočítal. Kontroly z oddílu Výhrady (původ
+minut, skoky, záloha barů, log proti barům) jsou jednorázová čtení partic bez skriptu v repu;
+reprodukce níže kryje jen běh. Skoky a jejich příčiny měří `scripts/scan_bar_jumps.py`.
 
 - Před během: bary 16. až 18. 6. a 8. až 18. 9. 2026 (poloha a velikost skoku rollu) a `close`
   v logu `features` proti barům 15. až 21. 9. 2026.
@@ -395,7 +405,8 @@ Popis, ne kritérium: pravidla se podle tohoto běhu nemění.
 ## Reprodukce
 
 Běh z 30. 12. 2026 (03:28 SEČ, 17 s) na commitu `209cae8` větve
-`feat/2059-slaby-zaver-v2-popisny-beh`, z worktree bez vlastních dat, v Git Bash:
+`feat/2059-slaby-zaver-v2-popisny-beh`, z worktree bez vlastních dat, v Git Bash. Skript se od
+běhu do sloučení nezměnil; v `main` je ve squash commitu PR k #2059.
 
 ```
 PYTHONPATH="engine/src;api/src;news-engine/src" PYTHONIOENCODING=utf-8 \

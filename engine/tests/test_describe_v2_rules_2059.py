@@ -320,6 +320,30 @@ def test_roll_uvnitr_obchodu_mezera_ze_sousednich_minut_a_naklad_navic(
     assert "výstup 2026-11-22 23:00 za 5010.00 (čas), rollů uvnitř 1" in text
 
 
+def test_vstup_na_hranicni_minute_rollu_a_podklady_mezery_ve_vypisu(
+    mod: Any, tmp_path: Path
+) -> None:
+    # Hranice na první minutě baru čtvrtka 19. 11.: je to vstupní minuta signálu z 18. 11.
+    boundary = ds.bar_start(THU_19)
+    write_scenario(tmp_path, roll=boundary)
+    run = mod.run_symbol(tmp_path, "ES", MON_16, WED_25, [boundary], FEE)
+    # Mezera = open hraniční minuty (4960 + 50) − close poslední minuty před ní (4955): nese
+    # i pohyb 5 b mezi oběma minutami, takže upravený vstup vyjde na posledním close
+    assert run.boundaries == (ds.RollBoundary(boundary, 55.0),)
+    second = run.trades[1]
+    assert (second.signal.day, second.entry_ts, second.entry) == (WED_18, boundary, 4955.0)
+    assert second.rolls == ()  # hranice na minutě vstupu není roll uvnitř obchodu
+    text = "\n".join(mod.report(run))
+    assert (
+        "roll: hranice 2026-11-18 23:00 UTC, mezera +55.00 b (+1.11% ceny) = open hraniční"
+        " minuty 5010.00 − close poslední minuty před ní 4955.00 (2026-11-18 21:10 UTC);"
+        " obsahuje i pohyb trhu mezi oběma minutami"
+    ) in text
+    assert (
+        "2026-11-18: vstup 2026-11-18 23:00 za 5010.00 (hraniční minuta rollu), stop 4903.1"
+    ) in text
+
+
 def test_hranice_ktera_nesedi_s_daty_beh_zastavi(mod: Any, tmp_path: Path) -> None:
     write_scenario(tmp_path)
     # Na první minutě baru 20. 11. skok není: hranice s daty nesedí
