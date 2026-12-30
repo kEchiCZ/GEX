@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import create_engine, insert
 from sqlalchemy.engine import Engine
 
-from gexlens_engine.compute.settle import ET_TZ, session_time_utc
+from gexlens_engine.compute.settle import ET_TZ, previous_trading_session, session_time_utc
 from gexlens_engine.ivrank import (
     RETRY_AFTER,
     IvRankCollector,
@@ -101,10 +101,15 @@ class _FakeTasty:
 
 
 def ib_bars(count: int) -> list[SimpleNamespace]:
-    start = SESSION - dt.timedelta(days=count)
+    """`count` obchodních dnů končících dnem před SESSION, IV roste."""
+    days: list[dt.date] = []
+    day = SESSION
+    while len(days) < count:
+        day = previous_trading_session(day)
+        days.append(day)
     return [
-        SimpleNamespace(date=start + dt.timedelta(days=index), close=0.10 + 0.001 * index)
-        for index in range(count)
+        SimpleNamespace(date=day, close=0.10 + 0.001 * index)
+        for index, day in enumerate(reversed(days))
     ]
 
 
@@ -336,3 +341,37 @@ def test_transient_error_rozlisi_zdroj() -> None:
     assert transient_error(TimeoutError())
     assert transient_error(httpx.ConnectError("dns"))
     assert not transient_error(RuntimeError("bug"))
+
+
+@pytest.mark.parametrize(
+    ("day", "written"),
+    [
+        (dt.date(2026, 11, 26), False),  # Thanksgiving — zkrácený Globex, seance ne
+        (dt.date(2026, 11, 27), True),  # pátek po svátku (zkrácená seance)
+        (dt.date(2026, 11, 28), False),  # sobota
+        (dt.date(2026, 11, 29), False),  # neděle před otevřením Globexu
+        (dt.date(2026, 11, 30), True),  # pondělí
+    ],
+)
+async def test_neobchodni_den_nic_nezapise(tmp_path: Path, day: dt.date, written: bool) -> None:
+    """#1906: v svátek a o víkendu se tasty nevolá a řádek nevznikne."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+    tasty = _FakeTasty([{"symbol": "/ES", "implied-volatility-index": "0.1557"}])
+    collector = IvRankCollector(symbol="ES", repository=repository, db=db, ib=None, tasty=tasty)
+    await collector.on_minute(session_time_utc(day, 16, 20, ET_TZ))
+    assert [row[0] for row in repository.series("ES", SOURCE_TASTY)] == ([day] if written else [])
+    assert bool(tasty.paths) is written
+
+
+async def test_ibkr_bar_svatku_se_nezapise(tmp_path: Path) -> None:
+    """#1906: IBKR vrátila bar za Velký pátek 2026-04-03 — do řady nepatří."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+    good_friday = SimpleNamespace(date=dt.date(2026, 4, 3), close=0.2)
+    ib = _FakeIb([*ib_bars(5), good_friday])
+    collector = IvRankCollector(symbol="ES", repository=repository, db=db, ib=ib, tasty=None)
+    await run_collector(collector)
+    days = [row[0] for row in repository.series("ES", SOURCE_IBKR)]
+    assert len(days) == 5
+    assert dt.date(2026, 4, 3) not in days
