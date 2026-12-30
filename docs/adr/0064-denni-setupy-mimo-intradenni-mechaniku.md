@@ -852,9 +852,11 @@ celého úseku dne (níže).
   z bodu 5), nedostupná
   historie znamená čekání, restart na tomtéž kontraktu nezapíše nic.
 - SPEC kap. 11 má řádek modulu už teď. ADMIN-MANUAL popisuje úlohu a tabulky od fáze 2b (#2055)
-  a zjištění s ověřením rollu od fáze 2c (#2056), čtecí endpoint od fáze 3a (#2057) a stav
-  podmínek pravidel v2 od fáze 4d (#2126);
-  uživatelský manuál (#628) popisuje záložku od fáze 3b (#2113).
+  a zjištění s ověřením rollu od fáze 2c (#2056), čtecí endpoint od fáze 3a (#2057), stav
+  podmínek pravidel v2 od fáze 4d (#2126) a karty pravidel se srovnáním skupin od fáze 4e
+  (#2127);
+  uživatelský manuál (#628) popisuje záložku od fáze 3b (#2113) a karty pravidel v2 od fáze 4e
+  (#2127).
 
 ## Zamítnuto a mimo rozsah (YAGNI)
 

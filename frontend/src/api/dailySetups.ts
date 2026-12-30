@@ -80,7 +80,8 @@ export interface DailySetupSeries {
   checkpoints: DailySetupCheckpoint[]
 }
 
-/** Stav podmínky pravidla v2 u signálu: platí = pravidlo obchod vzalo, neplatí = vynechalo. */
+/** Stav podmínky pravidla v2 u signálu; obchod v1 se stavem „platí“ pravidlo vzalo, se stavem
+„neplatí“ vynechalo. */
 export type ConditionState = 'holds' | 'fails' | 'no_data'
 
 /** Pořadí skupin srovnání: vzalo, vynechalo, bez dat. */
@@ -101,7 +102,7 @@ export interface DailySetupRule {
   definition: number
   card: Omit<DailySetupCard, 'unfilled'>
   open_trades: number
-  /** Hodnota řady pravidla na konci posledního uzavřeného dne; ostatní dny v ní mají 0 $. */
+  /** Hodnota řady pravidla na konci posledního uzavřeného dne; mimo jeho obchody se nemění. */
   value_usd: number | null
   /** Měřítko držení 1 mikra za stejné období, stejné jako u karty v1. */
   hold_usd: number | null
@@ -120,7 +121,7 @@ export interface DailySetupCondition {
   values: Record<string, number | null> | null
   /** Štítek přečteného řádku úrovní nebo logu. */
   row_ts: string | null
-  /** Čas přečtení archivu OI (max pain dne uzavřeného naživo). */
+  /** Čas přečtení archivu OI (max pain dne s časem uzavření). */
   read_at: string | null
 }
 
@@ -643,8 +644,8 @@ const RULE_TOOLTIPS: Record<string, string[]> = {
   ],
   v2_max_pain: [
     '• čte max pain řetězu s expirací další obchodní den',
-    '• den uzavřený naživo: z archivu OI ve chvíli uzavření dne',
-    '• den dopočtený zpětně: z minutového logu ke konci obchodování',
+    '• běžně z archivu OI ve chvíli, kdy úloha den uzavírá',
+    '• den, který skončil před prvním během úlohy (zpětný dopočet od 27. 11. 2026): z minutového logu ke konci obchodování',
     '• platí, když je max pain nad závěrem dne',
   ],
 }
@@ -666,8 +667,9 @@ export const RULE_TRADES_TOOLTIP = [
 
 export const RULE_VALUE_TOOLTIP = [
   'Hodnota řady pravidla na konci posledního uzavřeného dne:',
-  '• jen obchody, které pravidlo vzalo; ostatní dny mají 0 $',
+  '• jen obchody, které pravidlo vzalo; v ostatních dnech se nemění',
   '• otevřený obchod je oceněný závěrem dne',
+  '• uzavřené = jen součet uzavřených obchodů, které pravidlo vzalo',
   '• USD za 1 mikro po nákladech',
 ].join('\n')
 

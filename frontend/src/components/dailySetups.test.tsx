@@ -236,6 +236,15 @@ const OPEN_RECORD: Partial<DailySetupSymbol> = {
       hold_usd: -25,
     },
   ],
+  // Otevřený obchod vzalo jen v2_gamma (stav podmínek FIRST_POSITIONING)
+  rules: RULE_VARIANTS.map((variant) =>
+    rule(variant, {
+      card: { ...rule(variant).card, days: 2, worst_day: 0 },
+      open_trades: variant === 'v2_gamma' ? 1 : 0,
+      value_usd: variant === 'v2_gamma' ? 6.28 : 0,
+      hold_usd: -25,
+    }),
+  ),
   trades: [OPEN_TRADE],
 }
 
@@ -277,8 +286,7 @@ const FIVE_DAYS: Partial<DailySetupSymbol> = {
         worst_day: -5,
         sharpe: { sharpe: 9.41, error: 7.75, t: 1.33 },
       },
-      open_trades: 1,
-      value_usd: 32.56,
+      value_usd: 21.28,
       hold_usd: -80,
       comparison: {
         holds: { trades: 1, sum_r: 21.28 / 55, mean_r: 21.28 / 55 },
@@ -437,6 +445,15 @@ test('otevřený obchod: řádek bez výstupu, R a USD; karta ho nepočítá a �
   expect(screen.getByTestId('daily-evaluated-ES').textContent).toContain(
     `vyhodnoceno do: ${formatMinute(RUNNING.evaluated_to)}`,
   )
+  // pravidlo, které otevřený obchod vzalo: v počtu není, řada ho oceňuje závěrem
+  const gamma = screen.getByTestId('daily-card-ES-v2_gamma')
+  expect(gamma.textContent).toContain('otevřené obchody 1')
+  expect(within(gamma).getByTestId('daily-trades').textContent).toBe('0')
+  expect(within(gamma).getByTestId('daily-sum-usd').textContent).toBe('—')
+  expect(within(gamma).getByTestId('daily-value-usd').textContent).toBe('+6.28 $')
+  const wall = screen.getByTestId('daily-card-ES-v2_put_wall')
+  expect(wall.textContent).toContain('otevřené obchody 0')
+  expect(within(wall).getByTestId('daily-value-usd').textContent).toBe('0.00 $')
 })
 
 test('neprovedený signál má důvod a vstupní minutu, uzavřený obchod R a USD za 1 mikro', async () => {
@@ -714,10 +731,10 @@ test('pod kartou v1 jsou tři karty pravidel v2 se srovnáním tří skupin a be
 
   const gamma = screen.getByTestId('daily-card-ES-v2_gamma')
   expect(gamma.textContent).toContain('kladný gamma režim řetězu dalšího dne')
-  expect(gamma.textContent).toContain('otevřené obchody 1')
+  expect(gamma.textContent).toContain('otevřené obchody 0')
   expect(within(gamma).getByTestId('daily-trades').textContent).toBe('1')
   expect(within(gamma).getByTestId('daily-sum-usd').textContent).toBe('+21.28 $')
-  expect(within(gamma).getByTestId('daily-value-usd').textContent).toBe('+32.56 $')
+  expect(within(gamma).getByTestId('daily-value-usd').textContent).toBe('+21.28 $')
   expect(within(gamma).getByTestId('daily-sharpe').textContent).toBe('9.41 ± 7.75')
   // karta pravidla je popis: verdikt, kontrolní body, Sharpe z měření ani neprovedené nemá
   for (const text of ['Kontrolní bod', 'Sharpe z měření', 'Neprovedené signály']) {
@@ -734,7 +751,8 @@ test('pod kartou v1 jsou tři karty pravidel v2 se srovnáním tří skupin a be
   expect(groupCells('ES', 'v2_gamma', 'fails')).toEqual(['vynechalo', '0', '—', '—'])
   expect(groupCells('ES', 'v2_put_wall', 'fails')).toEqual(['vynechalo', '1', '+0.39', '+0.39'])
   expect(groupCells('ES', 'v2_max_pain', 'no_data')).toEqual(['bez dat', '1', '+0.39', '+0.39'])
-  // počty tří skupin dávají u každého pravidla počet obchodů karty v1
+  // záložka čísla jen vykresluje: u každého pravidla ukáže tři počty, které dávají počet
+  // obchodů karty v1 (že je server tak počítá, hlídá test API)
   const v1Trades = within(screen.getByTestId('daily-card-ES-v1')).getByTestId('daily-trades')
   for (const variant of RULE_VARIANTS) {
     const total = ['holds', 'fails', 'no_data']

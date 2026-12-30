@@ -576,9 +576,9 @@ function Trades({ block }: { block: DailySetupSymbol }) {
         součet mezer · náhled = neuzavřený den, řádek se může změnit a do karty nevstupuje · u
         neprovedeného signálu je ve sloupci Vstup vstupní minuta, ne vstup · R a USD jen u
         uzavřeného obchodu, za 1 {block.micro} po nákladech · časy v čase prohlížeče · Pravidla v2 =
-        stav tří podmínek zapsaný při uzavření dne signálu (platí = pravidlo obchod vzalo, neplatí =
-        vynechalo, bez dat = podmínku nešlo vyhodnotit); závěr dne a úrovně u nich jsou ve
-        skutečných cenách kontraktu
+        stav tří podmínek zapsaný při uzavření dne signálu (obchod v1 se stavem „platí“ pravidlo
+        vzalo, se stavem „neplatí“ vynechalo, bez dat = podmínku nešlo vyhodnotit); závěr dne a
+        úrovně u nich jsou ve skutečných cenách kontraktu
       </p>
     </>
   )

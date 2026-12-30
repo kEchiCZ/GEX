@@ -430,6 +430,10 @@ def test_nahled_neuzavreneho_dne_nahradi_radek_a_do_karty_nejde(
     assert (row["status"], row["reason"], row["exit"]) == ("closed", "stop", 82.0)
     # náhled nese stav podmínek zapsaný při uzavření dne signálu
     assert [rule["reason"] for rule in row["positioning"]["rules"]] == ["no_chain"] * 3
+    # ani karty pravidel a srovnání z náhledu nejsou: obchod v záznamu uzavřený není
+    for rule in es["rules"]:
+        assert rule["card"]["trades"] == 0
+        assert [rule["comparison"][state]["trades"] for state in STATES] == [0, 0, 0]
     assert row["usd"] == pytest.approx((82.0 - 93.0) * 5.0 - COST)
     # karta je ze záznamu uzavřených dnů: obchod v ní zůstává otevřený
     series = es["series"][0]

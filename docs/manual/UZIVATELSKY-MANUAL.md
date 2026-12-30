@@ -2637,12 +2637,13 @@ doložena“, „výkon z měření zamítnut“, jinak „otevřené“). Stav 
   cen v grafu liší o součet mezer (i stop a vstup obchodu, který roll nepřekročil).
   Časy jsou v čase prohlížeče.
 - **Pravidla v2** (poslední sloupec, v1.34) ukazují stav tří podmínek u signálu,
-  jak ho aplikace zapsala při uzavření dne signálu; později se nemění. „Platí“
-  znamená, že pravidlo obchod vzalo, „neplatí“, že ho vynechalo, „bez dat“ nese
+  jak ho aplikace zapsala při uzavření dne signálu; později se nemění. Obchod v1
+  se stavem „platí“ pravidlo vzalo, se stavem „neplatí“ vynechalo, „bez dat“ nese
   důvod. Za stavem jsou přečtené hodnoty (flip a total GEX, put wall, max pain)
   a čas řádku, ze kterého se četlo; u max pain z archivu OI čas přečtení. Závěr
   dne a úrovně jsou tu ve **skutečných cenách kontraktu**, ostatní sloupce
-  v cenách upravených o mezery přepnutí. Stav má i neprovedený signál.
+  v cenách upravených o mezery přepnutí. Stav má i neprovedený signál, i když
+  obchodem žádného pravidla není.
 
 **Pravidla verze 2 (v1.34, #2127).** Pod kartou v1 jsou u každého instrumentu tři
 menší karty. Každé pravidlo je **výběr z obchodů v1**: vezme obchod v1, jen když
@@ -2653,7 +2654,7 @@ jako ve v1 (stejný vstup, stop, výstup i náklad).
 |---|---|---|
 | `v2_gamma` | závěr dne je na flipu nebo nad ním; bez flipu, když je total GEX kladný | úrovně řetězu s expirací další obchodní den, ke konci obchodování dne signálu |
 | `v2_put_wall` | závěr dne je nad put wall (závěr přesně na zdi nestačí) | put wall řetězu dne signálu před US openem (9:30 ET) |
-| `v2_max_pain` | max pain je nad závěrem dne | max pain řetězu s expirací další obchodní den: z archivu OI ve chvíli, kdy aplikace den uzavírá; u dnů dopočtených zpětně z minutového logu ke konci obchodování |
+| `v2_max_pain` | max pain je nad závěrem dne | max pain řetězu s expirací další obchodní den: z archivu OI ve chvíli, kdy aplikace den uzavírá; u dnů, které skončily před jejím prvním výpočtem (zpětný dopočet od 27. 11. 2026 do nasazení), z minutového logu ke konci obchodování |
 
 - **Dlaždice** znamenají totéž co u karty v1, jen se počítají přes obchody, které
   pravidlo vzalo. Ve dnech, kdy běží jen obchod, který pravidlo nevzalo, se jeho
