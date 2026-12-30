@@ -11,14 +11,20 @@ neexistují, vrací endpoint `recorded: false` a prázdné řady; nedostupná DB
 záznam symbolu (řádek bez povinného pole, nekonečná hodnota, řada bez kalendáře) nevezme
 druhý symbol ani stav: symbol dostane `error` s textem a prázdné řady.
 
-Čtyři čtení symbolu nejsou jeden snímek: uzavře-li úloha den mezi nimi, může jedna odpověď
+Pravidla v2 (#2127) jsou výběry z obchodů v1: řádek knihovny nese stav tří podmínek
+positioningu, jak ho úloha uložila k signálu, a symbol kartu každého pravidla a srovnání tří
+skupin obchodů v1 (vzalo, vynechalo, bez dat). Skupiny dělí `trades_by_state`
+z `compute/daily_setup_positioning.py` a součty počítají tytéž funkce jako u karty v1;
+pravidla verdikt ani kontrolní body nemají.
+
+Pět čtení symbolu není jeden snímek: uzavře-li úloha den mezi nimi, může jedna odpověď
 nést stav o den napřed proti řádkům; další požadavek to srovná.
 """
 
 import datetime as dt
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -27,6 +33,7 @@ from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from gexlens_engine.compute import daily_setup_positioning as dp
 from gexlens_engine.compute import daily_setups as ds
 from gexlens_engine.storage.daily_setups_store import (
     DailySetupRepository,
@@ -79,8 +86,50 @@ def _is_trade(row: TradeRow) -> bool:
     return row.status in ("open", "closed")
 
 
-def _trade_payload(row: TradeRow, point: float, *, provisional: bool) -> dict[str, Any]:
-    """Řádek knihovny: uložená pole a k nim USD a R uzavřeného obchodu."""
+def _positioning_payload(
+    row: TradeRow, signals: Mapping[dt.date, dp.Positioning]
+) -> dict[str, Any]:
+    """Kontext positioningu signálu: závěr dne ve skutečné ceně a stav tří podmínek v2.
+
+    Kontext zapisuje úloha s řádkem signálu (obchod i neprovedený signál); řádek bez něj je
+    vada záznamu. Úrovně a závěr jsou ve skutečných cenách kontraktu, ne v upravených cenách
+    řádku obchodu.
+    """
+    context = signals.get(row.signal_day)
+    if context is None:
+        raise ValueError(f"Řádek {row.symbol} {row.signal_day} nemá kontext positioningu")
+    numbers = [context.close]
+    for condition in context.conditions.values():
+        numbers += [value for value in (condition.values or {}).values() if value is not None]
+    if not all(math.isfinite(value) for value in numbers):
+        raise ValueError(f"Kontext positioningu {row.symbol} {row.signal_day} nemá konečná čísla")
+    return {
+        "close": context.close,
+        "rules": [
+            {
+                "variant": rule,
+                "definition": dp.DEFINITIONS[rule],
+                "state": condition.state,
+                # Jen u stavu „bez dat“
+                "reason": condition.reason,
+                "values": None if condition.values is None else dict(condition.values),
+                # Štítek přečteného řádku; u max pain z archivu OI místo něj čas přečtení
+                "row_ts": _iso(condition.row_ts),
+                "read_at": _iso(condition.read_at),
+            }
+            for rule, condition in context.conditions.items()
+        ],
+    }
+
+
+def _trade_payload(
+    row: TradeRow,
+    point: float,
+    signals: Mapping[dt.date, dp.Positioning],
+    *,
+    provisional: bool,
+) -> dict[str, Any]:
+    """Řádek knihovny: uložená pole, USD a R uzavřeného obchodu a stav positioningu signálu."""
     usd: float | None = None
     r_multiple: float | None = None
     _checked(row)
@@ -108,6 +157,8 @@ def _trade_payload(row: TradeRow, point: float, *, provisional: bool) -> dict[st
         "r": r_multiple,
         # Náhled neuzavřeného dne: řádek se do uzavření dne může změnit a do karty nevstupuje
         "provisional": provisional,
+        # Zapsaný při uzavření dne signálu; náhled ho nemění
+        "positioning": _positioning_payload(row, signals),
     }
 
 
@@ -152,6 +203,54 @@ def _series_payload(
     }
 
 
+def _group_payload(trades: Sequence[ds.Trade], point: float) -> dict[str, Any]:
+    """Skupina srovnání: počet, ΣR a průměr R jejích uzavřených obchodů, součty z karty v1."""
+    sums = ds.card_metrics(trades, 0, [], point)
+    return {"trades": sums.trades, "sum_r": sums.sum_r, "mean_r": sums.mean_r}
+
+
+def _rules_payload(
+    symbol: str,
+    rows: Sequence[TradeRow],
+    signals: Mapping[dt.date, dp.Positioning],
+    days: Sequence[dt.date],
+    bars: Sequence[ds.DailyBar],
+) -> list[dict[str, Any]]:
+    """Karty tří pravidel v2 a srovnání skupin, z řádků řady v1 uzavřených dnů.
+
+    Pravidlo je výběr z obchodů v1 (ADR-0064 bod 2): jeho karta jsou metriky karty v1 nad
+    obchody, které vzalo, a jeho denní řada nese jen jejich hodnotu, ostatní dny 0 $.
+    Srovnání dělí uzavřené obchody v1 podle stavu podmínky u signálu; otevřený obchod výsledek
+    nemá a do skupiny přibude po uzavření. Neprovedený a čekající signál obchod není: není
+    v kartě ani ve skupině. Karta je popis bez verdiktu a kontrolních bodů.
+    """
+    point = ds.point_value(symbol)
+    trades = [_trade_of(row) for row in rows if _is_trade(row)]
+    payload: list[dict[str, Any]] = []
+    for rule in dp.RULES:
+        groups = dp.trades_by_state(trades, signals, rule)
+        taken = groups["holds"]
+        values = ds.daily_values(days, bars, taken, point)
+        card = asdict(ds.card_metrics(taken, 0, values, point))
+        # Neprovedený signál není obchod žádného pravidla: jeho počet nese jen karta v1
+        del card["unfilled"]
+        payload.append(
+            {
+                "variant": rule,
+                "definition": dp.DEFINITIONS[rule],
+                "card": card,
+                "open_trades": sum(1 for trade in taken if trade.exit is None),
+                # Hodnota řady pravidla na konci posledního uzavřeného dne
+                "value_usd": values[-1] if values else None,
+                # Stav podmínky → skupina: holds = vzalo, fails = vynechalo, no_data = bez dat
+                "comparison": {
+                    state: _group_payload(group, point) for state, group in groups.items()
+                },
+            }
+        )
+    return payload
+
+
 def _roll_payload(row: RollRow) -> dict[str, Any]:
     return {
         "old_contract": row.old_contract,
@@ -194,12 +293,13 @@ def _empty_symbol(symbol: str) -> dict[str, Any]:
         "missing_days": [],
         "rolls": [],
         "series": [],
+        "rules": [],
         "trades": [],
     }
 
 
 def symbol_block(repository: DailySetupRepository, symbol: str) -> dict[str, Any]:
-    """Blok jednoho instrumentu: stav symbolu, výhrady k datům, karty řad a knihovna obchodů."""
+    """Blok instrumentu: stav symbolu, výhrady k datům, karta v1, karty pravidel a knihovna."""
     block = _empty_symbol(symbol)
     try:
         status = repository.status(symbol)
@@ -218,9 +318,10 @@ def symbol_block(repository: DailySetupRepository, symbol: str) -> dict[str, Any
 def _record_block(
     repository: DailySetupRepository, symbol: str, status: SeriesStatusRow | None
 ) -> dict[str, Any]:
-    """Výhrady k datům, přepnutí kontraktu, karty řad a knihovna obchodů ze záznamu."""
+    """Výhrady k datům, přepnutí kontraktu, karty řad a pravidel a knihovna ze záznamu."""
     bar_rows = repository.list_bars(symbol)
     rows = repository.list_trades(symbol)
+    signals = repository.positioning(symbol)
     rolls = repository.rolls(symbol)
     point = ds.point_value(symbol)
 
@@ -249,21 +350,28 @@ def _record_block(
         if row["close"] is not None
     ]
 
-    by_series: dict[tuple[str, int], list[TradeRow]] = {(ds.VARIANT, ds.DEFINITION_VERSION): []}
+    v1 = (ds.VARIANT, ds.DEFINITION_VERSION)
+    by_series: dict[tuple[str, int], list[TradeRow]] = {v1: []}
     for row in rows:
         by_series.setdefault((row.variant, row.definition), []).append(row)
+    # Řady napřed: řádek jiné varianty nebo verze definice je vada, kterou má říct řada
+    series = [
+        _series_payload(symbol, key, series_rows, days, bars)
+        for key, series_rows in sorted(by_series.items())
+    ]
+    rules = _rules_payload(symbol, by_series[v1], signals, days, bars)
 
     preview = status.preview if status is not None else None
     preview_key = (
         None if preview is None else (preview.variant, preview.definition, preview.signal_day)
     )
     library = [
-        _trade_payload(row, point, provisional=False)
+        _trade_payload(row, point, signals, provisional=False)
         for row in rows
         if (row.variant, row.definition, row.signal_day) != preview_key
     ]
     if preview is not None:
-        library.append(_trade_payload(preview, point, provisional=True))
+        library.append(_trade_payload(preview, point, signals, provisional=True))
     library.sort(key=lambda item: (item["signal_day"], item["variant"]), reverse=True)
 
     return {
@@ -278,10 +386,9 @@ def _record_block(
         ],
         "missing_days": [row["day"].isoformat() for row in bar_rows if row["close"] is None],
         "rolls": [_roll_payload(row) for row in rolls],
-        "series": [
-            _series_payload(symbol, key, series_rows, days, bars)
-            for key, series_rows in sorted(by_series.items())
-        ],
+        "series": series,
+        # Tři pravidla v2 (výběry z obchodů v1): karta bez verdiktu a srovnání skupin
+        "rules": rules,
         "trades": library,
     }
 
@@ -296,7 +403,8 @@ def build_daily_setup_router(engine: Callable[[], Engine]) -> APIRouter:
 
         `recorded: false` = tabulky záznamu na tomto stroji nejsou (úloha enginu ještě
         neběžela); řady jsou pak prázdné. Součty jsou za 1 mikro po nákladech a do
-        `GET /setups/summary` nevstupují.
+        `GET /setups/summary` nevstupují. `series` je řada v1, `rules` karty tří pravidel v2
+        se srovnáním vzalo × vynechalo × bez dat; součty v2 se do řady v1 nepočítají.
         """
         try:
             db = engine()
