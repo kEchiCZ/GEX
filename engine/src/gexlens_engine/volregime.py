@@ -16,7 +16,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from gexlens_engine.compute.settle import settle_ts, trading_session_date
+from gexlens_engine.compute.settle import is_trading_session, settle_ts, trading_session_date
 from gexlens_engine.compute.volregime import compute_regimes
 from gexlens_engine.gammacliff import session_ranges
 from gexlens_engine.storage.volregime_store import VolRegimeRepository
@@ -39,6 +39,8 @@ class VolRegimeCollector:
 
     async def on_minute(self, now: dt.datetime) -> None:
         session = trading_session_date(now)
+        if not is_trading_session(session):
+            return  # svátek ani víkend seanci nemá (#1906)
         boundary = settle_ts(session) + dt.timedelta(minutes=SETTLE_GRACE_MINUTES)
         if now < boundary or self._evaluated_for == session:
             return

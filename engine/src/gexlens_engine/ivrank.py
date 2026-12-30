@@ -30,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from gexlens_engine.compute.expiry_calendar import front_contract_eligible
-from gexlens_engine.compute.settle import settle_ts, trading_session_date
+from gexlens_engine.compute.settle import is_trading_session, settle_ts, trading_session_date
 from gexlens_engine.compute.volregime import percentile_of
 from gexlens_engine.storage.ivrank_store import (
     SOURCE_IBKR,
@@ -141,6 +141,10 @@ class IvRankCollector:
 
     async def on_minute(self, now: dt.datetime) -> None:
         session = trading_session_date(now)
+        # Svátek ani víkend seanci nemá: tasty i vlastní ATM IV by zapsaly den,
+        # který není v řadě obchodních dnů (Thanksgiving, #1906)
+        if not is_trading_session(session):
+            return
         boundary = settle_ts(session) + dt.timedelta(minutes=SETTLE_GRACE_MINUTES)
         if now < boundary:
             return
@@ -258,7 +262,12 @@ class IvRankCollector:
         if not bars:
             logger.warning("IV rank %s: IBKR nevrátila žádné IV bary", self.symbol)
             return
-        fresh = {self._bar_date(bar): float(bar.close) for bar in bars if bar.close > 0}
+        # IBKR vrací bar i za Velký pátek (2026-04-03) — svátek do řady nepatří (#1906)
+        fresh = {
+            day: float(bar.close)
+            for bar in bars
+            if bar.close > 0 and is_trading_session(day := self._bar_date(bar))
+        }
         series = self.repository.series(self.symbol, SOURCE_IBKR)
         merged = dict(series)
         merged.update(fresh)

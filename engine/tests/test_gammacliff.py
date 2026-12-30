@@ -547,3 +547,24 @@ def test_next_setups_pocita_jen_setupy_ve_statistikach(tmp_path: Path) -> None:
     stats = collector._setup_stats(SESSION)
     assert stats is not None
     assert stats["wall_bounce"]["count"] == 1
+
+
+def test_session_ranges_vynecha_svatek_a_vikend(tmp_path: Path) -> None:
+    """#1906: zkrácený Globex Thanksgivingu ani víkendový bar seance nejsou —
+    pátek po svátku a pondělí ano (`is_trading_session`)."""
+    settings = Settings(
+        data_dir=tmp_path, database_url=f"sqlite+pysqlite:///{tmp_path / 'meta.sqlite'}"
+    )
+    for offset in range(6):  # st 25. 11. – po 30. 11. 2026, bar v 15:00 UTC
+        seed_bars(
+            settings,
+            "ES",
+            dt.date(2026, 11, 25) + dt.timedelta(days=offset),
+            high=7610.0,
+            low=7600.0,
+        )
+    assert [day for day, _ in session_ranges(tmp_path, "ES")] == [
+        dt.date(2026, 11, 25),
+        dt.date(2026, 11, 27),
+        dt.date(2026, 11, 30),
+    ]

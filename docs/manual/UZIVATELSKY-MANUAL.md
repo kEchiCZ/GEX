@@ -1353,7 +1353,10 @@ Jak číst jednotlivé řádky:
   2leté historii instrumentu (nízká < p25 < normální < p60 < zvýšená
   < p85 < krizová). Není to VIX: měří se rozsah TOHOTO instrumentu proti
   jeho vlastní minulosti, takže čtení je stejné pro ES i NQ. „Zvýšená"
-  a výš ⇒ širší stopy, menší pozice, rychlejší cíle.
+  a výš ⇒ širší stopy, menší pozice, rychlejší cíle. Historie má jen
+  obchodní dny: svátek NYSE se zkráceným Globexem (Thanksgiving, Juneteenth)
+  ani víkend se do režimu ani IV percentilu nezapisují (#1906), zkrácený
+  rozsah by se jinak počítal jako klidný den.
 - **Expected move** — očekávaný denní pohyb ±X bodů z ceny ATM straddlu
   (kolik trh reálně platí za dnešní pohyb; stejná hodnota jako EM± linie
   v Traders mode, kap. 11e). Před openem jde o průběžný odhad z overnight

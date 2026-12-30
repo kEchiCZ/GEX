@@ -3,8 +3,10 @@
 import datetime as dt
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine
 
+from gexlens_engine.compute.settle import ET_TZ, session_time_utc
 from gexlens_engine.compute.volregime import (
     BUCKET_EDGES,
     MIN_SAMPLE,
@@ -14,6 +16,7 @@ from gexlens_engine.compute.volregime import (
     percentile_of,
 )
 from gexlens_engine.storage.volregime_store import VolRegimeRepository
+from gexlens_engine.volregime import VolRegimeCollector
 
 DAY = dt.date(2026, 1, 1)
 
@@ -91,3 +94,19 @@ def test_repository_upsert_je_idempotentni(tmp_path: Path) -> None:
     assert repo.existing_dates("ES") == {records[0].session_date}
     assert repo.for_session("ES", records[0].session_date) is not None
     assert repo.for_session("ES", dt.date(2000, 1, 1)) is None
+
+
+async def test_collector_v_neobchodni_den_nepocita(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1906: v svátek, sobotu a neděli se po settle nic nepočítá; pátek po svátku a pondělí ano."""
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'vol.db'}")
+    repo = VolRegimeRepository(engine)
+    repo.ensure_schema()
+    collector = VolRegimeCollector(symbol="ES", repository=repo, data_dir=tmp_path)
+    runs: list[dt.datetime] = []
+    monkeypatch.setattr(collector, "_run", runs.append)
+    days = [dt.date(2026, 11, 26) + dt.timedelta(days=offset) for offset in range(5)]
+    for day in days:  # čt Thanksgiving, pá, so, ne, po
+        await collector.on_minute(session_time_utc(day, 16, 20, ET_TZ))
+    assert runs == [session_time_utc(day, 16, 20, ET_TZ) for day in (days[1], days[4])]

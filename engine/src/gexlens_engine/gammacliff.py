@@ -28,7 +28,12 @@ from gexlens_engine.compute.gammacliff import (
     outside_share,
     range_in_atr,
 )
-from gexlens_engine.compute.settle import session_bounds, settle_ts, trading_session_date
+from gexlens_engine.compute.settle import (
+    is_trading_session,
+    session_bounds,
+    settle_ts,
+    trading_session_date,
+)
 from gexlens_engine.storage.gammacliff_store import GammaCliffRepository
 from gexlens_engine.storage.setups_store import row_in_stats, setups_table
 
@@ -137,7 +142,9 @@ def session_ranges(
     """(seance, high−low) z bars partic; bary se řadí seanci dle ADR-0023.
 
     Bary po settle seance se nepočítají — rozsah odpovídá „do settle",
-    konzistentně s denní metrikou útesu. `since` omezí čtení na seance
+    konzistentně s denní metrikou útesu. Jen obchodní dny
+    (`is_trading_session`, #1906): zkrácený Globex svátku (Thanksgiving do
+    12:00 CT) seance není a do vol režimu ani útesu nepatří. `since` omezí čtení na seance
     ≥ `since` (#1296: upozornění před releasem čte jen posledních ~45 dní);
     seance začíná večer předchozího UTC dne, proto se čte i partice `since − 1`
     a neúplná seance před `since` se zahodí.
@@ -182,7 +189,11 @@ def session_ranges(
                 highs[session] = max(highs.get(session, float(high)), float(high))
                 lows[session] = min(lows.get(session, float(low)), float(low))
             session += dt.timedelta(days=1)
-    return [(day, highs[day] - lows[day]) for day in sorted(highs) if since is None or day >= since]
+    return [
+        (day, highs[day] - lows[day])
+        for day in sorted(highs)
+        if (since is None or day >= since) and is_trading_session(day)
+    ]
 
 
 def session_band_depths(data_dir: Path, symbol: str, session: dt.date) -> list[float | None]:
