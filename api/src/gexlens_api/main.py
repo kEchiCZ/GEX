@@ -1195,7 +1195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/ivrank/{symbol}")
     def iv_rank(symbol: str, limit: int = 400) -> dict[str, object]:
-        """IV Rank (#871): tři denní řady IV (ibkr/tasty/own_atm) vedle sebe.
+        """IV Rank (#871): tři denní řady IV (ibkr_index/tasty/own_atm) vedle sebe.
 
         `latest` = poslední řádek každého zdroje. Řady se nemíchají (jiné
         konstrukce IV); rank/percentil NULL = málo vzorků (ADR-0028 — žádný

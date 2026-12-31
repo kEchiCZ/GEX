@@ -23,7 +23,6 @@ import {
   fetchTypicalReactions,
   fetchVolRegimeLatest,
   gammaRegimeLabel,
-  IVR_PRIMARY_HIDDEN_BY,
   ivRankPrimary,
   ivRankTooltip,
   premiumLabel,
@@ -769,12 +768,9 @@ export function BriefingView({ expectedMove = null }: { expectedMove?: ExpectedM
                 <td>IV percentil</td>
                 <td data-testid="vol-ivr" title={ivRankTooltip(ivRank)}>
                   {(() => {
-                    // Primárně percentil z řady ibkr (rozhodnutí 26. 8.);
+                    // Primárně percentil z řady IBKR (rozhodnutí 26. 8., index #1905);
                     // rank a tasty kontrola žijí v tooltipu
                     const primary = ivRankPrimary(ivRank)
-                    if (IVR_PRIMARY_HIDDEN_BY !== null) {
-                      return `— dočasně skrytý (#${IVR_PRIMARY_HIDDEN_BY}), důvod v tooltipu`
-                    }
                     if (primary === null) {
                       return 'bez dat — řada se plní po settle (backfill rok zpět)'
                     }
@@ -797,9 +793,7 @@ export function BriefingView({ expectedMove = null }: { expectedMove?: ExpectedM
                     // Bez IVR nebo vol režimu žádný default — poctivé „bez dat"
                     const reading = premiumReading(ivRank, volRegime)
                     if (reading) return premiumLabel(reading)
-                    return IVR_PRIMARY_HIDDEN_BY !== null
-                      ? `— IV percentil je dočasně skrytý (#${IVR_PRIMARY_HIDDEN_BY})`
-                      : 'bez dat — potřebuje IV percentil i vol režim'
+                    return 'bez dat — potřebuje IV percentil i vol režim'
                   })()}
                 </td>
               </tr>

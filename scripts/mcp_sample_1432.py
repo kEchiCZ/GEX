@@ -604,7 +604,7 @@ def vol_context(fetch: Fetch, symbol: str, clock: Clock) -> dict[str, object]:
                 if rank is None
                 else {}
             ),
-            note="řady ibkr / tasty / own_atm se nemíchají (jiná konstrukce IV)",
+            note="řady ibkr_index / tasty / own_atm se nemíchají (jiná konstrukce IV)",
         )
     path = f"/emrespect/{symbol}?limit=1"
     payload, error = _get(fetch, path)

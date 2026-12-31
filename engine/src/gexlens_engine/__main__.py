@@ -2042,7 +2042,6 @@ async def create_pipeline(
                 db=db,
                 ib=ib,
                 tasty=tasty_metrics,
-                front_roll_days=settings.front_roll_days,
             )
             if iv_rank_repository is not None and db is not None
             else None

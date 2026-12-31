@@ -1368,7 +1368,8 @@ Jak číst jednotlivé řádky:
   (rozdíl v šumu). Dotyk hrany přijde v 86 % dnů, takže pásmo čti jako
   „kde se dnes obchoduje", ne jako zeď; podrobně kap. 18.
 - **IV percentil** (v1.11) — kolik dnů v klouzavém roce mělo NIŽŠÍ implied
-  volatilitu podkladu (30d IV index, řada z IBKR s roční historií). Je to
+  volatilitu (30d IV index opcí na index SPX u ES a NDX u NQ, řada z IBKR
+  s roční historií, ADR-0066). Je to
   implied protějšek řádku „Režim (rozsah)": režim měří, jak velké pohyby
   BYLY, IV percentil, jak velké pohyby trh OCEŇUJE do budoucna. Vysoko
   (p80+) = trh platí za pohyb neobvykle mnoho — typicky před událostmi
@@ -1386,12 +1387,12 @@ Jak číst jednotlivé řádky:
   očekávání, prémie dražší · **p80–100** drahá prémie, stres kolem událostí
   (široké EM). Hranice jsou vodítko, ne signál — p1 tedy čti jako „očekávaný
   pohyb u ročního minima", ne jako pokyn něco udělat.
-  **Dočasně skryté (od 29. 11. 2026, #1905):** řada IV z IBKR, ze které se
-  percentil i IV Rank počítají, je kvantovaná po ~4 p. b. a nese nesmyslné
-  hodnoty (ES 25. 11. 91 %). Štítek v hlavičce proto ukazuje **„IV —"**, řádek
-  v Briefingu „— dočasně skrytý (#1905)" a tooltip vysvětlí proč; zůstává jen
-  křížová kontrola z tastytrade. Řádek **Prémie (IV − HV)** se do opravy
-  nepočítá. Po opravě řady se čísla vrátí.
+  **Zdroj (od 31. 12. 2026, #1905, ADR-0066):** IV opcí na index SPX (pro ES)
+  a NDX (pro NQ). Historickou IV opcí na futures IBKR nepodporuje: dřívější
+  řada z front future byla kvantovaná po ~4 p. b. a nesla nesmyslné hodnoty,
+  proto byl údaj od 29. 11. do 31. 12. 2026 skrytý („IV —“). Indexová IV
+  zastupuje IV opcí na ES/NQ: úroveň se shoduje s vlastní ATM IV z archivu OI,
+  pohyb s IV z tastytrade (korelace 0,99 u ES, 0,91 u NQ).
 - **Prémie (IV − HV)** (v1.12, #875) — spread percentilů: **IV percentil**
   (co trh do budoucna OCEŇUJE) minus **percentil realizovaného rozsahu
   seance** (co se reálně DĚJE, řádek „Režim"). **Proč z pohledu tradera:**

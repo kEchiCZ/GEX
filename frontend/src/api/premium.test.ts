@@ -1,6 +1,6 @@
 /** Rich/cheap prémie (#875): prahy, chybějící vstupy, texty. */
 import { expect, test } from 'vitest'
-import { IVR_PRIMARY_HIDDEN_BY, premiumLabel, premiumReading, premiumTooltip } from './briefing'
+import { premiumLabel, premiumReading, premiumTooltip } from './briefing'
 import type { IvRankRow, VolRegimeRow } from './briefing'
 
 function iv(percentile: number | null): IvRankRow[] {
@@ -8,7 +8,7 @@ function iv(percentile: number | null): IvRankRow[] {
     {
       session_date: '2026-08-26',
       symbol: 'ES',
-      source: 'ibkr',
+      source: 'ibkr_index',
       iv: 0.15,
       iv_rank: 0.2,
       iv_percentile: percentile,
@@ -27,18 +27,12 @@ function vol(percentile: number): VolRegimeRow {
   }
 }
 
-// Dočasně (#1905): primární IVR je skryté, takže se spread nepočítá; testy
-// klasifikace a textů se vrátí s opravou řady ibkr
-const ivrHidden = IVR_PRIMARY_HIDDEN_BY !== null
+test('stará řada ibkr z futures se do prémie nepočítá (#1905)', () => {
+  const old = iv(0.85).map((row) => ({ ...row, source: 'ibkr' }))
+  expect(premiumReading(old, vol(0.4))).toBeNull()
+})
 
-test.runIf(ivrHidden)(
-  'skryté primární IVR (#1905): prémie se nepočítá ani z platných čísel',
-  () => {
-    expect(premiumReading(iv(0.85), vol(0.4))).toBeNull()
-  },
-)
-
-test.skipIf(ivrHidden)('klasifikace rich/neutral/cheap s prahem ±20 p. b.', () => {
+test('klasifikace rich/neutral/cheap s prahem ±20 p. b.', () => {
   expect(premiumReading(iv(0.85), vol(0.4))?.label).toBe('rich')
   expect(premiumReading(iv(0.1), vol(0.6))?.label).toBe('cheap')
   expect(premiumReading(iv(0.5), vol(0.4))?.label).toBe('neutral')
@@ -52,7 +46,7 @@ test('bez IVR nebo vol režimu žádný default (AC #875)', () => {
   expect(premiumReading(iv(0.5), null)).toBeNull()
 })
 
-test.skipIf(ivrHidden)('texty řádku a odřádkovaný tooltip — spread viditelně', () => {
+test('texty řádku a odřádkovaný tooltip — spread viditelně', () => {
   const rich = premiumReading(iv(0.85), vol(0.4))!
   // Spread přímo v řádku (zpětná vazba 27. 8.): pásma hodnotí rozdíl,
   // ne IV/HV samotné — musí být vidět, které číslo se hodnotí
