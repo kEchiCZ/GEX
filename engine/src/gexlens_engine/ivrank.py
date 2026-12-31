@@ -2,8 +2,10 @@
 
 Jednou po settle (a s backfillem při prvním běhu) doplní za seanci:
 
-* **ibkr** — 30d IV index podkladu (`reqHistoricalData`,
-  `whatToShow=OPTION_IMPLIED_VOLATILITY`; sonda 26. 8.: ES 252 barů/rok).
+* **ibkr_index** — 30d IV index opcí na index SPX (ES) a NDX (NQ)
+  (`reqHistoricalData`, `whatToShow=OPTION_IMPLIED_VOLATILITY`). Pro futures
+  IBKR historickou IV nepodporuje (TWS API „Available Data per Product"):
+  řada z front future byla kvantovaná po √252/400 a nesla nesmysly (#1905).
   Historický request, žádná market data linka. První běh stáhne rok zpět,
   další už jen dotažení posledních dnů — restart tak díru sám zacelí.
 * **tasty** — hotový IV index + rank + percentile z `/market-metrics`
@@ -29,7 +31,6 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
-from gexlens_engine.compute.expiry_calendar import front_contract_eligible
 from gexlens_engine.compute.settle import is_trading_session, settle_ts, trading_session_date
 from gexlens_engine.compute.volregime import percentile_of
 from gexlens_engine.storage.ivrank_store import (
@@ -39,7 +40,7 @@ from gexlens_engine.storage.ivrank_store import (
     IvRankRepository,
 )
 from gexlens_engine.storage.oi_archive import oi_eod_table
-from gexlens_engine.ticker import parse_ticker, symbol_root
+from gexlens_engine.ticker import symbol_root
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,12 @@ MIN_SAMPLE = 60
 #: intradenně kolabuje k nule a mezi dny se nedá srovnávat; týdenní tenor
 #: je nejkratší stabilní, který věčný archiv (5–10 expirací) vždy nese.
 OWN_ATM_TENOR_DAYS = 7
+
+#: Indexový podklad IV řady IBKR per kořen produktu (#1905): (symbol, burza).
+#: IV opcí na SPX/NDX zastupuje IV opcí na ES/NQ — sonda 31. 12. 2026 proti
+#: řadám za 26. 8.–30. 12.: korelace úrovní s tasty 0,989 (ES) a 0,910 (NQ),
+#: medián poměru k vlastní ATM IV 1,00 a 0,99. Krok hodnot √252/10000.
+IBKR_IV_INDEX: dict[str, tuple[str, str]] = {"ES": ("SPX", "CBOE"), "NQ": ("NDX", "NASDAQ")}
 
 #: Kolik posledních dnů dotahuje denní IBKR request (díry po restartech).
 IBKR_TOPUP_DURATION = "10 D"
@@ -130,8 +137,6 @@ class IvRankCollector:
     db: Engine
     ib: Any | None = None
     tasty: TastyMetricsLike | None = None
-    # Roll pravidlo front kontraktu (#1189) — shodné s pipeline
-    front_roll_days: int = 8
 
     _evaluated_for: dt.date | None = field(default=None, init=False)
     # Řady seance, které ještě čekají na úspěšný běh (#2128), a čas dalšího pokusu
@@ -201,53 +206,29 @@ class IvRankCollector:
             f"{float(str(tasty_pct)):.2f}" if tasty_pct is not None else "—",
         )
 
-    # ── ibkr: 30d IV index podkladu ────────────────────────────────
+    # ── ibkr_index: 30d IV index opcí na SPX/NDX ───────────────────
 
-    async def _front_future(self) -> Any | None:
-        from ib_async import Future
+    async def _iv_index(self) -> Any | None:
+        """Indexový podklad IV řady (#1905); None = produkt bez indexu nebo bez IBKR."""
+        from ib_async import Index
 
-        if self.ib is None:
+        spec = IBKR_IV_INDEX.get(symbol_root(self.symbol))
+        if self.ib is None or spec is None:
             return None
+        symbol, exchange = spec
         # Sec-def farma při Error 1100 neodpoví nikdy — bez stropu by sběr visel (#1153)
-        ticker = parse_ticker(self.symbol)
         details = await asyncio.wait_for(
-            self.ib.reqContractDetailsAsync(Future(ticker.root, exchange="CME")), timeout=30.0
+            self.ib.reqContractDetailsAsync(Index(symbol, exchange, "USD")), timeout=30.0
         )
-        today = dt.date.today()
-        candidates = sorted(
-            (item.contract for item in details if item.contract is not None),
-            key=lambda contract: str(contract.lastTradeDateOrContractMonth),
-        )
-        if ticker.pinned:
-            # Pinovaný kontrakt (#1191): IV přesně toho kontraktu, bez roll pravidla
-            for contract in candidates:
-                if str(contract.localSymbol) == ticker.local_symbol:
-                    return contract
-            return None
-        for contract in candidates:
-            # Roll pravidlo (#1189): stejný kontrakt jako pipeline, ne dobíhající
-            try:
-                last = dt.datetime.strptime(
-                    str(contract.lastTradeDateOrContractMonth)[:8], "%Y%m%d"
-                ).date()
-            except ValueError:
-                continue
-            if front_contract_eligible(last, today, self.front_roll_days):
-                return contract
-        # Nic nad roll oknem (sec-def vrátil jen dobíhající kontrakt) → nejbližší
-        # nepropadlý, stejně jako pipeline; None jen bez použitelného kontraktu
-        for contract in candidates:
-            if str(contract.lastTradeDateOrContractMonth)[:8] >= today.strftime("%Y%m%d"):
-                return contract
-        return None
+        return next((item.contract for item in details if item.contract is not None), None)
 
     async def _collect_ibkr(self, now: dt.datetime, session: dt.date) -> None:
         if self.ib is None:
             return
         duration = IBKR_TOPUP_DURATION if self._ibkr_backfilled else IBKR_BACKFILL_DURATION
-        contract = await self._front_future()
+        contract = await self._iv_index()
         if contract is None:
-            logger.warning("IV rank %s: front future nenalezen", self.symbol)
+            logger.warning("IV rank %s: indexový podklad IV nenalezen (#1905)", self.symbol)
             return
         bars = await self.ib.reqHistoricalDataAsync(
             contract,

@@ -1,16 +1,16 @@
-/** Chip IV percentilu v hlavičce (#871): primární IVR dočasně skryté (#1905). */
+/** Chip IV percentilu v hlavičce (#871): primární IVR z řady ibkr_index (#1905). */
 import { render, screen } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { IvRankChip } from './IvRankChip'
 import { AppStateProvider } from '../state/AppState'
-import { IVR_PRIMARY_HIDDEN_BY } from '../api/briefing'
 import { LiveSocket } from '../api/ws'
 import { FakeWebSocket } from '../test/fakeWs'
 
-// ES 25. 11. 2026 z nálezu #1905: řada ibkr 0,912784 (23 × √252/400)
+// ES 30. 12. 2026: SPX IV z IBKR (sonda #1905) a stará řada ibkr z futures (0,1191 = 3 × √252/400)
 const ROWS = [
-  { session_date: '2026-11-25', source: 'ibkr', iv: 0.912784, iv_rank: 0.95, iv_percentile: 0.99, sample: 252 }, // prettier-ignore
-  { session_date: '2026-11-25', source: 'tasty', iv: 0.243, iv_rank: 0.4, iv_percentile: 0.5, sample: 252 }, // prettier-ignore
+  { session_date: '2026-12-30', source: 'ibkr_index', iv: 0.1333, iv_rank: 0.11, iv_percentile: 0.39, sample: 250 }, // prettier-ignore
+  { session_date: '2026-12-30', source: 'ibkr', iv: 0.1191, iv_rank: 0.02, iv_percentile: 0.01, sample: 252 }, // prettier-ignore
+  { session_date: '2026-12-30', source: 'tasty', iv: 0.1703, iv_rank: 0.25, iv_percentile: 0.31, sample: 0 }, // prettier-ignore
 ]
 
 function mockIvRank(latest: unknown[]) {
@@ -36,21 +36,24 @@ function renderChip() {
 
 beforeEach(() => FakeWebSocket.reset())
 
-test.runIf(IVR_PRIMARY_HIDDEN_BY !== null)(
-  'skryté primární IVR (#1905): čip „IV —“, tooltip říká proč, číslo z řady ibkr nikde',
-  async () => {
-    mockIvRank(ROWS)
-    renderChip()
-    const chip = await screen.findByTestId('ivrank-chip')
-    expect(chip.textContent).toBe('IV —')
-    const title = chip.getAttribute('title') ?? ''
-    expect(title).toContain('dočasně skrytý (#1905)')
-    expect(title).toContain('\n• ') // odrážky pod sebou (vzor ivRankTooltip)
-    expect(title).not.toContain('p99') // percentil ze zkažené řady
-    expect(title).not.toContain('IV Rank (poloha') // rank je z téže řady
-    expect(title).toContain('Křížová kontrola tasty: IV 24.3 % p50')
-  },
-)
+test('čip ukazuje percentil řady ibkr_index, stará řada ibkr se nečte (#1905)', async () => {
+  mockIvRank(ROWS)
+  renderChip()
+  const chip = await screen.findByTestId('ivrank-chip')
+  expect(chip.textContent).toBe('IV p39')
+  const title = chip.getAttribute('title') ?? ''
+  expect(title).toContain('SPX')
+  expect(title).toContain('\n• ') // odrážky pod sebou (vzor ivRankTooltip)
+  expect(title).toContain('IV Rank (poloha mezi ročním min–max): 11.')
+  expect(title).toContain('Křížová kontrola tasty: IV 17.0 % p31')
+})
+
+test('jen stará řada ibkr: čip se nekreslí (#1905)', async () => {
+  mockIvRank([ROWS[1], ROWS[2]])
+  renderChip()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.queryByTestId('ivrank-chip')).toBeNull()
+})
 
 test('bez řádků IV Rank se chip nekreslí (#871)', async () => {
   mockIvRank([])

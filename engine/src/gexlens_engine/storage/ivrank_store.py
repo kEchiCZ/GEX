@@ -34,7 +34,9 @@ iv_rank_metadata = MetaData()
 
 IV_RANK_VERSION = 1
 
-SOURCE_IBKR = "ibkr"
+#: Řada IBKR z indexu SPX/NDX (#1905). Řádky staré řady z front future
+#: (`ibkr`, kvantované po √252/400) zůstávají v tabulce, nikdo je nečte.
+SOURCE_IBKR = "ibkr_index"
 SOURCE_TASTY = "tasty"
 SOURCE_OWN_ATM = "own_atm"
 

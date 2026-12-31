@@ -1,15 +1,26 @@
-"""Sonda #871 fáze 0: dává IBKR historickou implied volatilitu pro ES/NQ?
+"""Sonda historické IV z IBKR (`whatToShow=OPTION_IMPLIED_VOLATILITY`).
 
-`reqHistoricalData` s `whatToShow=OPTION_IMPLIED_VOLATILITY` u akcií/indexů
-vrací denní 30d IV index roky zpět. Pro futures je podpora nedoložená —
-tahle sonda to změří: jeden request per varianta kontraktu, žádná market
-data linka (historická data mají vlastní pacing), vlastní clientId mimo
-produkční engine.
+#871 fáze 0 (26. 8.): dává IBKR denní IV pro ES/NQ futures? Vrátila ji, ale
+dokumentace TWS API („Available Data per Product") má u futures pro tento
+typ dat **N** — podporu mají jen akcie, ETF a indexy. Řada z futures je
+kvantovaná po √252/400 (#1905).
 
-Spuštění (host, TWS na 7496):  python scripts/iv_history_probe.py
+#1905 (30. 12.): totéž pro indexový podklad (SPX pro ES, NDX pro NQ) a pro
+srovnání front future. U každé řady vypíše počet barů, podíl dnů na mřížce
+√252/400, rozsah a poslední hodnoty; `--out` uloží bary do JSON.
+
+Jeden request per kontrakt, žádná market data linka (historická data mají
+vlastní pacing), vlastní clientId mimo produkční engine. Jen se svolením
+vlastníka a mimo RTH (AGENTS.md: IBKR se v testech nevolá).
+
+Spuštění (host):
+    python scripts/iv_history_probe.py --port 4001 --future-expiry 20270319 --out iv.json
 """
 
+import argparse
 import asyncio
+import json
+import math
 import sys
 from pathlib import Path
 
@@ -17,29 +28,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine" / "src"))
 
 from ib_async import IB, Contract, Future, Index  # noqa: E402
 
-HOST = "127.0.0.1"
-PORT = 7496
 #: Mimo rozsah enginu (ten používá nízká ID) — souběh nesmí kolidovat
 CLIENT_ID = 917
-
-#: Varianty, u kterých má smysl IV index zkoušet: front future, kontinuální
-#: futures kontrakt a indexový podklad (SPX/NDX jako referenční kontrola,
-#: že request sám o sobě funguje a případný fail je vlastnost futures).
-CANDIDATES: list[tuple[str, Contract]] = [
-    ("ES front future", Future("ES", "20260918", "CME")),
-    ("NQ front future", Future("NQ", "20260918", "CME")),
-    ("SPX index (kontrola)", Index("SPX", "CBOE")),
-]
+#: Krok mřížky řady z futures (#1905): denní IV po 0,25 % × √252
+GRID_STEP = math.sqrt(252) / 400
+GRID_TOLERANCE = 1e-4
 
 
-async def probe(ib: IB, label: str, contract: Contract) -> None:
+def candidates(future_expiry: str) -> list[tuple[str, Contract]]:
+    return [
+        ("SPX index", Index("SPX", "CBOE", "USD")),
+        ("NDX index", Index("NDX", "NASDAQ", "USD")),
+        (f"ES future {future_expiry}", Future("ES", future_expiry, "CME")),
+        (f"NQ future {future_expiry}", Future("NQ", future_expiry, "CME")),
+    ]
+
+
+def on_grid(value: float) -> bool:
+    steps = value / GRID_STEP
+    return abs(steps - round(steps)) * GRID_STEP < GRID_TOLERANCE
+
+
+async def probe(ib: IB, label: str, contract: Contract) -> list[tuple[str, float]]:
     try:
         qualified = await ib.qualifyContractsAsync(contract)
-        if not qualified:
+        first = qualified[0] if qualified else None
+        if not isinstance(first, Contract):
             print(f"{label}: kontrakt se nepodařilo kvalifikovat")
-            return
+            return []
         bars = await ib.reqHistoricalDataAsync(
-            qualified[0],
+            first,
             endDateTime="",
             durationStr="1 Y",
             barSizeSetting="1 day",
@@ -49,26 +67,40 @@ async def probe(ib: IB, label: str, contract: Contract) -> None:
         )
     except Exception as exc:  # noqa: BLE001 — sonda referuje, nepadá
         print(f"{label}: CHYBA {type(exc).__name__}: {exc}")
-        return
-    if not bars:
+        return []
+    series = [(str(bar.date), float(bar.close)) for bar in bars]
+    if not series:
         print(f"{label}: 0 barů — IV historie NENÍ")
-        return
-    first, last = bars[0], bars[-1]
+        return []
+    values = [value for _, value in series]
+    grid = sum(on_grid(value) for value in values)
     print(
-        f"{label}: {len(bars)} denních barů, {first.date} → {last.date}, "
-        f"poslední IV close {last.close:.4f}"
+        f"{label}: {len(series)} barů {series[0][0]} → {series[-1][0]}, "
+        f"na mřížce {grid}/{len(series)}, různých hodnot {len(set(values))}, "
+        f"min {min(values):.4f}, max {max(values):.4f}"
     )
+    print("  poslední: " + ", ".join(f"{day} {value:.4f}" for day, value in series[-5:]))
+    return series
 
 
 async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=4001)
+    parser.add_argument("--future-expiry", required=True, help="front future, např. 20270319")
+    parser.add_argument("--out", type=Path, help="JSON s bary per kontrakt")
+    args = parser.parse_args()
     ib = IB()
-    await ib.connectAsync(HOST, PORT, clientId=CLIENT_ID, timeout=15)
+    await ib.connectAsync(args.host, args.port, clientId=CLIENT_ID, timeout=15, readonly=True)
+    result: dict[str, list[tuple[str, float]]] = {}
     try:
-        for label, contract in CANDIDATES:
-            await probe(ib, label, contract)
+        for label, contract in candidates(args.future_expiry):
+            result[label] = await probe(ib, label, contract)
             await asyncio.sleep(2)  # pacing historických requestů
     finally:
         ib.disconnect()
+    if args.out is not None:
+        args.out.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

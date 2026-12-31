@@ -310,20 +310,16 @@ export async function fetchIvRankLatest(symbol: string): Promise<IvRankRow[]> {
   return data.latest ?? []
 }
 
-/** Primární IVR je dočasně skryté (#1905, Rozhodnuto 29. 11.: a). Řada `ibkr`
-v `iv_rank` je kvantovaná po √252/400 a nese nesmysly (ES 25. 11. 91 %,
-NQ 14. 9. 922 %), percentil z ní by zkresloval čtení prémie. Dočasný
-workaround: s opravou řady (#1905) nastavit na null, pak konstantu i větve
-smazat. Hodnota = číslo issue, které čip i tooltip uvádějí. */
-export const IVR_PRIMARY_HIDDEN_BY: number | null = 1905
+/** Zdroj primárního IVR (#1905, Rozhodnuto 31. 12.: A): 30d IV opcí na index
+SPX (ES) a NDX (NQ) z IBKR. Stará řada `ibkr` z front future byla kvantovaná
+po √252/400 — IBKR historickou IV pro futures nepodporuje — a nečte se. */
+export const IVR_PRIMARY_SOURCE = 'ibkr_index'
 
-/** Primární IVR čtení (rozhodnutí uživatele 26. 8.): percentil z řady `ibkr`
+/** Primární IVR čtení (rozhodnutí uživatele 26. 8.): percentil z řady IBKR
 (plná roční historie, transparentní konstrukce); rank a tasty křížová
-kontrola patří do tooltipu. Null = řada chybí, je pod MIN_SAMPLE, nebo je
-primární IVR dočasně skryté (`IVR_PRIMARY_HIDDEN_BY`). */
+kontrola patří do tooltipu. Null = řada chybí nebo je pod MIN_SAMPLE. */
 export function ivRankPrimary(rows: IvRankRow[]): IvRankRow | null {
-  if (IVR_PRIMARY_HIDDEN_BY !== null) return null
-  const ibkr = rows.find((row) => row.source === 'ibkr')
+  const ibkr = rows.find((row) => row.source === IVR_PRIMARY_SOURCE)
   return ibkr && ibkr.iv_percentile !== null ? ibkr : null
 }
 
@@ -335,20 +331,9 @@ export function ivRankTooltip(rows: IvRankRow[]): string {
       (tasty.iv_percentile != null ? ` p${Math.round(tasty.iv_percentile * 100)}` : '') +
       ' — jiná konstrukce, čísla se záměrně nemíchají.'
     : null
-  if (IVR_PRIMARY_HIDDEN_BY !== null) {
-    // Dočasně (#1905): ani IV Rank z řady ibkr se neukazuje — je z téže řady
-    return [
-      `IV percentil je dočasně skrytý (#${IVR_PRIMARY_HIDDEN_BY}):`,
-      '• řada IV z IBKR, ze které se počítá, je kvantovaná po ~4 p. b. a nese nesmyslné hodnoty (ES 25. 11. 91 %)',
-      '• percentil ani IV Rank z ní o ceně prémie nic neříkají',
-      '• Prémie (IV − HV) v Briefingu se proto do opravy nepočítá',
-      '• vrátí se po opravě řady',
-      ...(tastyLine ? ['', tastyLine] : []),
-    ].join('\n')
-  }
   // Nativní title respektuje odřádkování — pásma pod sebou, ne jeden odstavec (27. 8.)
   const parts: string[] = [
-    'IV percentil = podíl dnů v klouzavém roce s nižší 30d IV podkladu (řada IBKR):',
+    'IV percentil = podíl dnů v klouzavém roce s nižší 30d IV (IBKR, opce na index SPX u ES, NDX u NQ):',
     'p1 = jen 1 % dnů za rok mělo IV níž. Neříká směr — jen kolik pohybu trh oceňuje.',
     '',
     'Orientační pásma (vodítko, ne signál):',
@@ -358,7 +343,7 @@ export function ivRankTooltip(rows: IvRankRow[]): string {
     '• p80–100 — drahá prémie, stres kolem událostí (široké EM)',
     '',
   ]
-  const ibkr = rows.find((row) => row.source === 'ibkr')
+  const ibkr = rows.find((row) => row.source === IVR_PRIMARY_SOURCE)
   if (ibkr?.iv_rank != null) {
     parts.push(`IV Rank (poloha mezi ročním min–max): ${Math.round(ibkr.iv_rank * 100)}.`)
   }

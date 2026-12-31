@@ -30,8 +30,6 @@ from gexlens_engine.storage.oi_archive import metadata as oi_metadata
 from gexlens_engine.storage.oi_archive import oi_eod_table
 
 SESSION = dt.date(2026, 8, 26)
-#: Front future daleko za roll oknem — relativně k dnešku, ne pevné datum
-FRONT_EXPIRY = (dt.date.today() + dt.timedelta(days=120)).strftime("%Y%m%d")
 
 
 def num(value: object) -> float:
@@ -75,18 +73,16 @@ class _FakeIb:
     def __init__(self, bars: list[SimpleNamespace]) -> None:
         self._bars = bars
         self.requests: list[str] = []
+        self.looked_up: list[tuple[str, str, str]] = []
+        self.historical: list[Any] = []
 
     async def reqContractDetailsAsync(self, contract: Any) -> list[SimpleNamespace]:
-        return [
-            SimpleNamespace(
-                # Expirace relativně k dnešku: pevné 20260918 po 18. 9. 2026 propadlo a
-                # front future se nenašel (CI 19. 9. 2026) — test nesmí stárnout
-                contract=SimpleNamespace(lastTradeDateOrContractMonth=FRONT_EXPIRY, symbol="ES")
-            )
-        ]
+        self.looked_up.append((contract.secType, contract.symbol, contract.exchange))
+        return [SimpleNamespace(contract=SimpleNamespace(conId=416904, symbol=contract.symbol))]
 
     async def reqHistoricalDataAsync(self, contract: Any, **kwargs: Any) -> list[SimpleNamespace]:
         self.requests.append(str(kwargs.get("durationStr")))
+        self.historical.append((contract, kwargs.get("whatToShow")))
         return self._bars
 
 
@@ -375,3 +371,42 @@ async def test_ibkr_bar_svatku_se_nezapise(tmp_path: Path) -> None:
     days = [row[0] for row in repository.series("ES", SOURCE_IBKR)]
     assert len(days) == 5
     assert dt.date(2026, 4, 3) not in days
+
+
+@pytest.mark.parametrize(
+    ("symbol", "index"),
+    [
+        ("ES", ("IND", "SPX", "CBOE")),
+        ("NQ", ("IND", "NDX", "NASDAQ")),
+        ("ESH7", ("IND", "SPX", "CBOE")),
+    ],
+)
+async def test_ibkr_rada_z_indexu(tmp_path: Path, symbol: str, index: tuple[str, str, str]) -> None:
+    """#1905: IV z IBKR se žádá u indexu (SPX/NDX), ne u front future — pro futures
+    IBKR historickou IV nepodporuje a řada byla kvantovaná po √252/400."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+    ib = _FakeIb(ib_bars(5))
+    collector = IvRankCollector(symbol=symbol, repository=repository, db=db, ib=ib, tasty=None)
+    await run_collector(collector)
+    assert ib.looked_up == [index]
+    contract, what = ib.historical[0]
+    assert contract.symbol == index[1]
+    assert what == "OPTION_IMPLIED_VOLATILITY"
+    assert len(repository.series(symbol, SOURCE_IBKR)) == 5
+    assert SOURCE_IBKR == "ibkr_index"  # stará řada `ibkr` z futures se nečte
+
+
+async def test_produkt_bez_indexu_ibkr_nevola(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Produkt bez indexového podkladu: IBKR se neptá, varování místo tracebacku."""
+    db = make_db(tmp_path)
+    repository = IvRankRepository(db)
+    ib = _FakeIb(ib_bars(5))
+    collector = IvRankCollector(symbol="CL", repository=repository, db=db, ib=ib, tasty=None)
+    with caplog.at_level(logging.WARNING):
+        await run_collector(collector)
+    assert ib.looked_up == [] and ib.requests == []
+    assert "indexový podklad IV nenalezen" in caplog.text
+    assert "Traceback" not in caplog.text

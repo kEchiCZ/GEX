@@ -653,6 +653,14 @@ chyb**, hlavně diagnostických a provozních.
 
 ## 3. Práce s daty uživatele a obchodní logika
 
+- **2026-12-31 — IBKR vracela historickou IV i pro futures, kde ji nepodporuje (#1905, ADR-0066).**
+  `reqHistoricalData(OPTION_IMPLIED_VOLATILITY)` nad front future ES/NQ odpovídal bez chyby, ale
+  řada byla celý rok kvantovaná po √252/400 (měsíce stejná hodnota, úlety 0,000 a 9,2). Tabulka
+  „Available Data per Product“ v dokumentaci TWS API má u futures pro tento typ dat N. Sonda #871
+  z 26. 8. to neodhalila: ověřila jen počet barů, ne rozlišení hodnot, a kontrolní SPX měla mimo mřížku.
+  → U nového typu dat z IBKR nejdřív ověřit podporu v tabulce produktů a v sondě měřit i rozlišení
+  (počet různých hodnot, krok), ne jen pokrytí. „IBKR odpověděla“ neznamená, že data platí.
+
 - **2026-12-26 — zdroj zpráv bez ohlášení změnil obsah i význam časové značky; dva měsíce se to nepoznalo (#2093).**
   Alpaca News WS 21. 10. 2026 12:43 UTC přestala posílat zprávy Benzinga a začala posílat
   tiskové zprávy v půlhodinových dávkách. `created_at` se z času zveřejnění změnil na čas
